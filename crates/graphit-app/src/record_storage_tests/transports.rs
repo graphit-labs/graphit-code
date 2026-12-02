@@ -370,14 +370,25 @@ async fn incoming_read(
     let (paths, project_id, version) = &snapshot.projects[selected];
     let scope = PublicationScope::project(paths, *project_id)?;
 
-    let verifier = Arc::clone(&client.incoming_verifier);
+    // The installation's one Broker provider, as configured now (with its MCP resource).
+    let verifier = {
+        let _ = &client.incoming_verifier;
+        let snapshot = client.server.0.auth.issuer().store().load().unwrap();
+        let provider = snapshot.document().provider("broker").unwrap();
+        let graphit_auth::profile::ProviderKind::Broker(binding) = &provider.config().kind else {
+            panic!("configured Broker provider")
+        };
+        super::verifier_cache()
+            .get_native(binding, provider.revision())
+            .unwrap()
+    };
     let identity = verifier
         .verify(bearer, BrokerRequestContext::new(original.snapshot()))
         .await
         .map_err(io::Error::other)?;
     let issuer = client.server.0.auth.issuer();
     let incoming = issuer
-        .incoming_principal(identity, &verifier, "incoming")
+        .incoming_principal(identity, &verifier, "broker")
         .map_err(io::Error::other)?;
     let backend = project_backend(broker);
     let admission = issuer
@@ -569,6 +580,24 @@ async fn incoming_task_uses_its_bearer_while_native_refresh_is_held() {
         Some(&format!("{}/v1", broker.state.origin)),
     ));
     broker.state.web.lock().unwrap().incoming_issued = bearer.to_string();
+    // Web MCP clients need the Broker provider's MCP resource; the installation then signs in
+    // interactively (a Device sign-in cannot carry the MCP resource).
+    let resource = format!("{}/v1", broker.state.origin);
+    client
+        .server
+        .0
+        .auth
+        .issuer()
+        .store()
+        .mutate(|doc| {
+            let mut config = doc.provider("broker").unwrap().config().clone();
+            let graphit_auth::profile::ProviderKind::Broker(binding) = &mut config.kind else {
+                panic!("configured Broker provider")
+            };
+            binding.mcp_resource = Some(resource.clone());
+            doc.update_provider("broker", config, 1)
+        })
+        .unwrap();
     native_refresh::seed_native(&client, &broker, true);
     broker
         .state

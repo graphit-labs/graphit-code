@@ -542,6 +542,7 @@ impl ReceivedDeviceBrokerLogin<'_> {
         let identity = self.tokens.identity(context).map_err(native)?;
         identity_text(identity, revision).map_err(after)?;
         let data = BrokerDeviceProfileData {
+            service_credential: false,
             name: self.selection.profile.to_owned(),
             provider: self.selection.provider.to_owned(),
             issuer: identity.issuer().to_owned(),

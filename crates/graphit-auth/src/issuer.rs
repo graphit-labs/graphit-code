@@ -237,6 +237,24 @@ impl RoleIssuer {
         if credentials.device && credentials.expiry() <= SystemTime::now() {
             return Err(ServiceUseError::LoginRequired);
         }
+        if credentials.service_credential {
+            // An opaque service credential: the Broker verifies it on every call, and the
+            // identity it named at sign-in is the installation's.
+            let data = profile
+                .broker_device_data()
+                .ok_or(ServiceUseError::WrongMode)?;
+            let identity = BrokerIdentity {
+                issuer: data.issuer.clone(),
+                subject: data.subject.clone(),
+                username: data.metadata.username.clone(),
+                organization: data.metadata.organization.clone(),
+                teams: data.metadata.teams.clone().unwrap_or_default(),
+                expires_at: credentials.expiry(),
+                provider_revision: provider.revision(),
+                bearer: SecretString::from(credentials.access_token.expose().to_owned()),
+            };
+            return Ok(self.native_principal(owner, provider.name(), profile.name(), identity)?);
+        }
         let verified = verifier
             .verify_refresh(
                 credentials.access_token.expose(),
@@ -258,6 +276,16 @@ impl RoleIssuer {
             provider_revision: provider.revision(),
             bearer: SecretString::from(credentials.access_token.expose().to_owned()),
         };
+        Ok(self.native_principal(owner, provider.name(), profile.name(), identity)?)
+    }
+
+    fn native_principal(
+        &self,
+        owner: &Principal,
+        provider: &str,
+        profile: &str,
+        identity: BrokerIdentity,
+    ) -> Result<Principal, AuthError> {
         let user = self.broker_user(&identity);
         let mut permissions = self.shared.policy.runtime.clone();
         permissions.extend(self.shared.policy.native.iter().copied());
@@ -265,8 +293,8 @@ impl RoleIssuer {
         Ok(Principal::new(
             Arc::clone(&self.shared),
             PrincipalKind::Native {
-                provider: provider.name().to_owned(),
-                profile: profile.name().to_owned(),
+                provider: provider.to_owned(),
+                profile: profile.to_owned(),
                 identity,
             },
             owner.actor(),

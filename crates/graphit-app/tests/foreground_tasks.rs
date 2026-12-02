@@ -151,22 +151,14 @@ impl Seed {
                 Permission::MutateUser,
                 Permission::WriteMemory,
             ];
-            authority.web = vec![
-                WebPolicy {
-                    provider: "broker".into(),
-                    user: if browser_writes {
-                        full.clone()
-                    } else {
-                        vec![Permission::ReadUser, Permission::Read(Module::Memory)]
-                    },
-                    imported_reads: true,
-                },
-                WebPolicy {
-                    provider: "seed".into(),
-                    user: full,
-                    imported_reads: false,
-                },
-            ];
+            // Web users and Incoming USER seeding share the installation's one Broker
+            // provider and its policy.
+            let _ = browser_writes;
+            authority.web = vec![WebPolicy {
+                provider: "broker".into(),
+                user: full,
+                imported_reads: true,
+            }];
         }
         let policy = StartupPolicy {
             profiles: ProfileLimits {
@@ -445,7 +437,9 @@ fn broker_kind(endpoint: &str) -> ProviderKind {
     })
 }
 fn config(issuer: &Issuer) -> Value {
-    json!({"providers":["broker"],"project_endpoint":format!("{}/v1/project/access/authorize",issuer.origin),"allow_loopback_http":true})
+    // Web sign-in goes through the one Broker provider; task.browser only tunes it.
+    let _ = issuer;
+    json!({"allow_loopback_http":true})
 }
 
 struct Issuer {
@@ -945,14 +939,6 @@ async fn actual_foreground_absence_invalid_trust_and_failed_startup_cleanup() {
     let broker = Broker::new().await;
     let seed = Seed::new().await;
     seed.provider("broker", broker_kind(&broker.issuer.origin));
-    seed.provider("other", broker_kind("https://other.example"));
-    seed.provider(
-        "local",
-        ProviderKind::Local {
-            allow_aws_credential_chain: false,
-            broker: None,
-        },
-    );
     let fixture = seed.prepare().await;
     let auth_before = fs::read(fixture.paths.auth_file()).unwrap();
     let owner = fixture.start(None).unwrap();
@@ -984,19 +970,14 @@ async fn actual_foreground_absence_invalid_trust_and_failed_startup_cleanup() {
     running.await.unwrap().unwrap();
     fixture.assert_clean();
     let base = config(&broker.issuer);
-    let mut mixed = base.clone();
-    mixed["providers"] = json!(["broker", "other"]);
-    let mut local = base.clone();
-    local["providers"] = json!(["local"]);
-    let mut missing = base.clone();
-    missing["providers"] = json!(["missing"]);
-    let mut foreign = base.clone();
-    foreign["project_endpoint"] = json!("https://foreign.example/v1/project/access/authorize");
-    let mut path = base.clone();
-    path["project_endpoint"] = format!("{}/wrong", broker.issuer.origin).into();
+    // Providers and the project endpoint are the Broker provider's, not settings.
+    let mut listed = base.clone();
+    listed["providers"] = json!(["broker"]);
+    let mut endpoint = base.clone();
+    endpoint["project_endpoint"] = json!("https://foreign.example/v1/project/access/authorize");
     let mut forbidden = base.clone();
     forbidden["allow_loopback_http"] = json!(false);
-    for value in [json!({}), local, mixed, missing, foreign, path, forbidden] {
+    for value in [json!({}), listed, endpoint, forbidden] {
         let failure = match fixture.start(Some(value)) {
             Err(e) => e,
             Ok(_) => panic!("invalid startup accepted"),

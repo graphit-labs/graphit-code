@@ -36,6 +36,8 @@ graphit init --agent claude   # see the agent list in agents-integration.md
 
 - creates `.graphit/project.json` with a stable project ID and name (commit this file);
 - starts the per-user daemon, which indexes code and docs in the background;
+- makes the **local provider** the active one on a fresh installation: no account, no download.
+  Once you install a local model (step 5), it embeds code, docs, memory and tasks with it;
 - registers Git hooks when the folder is a Git repository (Git is optional);
 - writes the agent integration: MCP server, instructions, module skills, helper agents and hooks.
 
@@ -48,8 +50,10 @@ With a [Graphit Broker](remote-sharing.md#option-2-graphit-broker), pass its URL
 graphit init --broker https://broker.example.com   # add --device to sign in with a code
 ```
 
-`init` then signs you in, and the Broker becomes the installation's provider instead of the local
-one: it serves embedding and rerank, so no local model is needed or set up.
+`init` then signs you in, and the Broker becomes the installation's one provider, replacing the
+local one (`init` says what it replaced): it serves embedding and rerank, so no local model is
+needed or used. A server signs in with a Broker service credential instead of a browser:
+`graphit init --broker https://broker.example.com --service-credential-file /etc/graphit/credential`.
 
 ## 3. Open the agent
 
@@ -71,7 +75,7 @@ Each file is searchable as soon as it is processed. Lexical search (`--mode fts`
 ## 5. Optional: semantic search and the web UI
 
 ```bash
-graphit models install embeddinggemma2   # ~560 MB, enables semantic and hybrid search (not needed with --broker)
+graphit models install embeddinggemma2   # ~560 MB, the local provider embeds with it (not with --broker)
 graphit ui                               # open the web UI in your browser
 ```
 

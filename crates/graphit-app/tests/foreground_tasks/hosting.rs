@@ -124,8 +124,9 @@ async fn write_memory_at(seed: &Seed, paths: &ProjectPaths, operation: MemorySee
 }
 
 fn incoming_user(seed: &Seed, broker: &Broker) -> BrokerVerifier {
+    // The installation's one Broker provider, now also naming the USER MCP resource.
     seed.provider(
-        "seed",
+        "broker",
         ProviderKind::Broker(BrokerService {
             endpoint: broker.issuer.origin.clone(),
             mcp_resource: Some(USER_RESOURCE.into()),
@@ -145,7 +146,7 @@ fn incoming_user(seed: &Seed, broker: &Broker) -> BrokerVerifier {
     let snapshot = manager.snapshot().unwrap();
     let revision = snapshot
         .providers()
-        .find(|p| p.name() == "seed")
+        .find(|p| p.name() == "broker")
         .unwrap()
         .revision();
     BrokerVerifier::new(
@@ -210,7 +211,7 @@ async fn write_user_memory(
     let admission = seed
         .auth
         .issuer()
-        .incoming_principal(proof, verifier, "seed")
+        .incoming_principal(proof, verifier, "broker")
         .unwrap();
     NativeUserMemoryStore::create(original.snapshot(), &admission, input, memory_limits(seed))
         .await

@@ -16,6 +16,8 @@ fn tasks(
     fixture_with_user_permissions(&[Permission::ManageAuthProfiles], &[], permissions)
 }
 const READ: [Permission; 2] = [Permission::ReadUser, Permission::Read(Module::Memory)];
+/// Incoming USER seeding writes through the installation's one Broker provider, whose Web and
+/// Incoming users share one policy: tests that seed give it these rights.
 const WRITE: [Permission; 4] = [
     Permission::ReadUser,
     Permission::Read(Module::Memory),
@@ -122,9 +124,6 @@ async fn native_web_user_semantic_search_never_uses_the_local_model_without_proj
         .attach_memory_model(Some(Arc::clone(&resources)))
         .unwrap();
     let f = Fixture::with_tasks(policy(), Some((server, raw))).await;
-    // The borrowed model resources select services in their own installation: it knows the
-    // Web user's Broker provider too, as one daemon would.
-    crate::task_server::tests::browser_provider(&model_tasks, &model_raw, &f.issuer.origin, false);
     let (server, raw) = f.tasks.as_ref().unwrap();
     let revision = native::provider(server, raw, &f.issuer.origin);
     let verifier = incoming(&f, revision);
@@ -136,6 +135,9 @@ async fn native_web_user_semantic_search_never_uses_the_local_model_without_proj
     excluded.tags = vec!["other".into()];
     native::seed(server, &verifier, &token, native::Seed::Create(excluded)).await;
     native::index_for_search(server, &verifier, &token, &resources).await;
+    // The borrowed model resources select services in their own installation: the Broker
+    // replaces its local provider there too, as in one daemon; the started model stays up.
+    crate::task_server::tests::browser_provider(&model_tasks, &model_raw, &f.issuer.origin, false);
     let cookie = f.login().await;
     f.issuer.project_grant.store(false, Ordering::Release);
     *f.issuer.user_status.lock().unwrap() = StatusCode::SERVICE_UNAVAILABLE;
@@ -336,7 +338,7 @@ async fn readonly_web_user_cannot_create_and_client_cannot_supply_actor_or_selec
 
 #[tokio::test]
 async fn persisted_current_creation_history_filters_delete_and_subject_isolation() {
-    let (_temp, server, raw) = tasks(Some(&READ));
+    let (_temp, server, raw) = tasks(Some(&WRITE));
     let f = Fixture::with_tasks(policy(), Some((server, raw))).await;
     let (server, raw) = f.tasks.as_ref().unwrap();
     let revision = native::provider(server, raw, &f.issuer.origin);
@@ -617,7 +619,7 @@ async fn expired_access_without_refresh_is_rejected_before_user_read() {
 
 #[tokio::test]
 async fn actual_corrupt_user_manifest_returns_causal_error_without_partial_success() {
-    let (_temp, server, raw) = tasks(Some(&READ));
+    let (_temp, server, raw) = tasks(Some(&WRITE));
     let f = Fixture::with_tasks(policy(), Some((server, raw))).await;
     let (server, raw) = f.tasks.as_ref().unwrap();
     let revision = native::provider(server, raw, &f.issuer.origin);
@@ -652,7 +654,7 @@ async fn actual_corrupt_user_manifest_returns_causal_error_without_partial_succe
 
 #[tokio::test]
 async fn user_runtime_symlink_preserves_the_authorized_memory_payload() {
-    let (_temp, server, raw) = tasks(Some(&READ));
+    let (_temp, server, raw) = tasks(Some(&WRITE));
     let f = Fixture::with_tasks(policy(), Some((server, raw))).await;
     let (server, raw) = f.tasks.as_ref().unwrap();
     let revision = native::provider(server, raw, &f.issuer.origin);

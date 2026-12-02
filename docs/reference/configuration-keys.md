@@ -66,13 +66,13 @@ All booleans. `modules.ast`, `modules.knowledge`, `modules.memory`, `modules.tas
 
 ## Browser
 
-`task.browser` (global, environment or command line) configures Broker sign-in for the web UI. It
-is derived automatically from an active Broker account; set it for a public server.
+`task.browser` (global, environment or command line) tunes Broker sign-in for the web UI. People
+sign in through the installation's Broker provider, and the Broker's project-access route decides
+their projects; with no Broker configured there is no web sign-in and the key is ignored. Without
+the key, the defaults below apply (with `allow_loopback_http: true`); set it for a public server.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `providers` | — | Broker provider names allowed to sign in (required) |
-| `project_endpoint` | — | Broker project-access endpoint, `https://<broker>/v1/project/access/authorize` (required) |
 | `public_origin` | the local listener | Public HTTPS origin of the UI |
 | `allow_loopback_http` | `false` | Allow plain HTTP on localhost (development) |
 | `knowledge_conversations` | `false` | Enable Knowledge conversations in the UI (needs the provider's MCP resource) |
@@ -81,7 +81,7 @@ is derived automatically from an active Broker account; set it for a public serv
 | `refresh_margin_ms` | `60000` | Token refresh margin |
 
 ```bash
-graphit config --global set task.browser '{"providers":["company"],"project_endpoint":"https://broker.example.com/v1/project/access/authorize","public_origin":"https://graphit.example.com"}'
+graphit config --global set task.browser '{"public_origin":"https://graphit.example.com"}'
 ```
 
 ## Dream

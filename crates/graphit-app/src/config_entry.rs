@@ -30,7 +30,7 @@ pub struct Arguments {
 enum Command {
     /// Persist JSON or literal text; CSV settings and secrets remain strings.
     #[command(
-        after_help = "CSV list settings: ast.grammar, ast.grammars_whitelist, ast.grammars_blacklist, ast.scip.parsers, knowledge.extensions. An empty value clears the selected list, subject to that setting's validation.\n\nExamples:\n  graphit config set knowledge.extensions md,txt\n  graphit config set ast.scip.parsers .zig=registry.example/parser:1,.exm=registry.example/parser:2\n\nStructured settings such as githooks, task.browser, daemon.models and agents.<agent>.instructions require JSON objects. Hook commands are complete strings, never CSV. Project writes preserve identity and metadata in project.json; githooks is at the document root, outside settings. Inside task.browser, providers accepts an array of strings or a comma-separated string."
+        after_help = "CSV list settings: ast.grammar, ast.grammars_whitelist, ast.grammars_blacklist, ast.scip.parsers, knowledge.extensions. An empty value clears the selected list, subject to that setting's validation.\n\nExamples:\n  graphit config set knowledge.extensions md,txt\n  graphit config set ast.scip.parsers .zig=registry.example/parser:1,.exm=registry.example/parser:2\n\nStructured settings such as githooks, task.browser, daemon.models and agents.<agent>.instructions require JSON objects. Hook commands are complete strings, never CSV. Project writes preserve identity and metadata in project.json; githooks is at the document root, outside settings."
     )]
     Set {
         #[arg(value_parser = ConfigKey::new)]

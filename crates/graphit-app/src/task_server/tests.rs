@@ -266,18 +266,6 @@ pub(crate) fn fixture_with_reference_permissions(
             user: permissions.to_vec(),
             imported_reads: imports,
         });
-        web.push(WebPolicy {
-            provider: "seed".into(),
-            user: vec![
-                Permission::ReadUser,
-                Permission::Read(Module::Memory),
-                Permission::MutateUser,
-                Permission::WriteMemory,
-                Permission::Read(Module::Task),
-                Permission::WriteTask,
-            ],
-            imported_reads: false,
-        });
     } else if imports {
         web.push(WebPolicy {
             provider: "broker".into(),
@@ -694,14 +682,21 @@ pub(crate) fn browser_provider(
         .store()
         .mutate(|document| {
             if remove {
-                document.remove_provider("broker", false)
+                // Removing an absent Broker changes nothing (the slot may hold the local one).
+                if document.provider("broker").is_none() {
+                    return Ok(());
+                }
+                document.remove_provider("broker", 1)
             } else {
                 document.add_provider(
                     "broker".into(),
                     ProviderConfig {
+                        // The installation's one Broker also serves web MCP clients.
                         kind: ProviderKind::Broker(BrokerService {
                             endpoint: endpoint.into(),
-                            mcp_resource: None,
+                            mcp_resource: Some(
+                                crate::task_server::browser::user_memory_fixture::RESOURCE.into(),
+                            ),
                             allow_anonymous: false,
                         }),
                         embedding: AiService::Disabled,
@@ -719,13 +714,13 @@ pub(crate) fn browser_provider(
             }
         })
         .unwrap();
+    if remove {
+        return 0;
+    }
     assert_eq!(
         publication,
         graphit_auth::store::AuthPublicationEffect::Applied
     );
-    if remove {
-        return 0;
-    }
     issuer
         .store()
         .load()

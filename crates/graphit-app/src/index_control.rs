@@ -232,6 +232,11 @@ async fn embedding_status(
     };
     let metadata = match metadata {
         Ok(metadata) => metadata,
+        // The provider serves no embeddings (a Broker without the service): no vectors.
+        Err(crate::embedding_service::EmbeddingServiceError::Unavailable) => {
+            return json!({"state":"no_model","space":null,"modules":{},
+                "reason":"no_embeddings_service"});
+        }
         Err(error) => {
             return json!({"state":"no_model","space":null,"modules":{},
                 "reason":format!("{:?}", error.kind())});

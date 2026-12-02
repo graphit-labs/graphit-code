@@ -89,12 +89,20 @@ impl Fixture {
             CommandResult::Publication(_) => panic!("expected read"),
         }
     }
+    /// A change that applied: a publication, or the answer of `provider add|remove`.
     pub(super) fn publish(&self, arguments: &[&str], now: i64) {
         match self.run(arguments, now).unwrap() {
             CommandResult::Publication(publication) => {
                 assert_eq!(publication, AuthPublicationEffect::Applied);
             }
-            CommandResult::Read(_) => panic!("expected publication"),
+            CommandResult::Read(value) => assert_eq!(value["status"], "applied", "{value}"),
+        }
+    }
+    /// The answer of `provider add|remove`.
+    pub(super) fn change(&self, arguments: &[&str], now: i64) -> Value {
+        match self.run(arguments, now).unwrap() {
+            CommandResult::Read(value) => value,
+            CommandResult::Publication(_) => panic!("expected an answer"),
         }
     }
     fn authenticate_local(&self, key: &str) -> Result<(), graphit_auth::AuthError> {
@@ -113,9 +121,11 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn local_login_account_selection_and_logout_keep_credentials_private() {
+fn local_login_replaces_the_one_sign_in_and_logout_keeps_credentials_private() {
     let f = Fixture::new(true);
-    f.publish(&["provider", "add", "workstation", "--type", "local"], 1);
+    let added = f.change(&["provider", "add", "workstation", "--type", "local"], 1);
+    assert_eq!(added["provider"], "workstation");
+    assert_eq!(added["active"], "workstation");
     for (name, now) in [("alice", 2), ("bob", 3)] {
         let key = if name == "alice" {
             "secret-cli-canary"
@@ -141,34 +151,37 @@ fn local_login_account_selection_and_logout_keep_credentials_private() {
             now,
         );
     }
-    let accounts = f.read(&["account", "list"]);
-    assert_eq!(accounts["active"], "bob");
-    assert_eq!(accounts["profiles"].as_array().unwrap().len(), 2);
-    assert!(!accounts.to_string().contains("secret-cli-canary"));
-    assert!(!accounts.to_string().contains("mcp_key"));
-    f.publish(&["account", "use", "alice"], 4);
-    assert_eq!(f.read(&["account", "show"])["profile"]["name"], "alice");
+    // One sign-in at a time: bob's replaced alice's.
+    let account = f.read(&["account", "show"]);
+    assert_eq!(account["profile"]["name"], "bob");
+    assert_eq!(account["profile"]["active"], true);
+    assert!(!account.to_string().contains("secret-cli-canary"));
+    assert!(!account.to_string().contains("mcp_key"));
+    assert!(f.authenticate_local("secret-cli-canary").is_err());
+    assert!(f.authenticate_local("other-secret-canary").is_ok());
+    // Signing out of the local provider leaves it active with a fresh sign-in, keys gone.
     f.publish(&["logout"], 5);
-    assert!(f.read(&["account", "show"])["profile"].is_null());
-    assert_eq!(
-        f.read(&["account", "list"])["profiles"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        !f.bytes()
-            .unwrap()
-            .windows(b"secret-cli-canary".len())
-            .any(|v| v == b"secret-cli-canary")
-    );
+    let account = f.read(&["account", "show"]);
+    assert_eq!(account["profile"]["name"], "workstation");
+    assert_eq!(account["profile"]["active"], true);
+    assert!(f.authenticate_local("other-secret-canary").is_err());
+    for canary in [b"secret-cli-canary".as_slice(), b"other-secret-canary"] {
+        assert!(
+            !f.bytes()
+                .unwrap()
+                .windows(canary.len())
+                .any(|v| v == canary)
+        );
+    }
 }
 #[test]
-fn provider_creation_defaults_match_kind_and_preserve_active_local_profile() {
+fn provider_creation_defaults_match_kind_and_each_provider_replaces_the_last() {
     let f = Fixture::new(true);
-    f.publish(&["provider", "add", "local", "--type", "local"], 1);
-    let local = f.read(&["provider", "show", "local"]);
+    let added = f.change(&["provider", "add", "local", "--type", "local"], 1);
+    assert!(added["replaced"].is_null());
+    assert_eq!(added["active"], "local");
+    let local = f.read(&["provider", "show"])["provider"].clone();
+    assert_eq!(local["name"], "local");
     assert_eq!(local["config"]["s3"]["source"], "login");
     assert_eq!(local["config"]["embedding"]["mode"], "local");
     assert_eq!(local["config"]["rerank"]["mode"], "local");
@@ -186,7 +199,9 @@ fn provider_creation_defaults_match_kind_and_preserve_active_local_profile() {
         ],
         2,
     );
-    f.publish(
+    assert!(f.authenticate_local("provider-default-canary").is_ok());
+    // A Broker replaces the local provider and its sign-in; nothing is active until sign-in.
+    let added = f.change(
         &[
             "provider",
             "add",
@@ -204,13 +219,19 @@ fn provider_creation_defaults_match_kind_and_preserve_active_local_profile() {
         ],
         3,
     );
-    let broker = f.read(&["provider", "show", "broker-local"]);
+    assert_eq!(added["replaced"], "local");
+    assert!(added["active"].is_null());
+    assert!(f.authenticate_local("provider-default-canary").is_err());
+    assert!(f.read(&["account", "show"])["profile"].is_null());
+    let broker = f.read(&["provider", "show"])["provider"].clone();
+    assert_eq!(broker["name"], "broker-local");
     assert_eq!(broker["config"]["type"], "broker");
     assert_eq!(broker["config"]["s3"]["source"], "broker");
     assert!(broker["config"]["s3"]["bucket"].is_null());
     assert_eq!(broker["config"]["embedding"]["mode"], "disabled");
     assert_eq!(broker["config"]["rerank"]["mode"], "disabled");
-    f.publish(
+    // A second Broker replaces the first.
+    let added = f.change(
         &[
             "provider",
             "add",
@@ -222,12 +243,35 @@ fn provider_creation_defaults_match_kind_and_preserve_active_local_profile() {
         ],
         4,
     );
-    let defaults = f.read(&["provider", "show", "broker-defaults"]);
+    assert_eq!(added["replaced"], "broker-local");
+    let defaults = f.read(&["provider", "show"])["provider"].clone();
+    assert_eq!(defaults["name"], "broker-defaults");
     assert_eq!(defaults["config"]["s3"]["source"], "broker");
     assert_eq!(defaults["config"]["embedding"]["mode"], "broker");
     assert_eq!(defaults["config"]["rerank"]["mode"], "broker");
-    assert_eq!(f.read(&["account", "list"])["active"], "workstation");
-    assert!(f.authenticate_local("provider-default-canary").is_ok());
+    // A local provider replaces the Broker and is active at once.
+    let added = f.change(
+        &[
+            "provider",
+            "add",
+            "workstation",
+            "--type",
+            "local",
+            "--embedding-device",
+            "cuda",
+        ],
+        5,
+    );
+    assert_eq!(added["replaced"], "broker-defaults");
+    assert_eq!(added["active"], "workstation");
+    // And a new local configuration replaces the previous one, even under the same name.
+    let added = f.change(&["provider", "add", "workstation", "--type", "local"], 6);
+    assert_eq!(added["replaced"], "workstation");
+    assert_eq!(added["active"], "workstation");
+    assert_eq!(
+        f.read(&["provider", "show"])["provider"]["config"]["embedding"]["device"],
+        "cpu"
+    );
 }
 
 #[test]
@@ -276,11 +320,8 @@ fn broker_provider_rejects_local_direct_and_device_options_without_publication()
     ] {
         let prior = f.bytes();
         assert!(
-            f.run(
-                &["provider", "update", "managed", options[0], options[1]],
-                2
-            )
-            .is_err()
+            f.run(&["provider", "update", options[0], options[1]], 2)
+                .is_err()
         );
         assert_eq!(f.bytes(), prior);
     }
@@ -304,19 +345,15 @@ fn provider_updates_preserve_sources_and_require_explicit_kind_transition() {
         ],
         1,
     );
-    f.publish(
-        &["provider", "update", "storage", "--rerank-mode", "disabled"],
-        2,
-    );
+    f.publish(&["provider", "update", "--rerank-mode", "disabled"], 2);
     assert_eq!(
-        f.read(&["provider", "show", "storage"])["config"]["s3"]["source"],
+        f.read(&["provider", "show"])["provider"]["config"]["s3"]["source"],
         "aws-chain"
     );
     let prior = f.bytes();
     let transition = [
         "provider",
         "update",
-        "storage",
         "--type",
         "broker",
         "--broker-endpoint",
@@ -332,22 +369,13 @@ fn provider_updates_preserve_sources_and_require_explicit_kind_transition() {
         .chain(["--s3-credential-source", "broker"])
         .collect();
     f.publish(&explicit, 3);
-    f.publish(
-        &[
-            "provider",
-            "update",
-            "storage",
-            "--embedding-mode",
-            "disabled",
-        ],
-        4,
-    );
-    let broker = f.read(&["provider", "show", "storage"]);
+    f.publish(&["provider", "update", "--embedding-mode", "disabled"], 4);
+    let broker = f.read(&["provider", "show"])["provider"].clone();
     assert_eq!(broker["config"]["s3"]["source"], "broker");
     assert_eq!(broker["config"]["s3"]["bucket"], "data");
     let prior = f.bytes();
     assert!(matches!(
-        f.run(&["provider", "update", "storage", "--clear-s3"], 5),
+        f.run(&["provider", "update", "--clear-s3"], 5),
         Err(CommandError::Profile(_))
     ));
     assert_eq!(f.bytes(), prior);
@@ -355,7 +383,6 @@ fn provider_updates_preserve_sources_and_require_explicit_kind_transition() {
         &[
             "provider",
             "update",
-            "storage",
             "--type",
             "local",
             "--clear-broker",
@@ -365,7 +392,7 @@ fn provider_updates_preserve_sources_and_require_explicit_kind_transition() {
         5,
     );
     assert_eq!(
-        f.read(&["provider", "show", "storage"])["config"]["s3"]["source"],
+        f.read(&["provider", "show"])["provider"]["config"]["s3"]["source"],
         "login"
     );
 }
@@ -402,7 +429,7 @@ fn provider_creation_rejects_explicit_incompatible_source_and_nonloopback_http()
 }
 
 #[test]
-fn provider_update_preserves_omitted_settings_and_invalidates_dependent_login() {
+fn provider_update_preserves_omitted_settings_and_keeps_the_local_sign_in() {
     let f = Fixture::new(true);
     f.publish(
         &[
@@ -448,53 +475,41 @@ fn provider_update_preserves_omitted_settings_and_invalidates_dependent_login() 
             .contains("local-s3-secret-canary")
     );
     assert!(f.authenticate_local("local-profile-canary").is_ok());
-    f.publish(
-        &["provider", "update", "local", "--rerank-mode", "disabled"],
-        3,
-    );
-    let config = &f.read(&["provider", "show", "local"])["config"];
+    f.publish(&["provider", "update", "--rerank-mode", "disabled"], 3);
+    let config = &f.read(&["provider", "show"])["provider"]["config"];
     assert_eq!(config["embedding"]["device_id"], 2);
     assert_eq!(config["s3"]["bucket"], "data");
     assert_eq!(config["rerank"]["mode"], "disabled");
-    assert_eq!(f.read(&["account", "list"])["active"], "alice");
-    assert!(matches!(
-        f.authenticate_local("local-profile-canary"),
-        Err(graphit_auth::AuthError::Denied)
-    ));
+    assert_eq!(f.read(&["account", "show"])["profile"]["name"], "alice");
+    assert!(f.authenticate_local("local-profile-canary").is_ok());
 }
 #[test]
-fn provider_removal_requires_explicit_intent_and_actual_cascade() {
-    assert!(Arguments::try_parse_from(["graphit", "provider", "remove", "local"]).is_err());
+fn provider_removal_requires_explicit_intent_and_returns_to_the_local_provider() {
+    assert!(Arguments::try_parse_from(["graphit", "provider", "remove"]).is_err());
     let f = Fixture::new(true);
-    f.publish(&["provider", "add", "local", "--type", "local"], 1);
     f.publish(
         &[
-            "login",
-            "--provider",
-            "local",
-            "--profile",
-            "alice",
-            "--username",
-            "alice",
+            "provider",
+            "add",
+            "company",
+            "--type",
+            "broker",
+            "--broker-endpoint",
+            "http://127.0.0.1:34461",
         ],
-        2,
+        1,
     );
-    let before = f.bytes();
-    assert!(f.run(&["provider", "remove", "local", "--yes"], 3).is_err());
-    assert_eq!(f.bytes(), before);
-    f.publish(&["provider", "remove", "local", "--yes", "--cascade"], 4);
-    assert!(
-        f.read(&["provider", "list"])["providers"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        f.read(&["account", "list"])["profiles"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let removed = f.change(&["provider", "remove", "--yes"], 2);
+    assert_eq!(removed["removed"], "company");
+    assert_eq!(removed["active"], "local");
+    let provider = f.read(&["provider", "show"])["provider"].clone();
+    assert_eq!(provider["name"], "local");
+    assert_eq!(provider["config"]["type"], "local");
+    assert_eq!(f.read(&["account", "show"])["profile"]["active"], true);
+    // Removing the local provider resets it.
+    let removed = f.change(&["provider", "remove", "--yes"], 3);
+    assert_eq!(removed["removed"], "local");
+    assert_eq!(removed["active"], "local");
 }
 #[test]
 fn runtime_identity_without_administrative_permission_is_denied() {
@@ -540,7 +555,7 @@ fn conflicting_and_unknown_arguments_are_errors() {
             "--s3-bucket",
             "data",
         ],
-        vec!["account", "use", "x", "--unknown"],
+        vec!["account", "show", "--unknown"],
     ] {
         assert!(Arguments::try_parse_from(std::iter::once("graphit").chain(args)).is_err());
     }
@@ -615,18 +630,15 @@ fn literal_ai_options_preserve_omission_and_require_explicit_clearing() {
         ],
         1,
     );
-    f.publish(
-        &["provider", "update", "openai", "--rerank-mode", "disabled"],
-        2,
-    );
-    let config = f.read(&["provider", "show", "openai"]);
+    f.publish(&["provider", "update", "--rerank-mode", "disabled"], 2);
+    let config = f.read(&["provider", "show"])["provider"].clone();
     assert_eq!(
         config["config"]["embedding"]["model_revision"],
         "fixture-deployment-2026-10"
     );
     assert_eq!(config["config"]["embedding"]["recipe"], "fixture-vector-v1");
     assert_eq!(
-        f.read(&["provider", "show", "openai"])["config"]["embedding"]["request_dimensions"],
+        f.read(&["provider", "show"])["provider"]["config"]["embedding"]["request_dimensions"],
         512
     );
     let prior = f.bytes();
@@ -635,7 +647,6 @@ fn literal_ai_options_preserve_omission_and_require_explicit_clearing() {
             &[
                 "provider",
                 "update",
-                "openai",
                 "--embedding-protocol",
                 "openai-compatible"
             ],
@@ -648,7 +659,6 @@ fn literal_ai_options_preserve_omission_and_require_explicit_clearing() {
         &[
             "provider",
             "update",
-            "openai",
             "--embedding-protocol",
             "openai-compatible",
             "--embedding-clear-request-dimensions",
@@ -656,7 +666,7 @@ fn literal_ai_options_preserve_omission_and_require_explicit_clearing() {
         3,
     );
     assert!(
-        f.read(&["provider", "show", "openai"])["config"]["embedding"]["request_dimensions"]
+        f.read(&["provider", "show"])["provider"]["config"]["embedding"]["request_dimensions"]
             .is_null()
     );
     f.publish(
@@ -685,23 +695,15 @@ fn literal_ai_options_preserve_omission_and_require_explicit_clearing() {
         ],
         4,
     );
-    f.publish(
-        &["provider", "update", "google", "--rerank-mode", "disabled"],
-        5,
-    );
+    f.publish(&["provider", "update", "--rerank-mode", "disabled"], 5);
     assert_eq!(
-        f.read(&["provider", "show", "google"])["config"]["embedding"]["batch_endpoint"],
+        f.read(&["provider", "show"])["provider"]["config"]["embedding"]["batch_endpoint"],
         "https://ai.example/v1/models/retrieval:batchEmbedContents"
     );
     let prior = f.bytes();
     assert!(
         f.run(
-            &[
-                "provider",
-                "update",
-                "google",
-                "--embedding-clear-batch-endpoint"
-            ],
+            &["provider", "update", "--embedding-clear-batch-endpoint"],
             6
         )
         .is_err()
@@ -712,7 +714,6 @@ fn literal_ai_options_preserve_omission_and_require_explicit_clearing() {
             "graphit",
             "provider",
             "update",
-            "google",
             "--embedding-protocol",
             "google"
         ])
@@ -723,7 +724,6 @@ fn literal_ai_options_preserve_omission_and_require_explicit_clearing() {
             "graphit",
             "provider",
             "update",
-            "openai",
             "--embedding-request-dimensions",
             "128",
             "--embedding-clear-request-dimensions"
@@ -866,18 +866,9 @@ fn direct_rerank_admits_native_protocols_and_rejects_embedding_only_configuratio
         "jina",
         "jina-v1",
     ] {
-        f.publish(
-            &[
-                "provider",
-                "update",
-                "rerank",
-                "--rerank-protocol",
-                protocol,
-            ],
-            2,
-        );
+        f.publish(&["provider", "update", "--rerank-protocol", protocol], 2);
         assert_eq!(
-            f.read(&["provider", "show", "rerank"])["config"]["rerank"]["protocol"],
+            f.read(&["provider", "show"])["provider"]["config"]["rerank"]["protocol"],
             protocol
         );
     }
@@ -889,17 +880,8 @@ fn direct_rerank_admits_native_protocols_and_rejects_embedding_only_configuratio
         "google-gemini-2",
     ] {
         assert!(
-            f.run(
-                &[
-                    "provider",
-                    "update",
-                    "rerank",
-                    "--rerank-protocol",
-                    protocol
-                ],
-                3
-            )
-            .is_err()
+            f.run(&["provider", "update", "--rerank-protocol", protocol], 3)
+                .is_err()
         );
         assert_eq!(f.bytes(), prior);
     }
@@ -909,7 +891,7 @@ fn direct_rerank_admits_native_protocols_and_rejects_embedding_only_configuratio
         ("--rerank-batch-endpoint", Some("https://ai.example/batch")),
         ("--rerank-clear-batch-endpoint", None),
     ] {
-        let mut arguments = vec!["graphit", "provider", "update", "rerank", flag];
+        let mut arguments = vec!["graphit", "provider", "update", flag];
         arguments.extend(value);
         match Arguments::try_parse_from(arguments) {
             Err(error) => assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument),

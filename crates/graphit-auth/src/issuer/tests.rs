@@ -420,11 +420,13 @@ fn services_follow_the_active_provider() {
             doc.update_provider("local", config, 2)
         })
         .unwrap();
-    // The provider changed, so its profile must log in again.
-    assert!(matches!(
-        f.issuer.service(&principal, ServicePurpose::Embedding),
-        Err(ServiceUseError::Profile(ProfileError::Stale))
-    ));
+    // A changed local provider keeps its sign-in: the direct API uses the stored key.
+    let direct = f
+        .issuer
+        .service(&principal, ServicePurpose::Embedding)
+        .unwrap();
+    assert_eq!(direct.mode(), ServiceMode::Direct);
+    assert_eq!(direct.credential(), Some("api-key"));
 }
 
 #[test]
@@ -516,9 +518,10 @@ fn broker_session(f: &Fixture, web: bool) -> Principal {
 }
 
 /// The rule: a Broker session's embedding and rerank are served by its Broker, never by this
-/// machine's local models, even when the active provider runs local models.
+/// machine's local models. A configured Broker replaces the local provider, so nothing local
+/// serves the installation either, even before it signs in.
 #[test]
-fn broker_sessions_use_their_broker_for_models_beside_a_local_provider() {
+fn broker_sessions_use_their_broker_for_models_and_the_local_provider_is_gone() {
     let f = fixture(&[]);
     f.issuer
         .store()
@@ -546,35 +549,26 @@ fn broker_sessions_use_their_broker_for_models_beside_a_local_provider() {
                 "company".into(),
                 broker_provider(AiService::Broker, AiService::Broker),
                 1,
-            )?;
-            doc.replace_profile_data(
-                ProfileData {
-                    name: "me".into(),
-                    provider: "local".into(),
-                    username: "me".into(),
-                    organization: None,
-                    teams: vec![],
-                    credentials: ProfileCredentials::Local(LocalCredentials {
-                        anonymous: false,
-                        mcp_key: Some(Secret::new("key".to_owned().into())),
-                        broker_key: None,
-                        embedding_api_key: None,
-                        rerank_api_key: None,
-                        s3: None,
-                    }),
-                },
-                1,
-            )?;
-            doc.activate("me")
+            )
         })
         .unwrap();
-    // The installation's own local provider still runs its models locally.
+    // The Broker replaced the local provider: the installation has no model until it signs in.
     let installation = f.issuer.installation_principal();
     for purpose in [ServicePurpose::Embedding, ServicePurpose::Rerank] {
-        let service = f.issuer.service(&installation, purpose).unwrap();
-        assert!(matches!(service.binding(), ServiceBinding::Local { .. }));
-        assert_eq!(service.mode(), ServiceMode::LocalAuthorized);
+        assert!(matches!(
+            f.issuer.service(&installation, purpose),
+            Err(ServiceUseError::Profile(ProfileError::NoActive))
+        ));
     }
+    assert!(
+        f.issuer
+            .store()
+            .load()
+            .unwrap()
+            .document()
+            .provider("local")
+            .is_none()
+    );
     for web in [true, false] {
         let session = broker_session(&f, web);
         for purpose in [ServicePurpose::Embedding, ServicePurpose::Rerank] {

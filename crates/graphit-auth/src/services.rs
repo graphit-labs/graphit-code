@@ -378,7 +378,7 @@ impl RoleIssuer {
             if broker_user {
                 return Err(AuthError::Denied.into());
             }
-            let (credential, expires_at) = standalone_credential(&config.s3, profile)?;
+            let (credential, expires_at) = standalone_credential(&config.s3, profile, purpose)?;
             service.mode = ServiceMode::StandaloneS3;
             service.binding = ServiceBinding::StandaloneS3 {
                 provider: name,
@@ -502,6 +502,7 @@ fn local_credentials(
 fn standalone_credential(
     location: &S3Location,
     profile: Option<&ProfileRecord>,
+    purpose: ServicePurpose,
 ) -> Result<(S3Credential, Option<SystemTime>), ServiceUseError> {
     let Some(profile) = profile else {
         return Ok((S3Credential::Anonymous, None));
@@ -512,7 +513,15 @@ fn standalone_credential(
     }
     match location.source {
         S3Source::LocalCredentials => {
-            let s3 = keys.s3.as_ref().ok_or(ServiceUseError::LoginRequired)?;
+            // The local provider is always signed in; without stored keys a Hub bucket is
+            // read anonymously, as a public catalog.
+            let Some(s3) = keys.s3.as_ref() else {
+                return if purpose == ServicePurpose::HubRead {
+                    Ok((S3Credential::Anonymous, None))
+                } else {
+                    Err(ServiceUseError::LoginRequired)
+                };
+            };
             let key = |value: &Option<crate::profile::Secret>| {
                 value
                     .as_ref()

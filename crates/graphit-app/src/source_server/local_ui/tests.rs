@@ -563,8 +563,13 @@ async fn local_ui_rejects_foreign_origins_hosts_and_simple_posts() {
 #[tokio::test]
 async fn explicit_broker_configuration_keeps_the_broker_boundary() {
     let f = fixture();
-    graphit_core::config::ConfigStore::global(&f.paths).unwrap().set(graphit_core::config::ConfigKey::new("task.browser").unwrap(),json!({"providers":["company"],"project_endpoint":"https://broker.example/v1/project/access/authorize"}),Duration::from_secs(5),&Cancellation::default()).unwrap();
-    let router = app(&f);
+    // The daemon serves Broker sign-in: a Broker provider is configured.
+    let router = Router::new()
+        .fallback(|| async { StatusCode::UNAUTHORIZED })
+        .layer(axum::middleware::from_fn_with_state(
+            LocalUi::new(f.server.clone(), "127.0.0.1:9876".parse().unwrap(), true),
+            dispatch,
+        ));
     let caps = value(
         router
             .clone()

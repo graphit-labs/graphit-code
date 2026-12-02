@@ -352,6 +352,7 @@ enum StoredCredentials {
         subject: String,
         tokens: BrokerDeviceTokens,
         s3_disabled: bool,
+        service_credential: bool,
     },
 }
 object!(TokensSeed, StoredTokens, s, access_token => string(s, secret), refresh_token => string(s, secret), id_token => string(s, secret), token_type => string(s, literal), expires_at => Timestamp(s); {
@@ -370,13 +371,14 @@ object!(CredentialsSeed, StoredCredentials, s, kind => string(s, literal), local
                 s3_disabled: req!(s, s3_disabled),
             }))
         }
-        "broker_device" if local.is_none() => {
+        kind @ ("broker_device" | "broker_service") if local.is_none() => {
             let tokens = req!(s, tokens);
             if tokens.id_token.is_some() || tokens.refresh_token.is_some() { return Err(s.invalid()); }
             Ok(StoredCredentials::BrokerDevice {
                 issuer: req!(s, issuer), subject: req!(s, subject),
                 tokens: BrokerDeviceTokens { access_token: tokens.access_token, expires_at: tokens.expires_at },
                 s3_disabled: req!(s, s3_disabled),
+                service_credential: kind == "broker_service",
             })
         }
         _ => Err(s.invalid()),
@@ -389,8 +391,8 @@ object!(DataSeed, ProfileBody, s, name => string(s, parse_name), provider => str
         StoredCredentials::Named(credentials) => ProfileBody::Named(ProfileData {
             name, provider, username: req!(s, username), organization, teams: req!(s, teams), credentials,
         }),
-        StoredCredentials::BrokerDevice { issuer, subject, tokens, s3_disabled } => ProfileBody::BrokerDevice(BrokerDeviceProfileData {
-            name, provider, issuer, subject, tokens, s3_disabled,
+        StoredCredentials::BrokerDevice { issuer, subject, tokens, s3_disabled, service_credential } => ProfileBody::BrokerDevice(BrokerDeviceProfileData {
+            name, provider, issuer, subject, tokens, s3_disabled, service_credential,
             metadata: BrokerDeviceMetadata { username, organization, teams },
         }),
     };
@@ -440,6 +442,12 @@ object!(DocumentSeed, AuthDocument, s, format => string(s, literal), epoch => Un
         }
         if let Some(provider) = document.provider(p.provider()).filter(|v| v.revision == p.provider_revision) { s.result(validate_body(&p.data, Some(&provider.config)))?; }
     }
+    // One provider at a time with at most one sign-in, which is the active one.
+    let single = document.providers.len() <= 1
+        && document.profiles.len() <= 1
+        && document.profiles.iter().all(|p| document.providers.first().is_some_and(|provider| provider.name == p.provider()))
+        && document.active_profile.as_deref() == document.profiles.first().map(ProfileRecord::name);
+    if !single { return Err(s.invalid()); }
     Ok(document)
 });
 
@@ -793,7 +801,16 @@ fn write_device_data(
     w.key("credentials", &mut first)?;
     w.object(5)?;
     let mut credential = true;
-    key!(w, credential, "kind", w.text("broker_device"));
+    key!(
+        w,
+        credential,
+        "kind",
+        w.text(if data.service_credential {
+            "broker_service"
+        } else {
+            "broker_device"
+        })
+    );
     key!(w, credential, "issuer", w.text(&data.issuer));
     key!(w, credential, "subject", w.text(&data.subject));
     w.key("tokens", &mut credential)?;

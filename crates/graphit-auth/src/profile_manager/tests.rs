@@ -94,38 +94,45 @@ fn managing_profiles_needs_manage_auth_profiles() {
 }
 
 #[test]
-fn providers_and_local_profiles_are_last_write_wins() {
+fn one_provider_at_a_time_with_its_one_sign_in_active() {
     let cancel = Cancellation::default();
     let request = request(&cancel);
     let f = crate::issuer::tests::fixture(&[Permission::ManageAuthProfiles]);
     let principal = f.issuer.installation_principal();
     let manager = NativeProfileManager::new(&f.issuer, &principal, &request).unwrap();
+    // A fresh installation gets the local provider, active, without any login.
     assert_eq!(
-        manager.ensure_default_local(1).unwrap(),
+        manager.activate_local(1).unwrap(),
         AuthPublicationEffect::Applied
     );
     assert_eq!(
-        manager.ensure_default_local(1).unwrap(),
+        manager.activate_local(1).unwrap(),
         AuthPublicationEffect::Unchanged
     );
+    let snapshot = manager.snapshot().unwrap();
+    assert_eq!(snapshot.active_name(), Some("local"));
+    assert_eq!(snapshot.providers().len(), 1);
+    // A new sign-in replaces the previous one and is active; the same one is last-write-wins.
     manager.install_local(local_input("first"), 2).unwrap();
     manager.install_local(local_input("second"), 3).unwrap();
-    // Replacing an existing profile needs no expected revision.
-    manager.install_local(local_input("first"), 4).unwrap();
+    manager.install_local(local_input("second"), 4).unwrap();
     let snapshot = manager.snapshot().unwrap();
-    assert_eq!(snapshot.active_name(), Some("first"));
-    assert_eq!(snapshot.profiles().len(), 2);
-    let revision = snapshot.revision();
-    manager.activate("second").unwrap();
-    manager.logout(None).unwrap();
-    let snapshot = manager.snapshot().unwrap();
-    assert_eq!(snapshot.active_name(), None);
+    assert_eq!(snapshot.active_name(), Some("second"));
     assert_eq!(snapshot.profiles().len(), 1);
-    assert_eq!(snapshot.revision(), revision + 2);
-    manager.update_provider("local", local_config(), 5).unwrap();
-    assert!(manager.remove_provider("local", false).is_err());
-    manager.remove_provider("local", true).unwrap();
-    assert_eq!(manager.snapshot().unwrap().profiles().len(), 0);
+    // Signing out of the local provider leaves it active with a fresh profile.
+    manager.logout(None, 5).unwrap();
+    let snapshot = manager.snapshot().unwrap();
+    assert_eq!(snapshot.active_name(), Some("local"));
+    assert_eq!(snapshot.profiles().len(), 1);
+    manager.update_provider("local", local_config(), 6).unwrap();
+    assert_eq!(manager.snapshot().unwrap().active_name(), Some("local"));
+    // Removing it brings the default local provider back, active.
+    assert!(manager.remove_provider("missing", 7).is_err());
+    manager.remove_provider("local", 7).unwrap();
+    let snapshot = manager.snapshot().unwrap();
+    assert_eq!(snapshot.active_name(), Some("local"));
+    assert_eq!(snapshot.providers().len(), 1);
+    assert_eq!(snapshot.profiles().len(), 1);
 }
 
 fn query(url: &str, key: &str) -> String {

@@ -257,6 +257,7 @@ async fn perform(
     };
     if let Action::Login(profile) = action {
         let arguments = auth_cli::LoginArguments {
+            service_credential: None,
             device: false,
             profile: profile.name,
             provider: profile.provider,
@@ -285,52 +286,45 @@ async fn perform(
         .await?;
     }
     let profiles = if running {
-        let providers = auth(
+        let provider = auth(
             inputs,
             policy,
             original,
             &auth_cli::Command::Provider(Box::new(auth_cli::ProviderArguments {
-                command: auth_cli::ProviderCommand::List,
+                command: auth_cli::ProviderCommand::Show,
             })),
             announce,
         )
         .await?;
-        let accounts = auth(
+        let account = auth(
             inputs,
             policy,
             original,
             &auth_cli::Command::Account(auth_cli::AccountArguments {
-                command: auth_cli::AccountCommand::List,
+                command: auth_cli::AccountCommand::Show,
             }),
             announce,
         )
         .await?;
-        let providers: serde_json::Value =
-            serde_json::from_slice(&providers).map_err(io::Error::other)?;
-        let accounts: serde_json::Value =
-            serde_json::from_slice(&accounts).map_err(io::Error::other)?;
-        let broker_names = providers["providers"]
-            .as_array()
-            .ok_or_else(|| io::Error::other("Auth providers missing"))?
-            .iter()
-            .filter(|p| p["config"]["type"] == "broker")
-            .filter_map(|p| p["name"].as_str())
-            .collect::<Vec<_>>();
+        let provider: serde_json::Value =
+            serde_json::from_slice(&provider).map_err(io::Error::other)?;
+        let account: serde_json::Value =
+            serde_json::from_slice(&account).map_err(io::Error::other)?;
+        // The installation's one provider: when it is a Broker, its sign-in (or a new one).
+        let provider = &provider["provider"];
         Some(
-            accounts["profiles"]
-                .as_array()
-                .ok_or_else(|| io::Error::other("Auth profiles missing"))?
-                .iter()
-                .filter_map(|p| {
-                    let name = p["name"].as_str()?;
-                    let provider = p["provider"].as_str()?;
-                    let s3_disabled = p["s3_disabled"].as_bool()?;
-                    broker_names.contains(&provider).then(|| LoginProfile {
-                        name: name.into(),
-                        provider: provider.into(),
-                        s3_disabled,
-                    })
+            provider["name"]
+                .as_str()
+                .filter(|_| provider["config"]["type"] == "broker")
+                .map(|name| {
+                    let profile = &account["profile"];
+                    LoginProfile {
+                        name: profile["name"].as_str().unwrap_or(name).into(),
+                        provider: name.into(),
+                        s3_disabled: profile["s3_disabled"].as_bool().unwrap_or(false),
+                    }
                 })
+                .into_iter()
                 .collect(),
         )
     } else {

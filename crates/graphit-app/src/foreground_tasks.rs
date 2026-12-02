@@ -45,11 +45,17 @@ pub(crate) struct McpOAuthConfig {
     pub provider: String,
 }
 
+/// `task.browser`: web sign-in settings. Web users sign in through the installation's one
+/// Broker provider, and its project-access route decides their projects; with no Broker
+/// configured there is no web sign-in.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BrowserConfig {
-    #[serde(deserialize_with = "browser_providers")]
+    /// The configured Broker provider's name, filled in at capture.
+    #[serde(skip)]
     providers: Vec<String>,
+    /// The Broker's `/v1/project/access/authorize`, filled in at capture.
+    #[serde(skip)]
     project_endpoint: String,
     #[serde(default)]
     public_origin: Option<String>,
@@ -63,21 +69,6 @@ struct BrowserConfig {
     session_lifetime_ms: u64,
     #[serde(default = "refresh_default")]
     refresh_margin_ms: u64,
-}
-fn browser_providers<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Providers {
-        Csv(String),
-        List(Vec<String>),
-    }
-    Ok(match Providers::deserialize(deserializer)? {
-        Providers::Csv(text) if text.trim().is_empty() => Vec::new(),
-        Providers::Csv(text) => text.split(',').map(|name| name.trim().to_owned()).collect(),
-        Providers::List(names) => names,
-    })
 }
 fn login_default() -> u64 {
     300_000
@@ -144,43 +135,22 @@ impl ForegroundTaskConfig {
     pub(crate) fn browser_providers(&self) -> &[String] {
         &self.config.providers
     }
-    pub(crate) fn for_active_broker(
-        provider: &graphit_auth::profile::ProviderRecord,
-        hub: &HubResourcePolicy,
-        binding: NativeBinding,
-        original: &SnapshotContext,
-        brand: &graphit_core::brand::Brand,
-    ) -> io::Result<Option<Self>> {
-        let ProviderKind::Broker(service) = &provider.config().kind else {
-            return Ok(None);
-        };
-        let endpoint = url::Url::parse(&service.endpoint).map_err(io::Error::other)?;
-        let project_endpoint = endpoint
-            .join("/v1/project/access/authorize")
-            .map_err(io::Error::other)?;
-        let defaults = graphit_core::config::ConfigDocument::new(
-            brand,
-            ConfigSource::Command,
-            [(
-                ConfigKey::new("task.browser")?,
-                serde_json::json!({"providers":[provider.name()],"project_endpoint":project_endpoint.as_str(),"allow_loopback_http":true}),
-            )],
-        )?;
-        Self::capture(
-            &ConfigSnapshot::new(brand, [defaults])?,
-            hub,
-            binding,
-            original,
-        )
-    }
+    /// The web sign-in of `broker`, the installation's Broker provider: `task.browser` when
+    /// it is set, otherwise the defaults. `None` without a Broker.
     pub(crate) fn capture(
         config: &ConfigSnapshot,
+        broker: Option<&graphit_auth::profile::ProviderRecord>,
         hub: &HubResourcePolicy,
-
         binding: NativeBinding,
         original: &SnapshotContext,
     ) -> io::Result<Option<Self>> {
         original.check()?;
+        let Some(broker) = broker else {
+            return Ok(None);
+        };
+        let ProviderKind::Broker(service) = &broker.config().kind else {
+            return Ok(None);
+        };
         let global = ConfigSnapshot::new(
             config.brand(),
             [
@@ -192,24 +162,21 @@ impl ForegroundTaskConfig {
             .into_iter()
             .filter_map(|s| config.layer(s).cloned()),
         )?;
-        let Some(config) = global
+        let mut config = match global
             .get::<BrowserConfig>(&ConfigKey::new("task.browser")?)
             .map_err(|_| invalid("invalid task.browser object"))?
-        else {
-            return Ok(None);
-        };
-        if config.providers.is_empty()
-            || config
-                .providers
-                .iter()
-                .enumerate()
-                .any(|(i, name)| name.trim().is_empty() || config.providers[..i].contains(name))
-            || config.project_endpoint.trim().is_empty()
         {
-            return Err(invalid(
-                "task.browser requires unique Broker providers and a PROJECT endpoint",
-            ));
-        }
+            Some(config) => config,
+            None => serde_json::from_value::<BrowserConfig>(
+                serde_json::json!({"allow_loopback_http": true}),
+            )
+            .map_err(io::Error::other)?,
+        };
+        config.providers = vec![broker.name().to_owned()];
+        config.project_endpoint = url::Url::parse(&service.endpoint)
+            .and_then(|endpoint| endpoint.join("/v1/project/access/authorize"))
+            .map_err(io::Error::other)?
+            .into();
         let duration = |ms: u64, zero_allowed: bool| {
             let value = Duration::from_millis(ms);
             if (!zero_allowed && value.is_zero())
@@ -525,7 +492,7 @@ mod conversation_optin_tests {
     use super::*;
     #[test]
     fn conversation_optin_is_false_unless_literal_bool_true() {
-        let base = serde_json::json!({"providers":["broker"],"project_endpoint":"https://broker.example/access"});
+        let base = serde_json::json!({"public_origin":"https://graphit.example"});
         assert!(
             !serde_json::from_value::<BrowserConfig>(base.clone())
                 .unwrap()

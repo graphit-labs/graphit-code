@@ -2155,10 +2155,14 @@ fn init_dispatch(
         .load()?
         .get::<String>(&key)?
         .is_none();
-    let broker = input
-        .broker
-        .clone()
-        .map(|endpoint| (input.broker_provider.clone(), endpoint, input.device));
+    let broker = input.broker.clone().map(|endpoint| {
+        (
+            input.broker_provider.clone(),
+            endpoint,
+            input.device,
+            input.service_credential.clone(),
+        )
+    });
     let arguments = crate::setup::Arguments {
         agent,
         project_dir: project.root().to_owned(),
@@ -2181,14 +2185,15 @@ fn init_dispatch(
             crate::setup::persist_agent(&configured, installation, original.snapshot())?;
         }
         let config = daemon_global_config(installation, &variables, inline)?;
-        if let Some((name, endpoint, device)) = &broker {
-            // The Broker becomes the installation's provider before the daemon starts, so no
-            // default local provider is created and no local model is set up. With a daemon
-            // already running, signing in switches its embedding space and it re-embeds.
+        if let Some((name, endpoint, device, credential)) = &broker {
+            // The Broker becomes the installation's one provider before the daemon starts:
+            // it replaces the provider configured before (the local one, or another Broker)
+            // and no local model is used. With a daemon already running, signing in switches
+            // its embedding space and it re-embeds.
             outcome["failed_step"] = "broker_provider".into();
             let mut quiet = Vec::new();
-            let mut status = auth_execute(
-                crate::setup::broker_provider(name, endpoint, false),
+            let status = auth_execute(
+                crate::setup::broker_provider(name, endpoint),
                 installation,
                 &policy,
                 &original,
@@ -2196,23 +2201,22 @@ fn init_dispatch(
                 &mut quiet,
             )?;
             if status != ExitCode::SUCCESS {
-                quiet.clear();
-                status = auth_execute(
-                    crate::setup::broker_provider(name, endpoint, true),
-                    installation,
-                    &policy,
-                    &original,
-                    non_interactive,
-                    &mut quiet,
-                )?;
-            }
-            if status != ExitCode::SUCCESS {
                 return Ok(status);
+            }
+            let replaced = serde_json::from_slice::<serde_json::Value>(&quiet)
+                .ok()
+                .and_then(|added| added["replaced"].as_str().map(str::to_owned))
+                .filter(|replaced| replaced != name);
+            if let Some(replaced) = &replaced {
+                writeln!(
+                    io::stderr().lock(),
+                    "The Broker {endpoint} replaces the provider '{replaced}' and its sign-in."
+                )?;
             }
             outcome["failed_step"] = "broker_login".into();
             quiet.clear();
             let status = auth_execute(
-                crate::setup::broker_login(name, *device),
+                crate::setup::broker_login(name, *device, credential.clone()),
                 installation,
                 &policy,
                 &original,
@@ -2221,6 +2225,7 @@ fn init_dispatch(
             )?;
             outcome["broker"] = serde_json::json!({
                 "provider": name, "endpoint": endpoint, "signed_in": status == ExitCode::SUCCESS,
+                "replaced": replaced, "service_credential": credential.is_some(),
             });
             if status != ExitCode::SUCCESS {
                 return Ok(status);

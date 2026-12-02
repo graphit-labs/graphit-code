@@ -123,6 +123,7 @@ async fn published_live_context_resolves_from_the_provider_catalogue() {
             )?;
             doc.replace_broker_device_profile(
                 BrokerDeviceProfileData {
+                    service_credential: false,
                     name: "company-user".into(),
                     provider: "company".into(),
                     issuer: origin.clone(),

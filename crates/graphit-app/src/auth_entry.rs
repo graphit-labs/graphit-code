@@ -131,6 +131,9 @@ pub fn run(
                 .build()?;
             runtime.block_on(async {
                 let result = match &command {
+                    Command::Login(input) if input.service_credential.is_some() => {
+                        auth_cli::broker::service_login(input, &manager, clock()?).await
+                    }
                     Command::Login(input) => {
                         if input.device {
                             auth_cli::device::login(
@@ -263,7 +266,7 @@ mod tests {
         let auth_bytes = std::fs::read(paths.auth_file()).ok();
         let _error = run(
             Command::Provider(Box::new(auth_cli::ProviderArguments {
-                command: auth_cli::ProviderCommand::List,
+                command: auth_cli::ProviderCommand::Show,
             })),
             &paths,
             &policy,
@@ -286,7 +289,7 @@ mod tests {
         assert_eq!(
             run(
                 Command::Provider(Box::new(auth_cli::ProviderArguments {
-                    command: auth_cli::ProviderCommand::List
+                    command: auth_cli::ProviderCommand::Show
                 })),
                 &paths,
                 &policy,

@@ -154,13 +154,20 @@ fn broker_data(name: &str) -> ProfileData {
 fn replace(d: &mut AuthDocument, data: ProfileData, now: i64) {
     d.replace_profile_data(data, now).unwrap();
 }
+/// The installation signed in to its one provider, a Broker.
 fn fixture() -> AuthDocument {
     let mut d = AuthDocument::new(limits()).unwrap();
-    d.add_provider("workstation".into(), local(), 10).unwrap();
     d.add_provider("company".into(), broker(), 20).unwrap();
-    replace(&mut d, local_data("local-user", "workstation"), 30);
     replace(&mut d, broker_data("broker-user"), 40);
     d.activate("broker-user").unwrap();
+    d
+}
+/// The installation on its one provider, a local one, with a named sign-in.
+fn local_fixture() -> AuthDocument {
+    let mut d = AuthDocument::new(limits()).unwrap();
+    d.add_provider("workstation".into(), local(), 10).unwrap();
+    replace(&mut d, local_data("local-user", "workstation"), 30);
+    d.activate("local-user").unwrap();
     d
 }
 fn value(d: &AuthDocument) -> Value {
@@ -181,14 +188,19 @@ fn lifecycle_fence_birth_provider_is_not_reused_after_remove_and_recreate() {
     let mut d = AuthDocument::new(limits()).unwrap();
     d.add_provider("local".into(), local(), 10).unwrap();
     let old_provider = d.provider("local").unwrap().revision();
-    d.remove_provider("local", false).unwrap();
+    d.remove_provider("local", 10).unwrap();
     d.add_provider("local".into(), local(), 10).unwrap();
     let born = d.provider("local").unwrap();
     assert!(
         born.revision() > old_provider,
         "provider birth must distinguish the old incarnation"
     );
-    assert_eq!(born.revision(), d.revision());
+    // Its profile is born right after it, in the same publication.
+    assert!(born.revision() < d.revision());
+    assert_eq!(
+        d.profile("local").unwrap().provider_revision(),
+        born.revision()
+    );
     assert_eq!(born.created_at(), 10);
     assert_eq!(born.updated_at(), 10);
 }
@@ -200,7 +212,7 @@ fn lifecycle_fence_birth_profile_and_tokens_are_not_reused_after_logout() {
     replace(&mut d, local_data("alice", "local"), 20);
     let p = d.profile("alice").unwrap();
     let own_before = (p.provider_revision(), p.revision(), p.token_revision());
-    d.logout(Some("alice")).unwrap();
+    d.logout(Some("alice"), 20).unwrap();
     replace(&mut d, local_data("alice", "local"), 20);
     let p = d.profile("alice").unwrap();
     let own_after = (p.provider_revision(), p.revision(), p.token_revision());
@@ -221,9 +233,8 @@ fn lifecycle_fence_birth_profile_and_tokens_are_not_reused_after_logout() {
 }
 
 #[test]
-fn lifecycle_fence_activation_restoration_changes_only_selected_profile_revision() {
-    let mut d = fixture();
-    d.activate("local-user").unwrap();
+fn lifecycle_fence_activating_the_active_profile_keeps_its_own_binding() {
+    let mut d = local_fixture();
     let a = d.profile("local-user").unwrap();
     let before = (
         a.revision(),
@@ -232,39 +243,31 @@ fn lifecycle_fence_activation_restoration_changes_only_selected_profile_revision
         a.created_at(),
         a.updated_at(),
     );
-    let data_before = value(&d)["profiles"][1]["data"].clone();
-    d.activate("broker-user").unwrap();
+    let data_before = value(&d)["profiles"][0]["data"].clone();
+    let old_document = d.revision();
     d.activate("local-user").unwrap();
     let a = d.profile("local-user").unwrap();
     assert_eq!(
-        a.revision(),
-        before.0 + 1,
-        "A to B to A must not restore the old own binding"
-    );
-    assert_eq!(
         (
+            a.revision(),
             a.token_revision(),
             a.provider_revision(),
             a.created_at(),
             a.updated_at()
         ),
-        (before.1, before.2, before.3, before.4)
+        before
     );
-    assert_eq!(value(&d)["profiles"][1]["data"], data_before);
-    let current = a.revision();
-    let old_document = d.revision();
-    d.activate("local-user").unwrap();
-    assert_eq!(d.profile("local-user").unwrap().revision(), current);
+    assert_eq!(value(&d)["profiles"][0]["data"], data_before);
     assert_eq!(d.revision(), old_document + 1);
 }
 #[test]
 fn local_and_broker_roundtrip_preserves_all_current_fields_without_sts_shape() {
-    let d = fixture();
+    let d = local_fixture();
     let bytes = d.encode().unwrap();
     let result = AuthDocument::decode(&bytes, limits()).unwrap();
     assert_eq!(&*bytes, &*result.encode().unwrap());
-    assert_eq!(result.providers().len(), 2);
-    assert_eq!(result.profiles().len(), 2);
+    assert_eq!(result.providers().len(), 1);
+    assert_eq!(result.profiles().len(), 1);
     assert_eq!(
         result
             .active()
@@ -305,6 +308,15 @@ fn local_and_broker_roundtrip_preserves_all_current_fields_without_sts_shape() {
     );
     assert_eq!(s.expires_at, Some(100));
     assert_eq!(s.aws_profile.as_deref(), Some("developer"));
+    let d = fixture();
+    let bytes = d.encode().unwrap();
+    assert_eq!(
+        &*bytes,
+        &*AuthDocument::decode(&bytes, limits())
+            .unwrap()
+            .encode()
+            .unwrap()
+    );
     let v = value(&d);
     let b = &v["profiles"][0]["data"]["credentials"];
     assert_eq!(b["kind"], "broker");
@@ -444,19 +456,24 @@ fn exact_byte_node_scalar_provider_profile_and_collection_boundaries() {
     policy.bytes = bytes.len();
     policy.nodes = nodes(&v);
     policy.scalar_bytes = max_scalar(&v);
-    policy.providers = 2;
-    policy.profiles = 2;
-    policy.collection_entries = 6;
+    policy.providers = 1;
+    policy.profiles = 1;
+    policy.collection_entries = (1..=64)
+        .find(|&entries| {
+            let mut p = policy;
+            p.collection_entries = entries;
+            AuthDocument::decode(&bytes, p).is_ok()
+        })
+        .unwrap();
     let loaded = AuthDocument::decode(&bytes, policy).unwrap();
     assert_eq!(&*loaded.encode().unwrap(), &*bytes);
-    for change in 0..6 {
+    // One provider and one profile are the most a document holds; a zero cap is a policy error.
+    for change in [0, 1, 2, 5] {
         let mut p = policy;
         match change {
             0 => p.bytes -= 1,
             1 => p.nodes -= 1,
             2 => p.scalar_bytes -= 1,
-            3 => p.providers -= 1,
-            4 => p.profiles -= 1,
             _ => p.collection_entries -= 1,
         }
         assert_eq!(error(AuthDocument::decode(&bytes, p)), ProfileError::Limit);
@@ -502,62 +519,205 @@ fn ensure_default_materializes_only_provider_and_preserves_explicit_settings() {
     let mut config = local();
     config.embedding = AiService::Disabled;
     d.update_provider("local", config.clone(), 20).unwrap();
+    // The local provider is the active one once it is configured.
+    assert_eq!(d.active_name(), Some("local"));
     let r = d.revision();
     assert!(!d.ensure_default_local(30).unwrap());
     assert_eq!(d.provider("local").unwrap().config(), &config);
     assert_eq!(d.revision(), r);
+    // Any configured provider, even a Broker named `local`, is left alone.
     let mut d = AuthDocument::new(limits()).unwrap();
     d.add_provider("local".into(), broker(), 10).unwrap();
-    assert_eq!(error(d.ensure_default_local(20)), ProfileError::Conflict);
+    assert!(!d.ensure_default_local(20).unwrap());
+    assert!(matches!(
+        d.provider("local").unwrap().config().kind,
+        ProviderKind::Broker(_)
+    ));
 }
 #[test]
-fn provider_update_stales_active_preserves_records_and_logout_can_remove_them() {
+fn activate_local_gives_the_local_provider_an_active_profile_and_never_a_broker() {
+    let mut d = AuthDocument::new(limits()).unwrap();
+    assert!(d.activate_local(10).unwrap());
+    let (provider, profile) = d.active().unwrap();
+    assert_eq!((provider.name(), profile.name()), ("local", "local"));
+    let ProfileCredentials::Local(c) = &profile.data().unwrap().credentials else {
+        panic!("local profile")
+    };
+    assert!(c.mcp_key.is_none() && c.embedding_api_key.is_none() && c.s3.is_none());
+    assert_eq!(profile.data().unwrap().username, "local");
+    let r = d.revision();
+    assert!(!d.activate_local(20).unwrap());
+    assert_eq!(d.revision(), r);
+    // A Broker signed out of keeps nothing active: the local provider is gone.
+    let mut d = fixture();
+    d.logout(None, 50).unwrap();
+    assert!(d.active_name().is_none());
+    assert!(!d.activate_local(60).unwrap());
+    assert!(d.active_name().is_none());
+    assert_eq!(d.providers().len(), 1);
+    assert!(d.broker().is_some());
+    // A local provider that needs keys stays inactive until a login supplies them.
+    let mut needs_key = local();
+    needs_key.embedding = AiService::Direct {
+        protocol: DirectProtocol::OpenAi,
+        endpoint: "https://ai.example/v1/embeddings".into(),
+        model: "text-embedding-3-small".into(),
+        model_revision: "r1".into(),
+        recipe: "v1".into(),
+        dimensions: 512,
+        request_dimensions: None,
+        batch_endpoint: None,
+    };
+    let mut d = AuthDocument::new(limits()).unwrap();
+    d.add_provider("remote-ai".into(), needs_key, 10).unwrap();
+    assert!(d.active_name().is_none());
+    assert!(d.profiles().is_empty());
+    replace(&mut d, local_data("me", "remote-ai"), 20);
+    d.activate("me").unwrap();
+    assert_eq!(d.active().unwrap().0.name(), "remote-ai");
+}
+#[test]
+fn broker_update_drops_its_sign_in_and_local_update_keeps_it_active() {
     let mut d = fixture();
     let created = d.provider("company").unwrap().created_at();
     let provider_revision = d.provider("company").unwrap().revision();
     d.update_provider("company", broker(), 50).unwrap();
     assert_eq!(d.provider("company").unwrap().created_at(), created);
-    assert_eq!(
-        d.profile("broker-user").unwrap().provider_revision(),
-        provider_revision
-    );
-    assert_eq!(error(d.active()), ProfileError::Stale);
-    assert_eq!(error(d.activate("broker-user")), ProfileError::Stale);
-    let bytes = d.encode().unwrap();
-    let mut loaded = AuthDocument::decode(&bytes, limits()).unwrap();
-    assert_eq!(error(loaded.active()), ProfileError::Stale);
-    loaded.logout(None).unwrap();
-    assert!(loaded.profile("broker-user").is_none());
-    assert!(loaded.active_name().is_none());
+    assert!(d.provider("company").unwrap().revision() > provider_revision);
+    // The Broker needs a new sign-in; nothing local takes its place.
+    assert!(d.profile("broker-user").is_none());
+    assert_eq!(error(d.active()), ProfileError::NoActive);
+    let loaded = AuthDocument::decode(&d.encode().unwrap(), limits()).unwrap();
+    assert_eq!(error(loaded.active()), ProfileError::NoActive);
+    assert_eq!(loaded.providers().len(), 1);
+
+    let mut d = local_fixture();
+    let mut config = local();
+    config.rerank = AiService::Local(LocalExecution {
+        device: LocalDevice::Cuda,
+        device_id: 0,
+    });
+    d.update_provider("workstation", config.clone(), 50)
+        .unwrap();
+    let (provider, profile) = d.active().unwrap();
+    assert_eq!(provider.config(), &config);
+    assert_eq!(profile.name(), "local-user");
+    assert_eq!(profile.provider_revision(), provider.revision());
+    let ProfileCredentials::Local(c) = &profile.data().unwrap().credentials else {
+        panic!()
+    };
+    assert_eq!(c.mcp_key.as_ref().unwrap().expose(), "mcp-sentinel");
+    AuthDocument::decode(&d.encode().unwrap(), limits()).unwrap();
 }
 #[test]
-fn missing_provider_and_profile_selectors_never_fallback_but_stale_data_survives() {
+fn decode_admits_one_provider_and_one_active_profile_only() {
     let d = fixture();
-    let mut v = value(&d);
-    v["providers"].as_array_mut().unwrap().remove(0);
-    let mut loaded = decode_value(&v).unwrap();
-    assert_eq!(error(loaded.active()), ProfileError::Missing);
-    loaded.logout(Some("broker-user")).unwrap();
-    assert_eq!(loaded.profiles.len(), 1);
-    let mut v = value(&d);
-    v["active_profile"] = json!("missing");
-    let loaded = decode_value(&v).unwrap();
-    assert_eq!(error(loaded.active()), ProfileError::Missing);
+    let v = value(&d);
+    // Two providers.
+    let mut two = v.clone();
+    let mut extra = two["providers"][0].clone();
+    extra["name"] = json!("other");
+    two["providers"].as_array_mut().unwrap().push(extra);
+    assert_eq!(error(decode_value(&two)), ProfileError::InvalidDocument);
+    // Two profiles.
+    let mut two = v.clone();
+    let mut extra = two["profiles"][0].clone();
+    extra["data"]["name"] = json!("other-user");
+    two["profiles"].as_array_mut().unwrap().push(extra);
+    assert_eq!(error(decode_value(&two)), ProfileError::InvalidDocument);
+    // A profile of a provider that is not configured.
+    let mut orphan = v.clone();
+    orphan["providers"].as_array_mut().unwrap().clear();
+    assert_eq!(error(decode_value(&orphan)), ProfileError::InvalidDocument);
+    // An active name that is not the profile, and a profile that is not active.
+    let mut wrong = v.clone();
+    wrong["active_profile"] = json!("missing");
+    assert_eq!(error(decode_value(&wrong)), ProfileError::InvalidDocument);
+    let mut inactive = v.clone();
+    inactive.as_object_mut().unwrap().remove("active_profile");
+    assert_eq!(
+        error(decode_value(&inactive)),
+        ProfileError::InvalidDocument
+    );
+    // A configured Broker without a sign-in is a valid document.
+    let mut d = fixture();
+    d.logout(None, 50).unwrap();
+    let signed_out = AuthDocument::decode(&d.encode().unwrap(), limits()).unwrap();
+    assert!(signed_out.active_name().is_none());
 }
 #[test]
-fn referenced_provider_removal_requires_explicit_cascade() {
-    let mut d = fixture();
-    let before = d.encode().unwrap();
-    assert_eq!(
-        error(d.remove_provider("company", false)),
-        ProfileError::Conflict
-    );
-    assert_eq!(&*before, &*d.encode().unwrap());
-    d.remove_provider("company", true).unwrap();
+fn a_new_provider_replaces_the_configured_one_with_its_sign_in() {
+    // A Broker replaces the local provider: nothing is active until it is signed in to.
+    let mut d = local_fixture();
+    d.add_provider("company".into(), broker(), 50).unwrap();
+    assert!(d.provider("workstation").is_none());
+    assert!(d.profile("local-user").is_none());
+    assert!(d.active_name().is_none());
+    assert_eq!(d.providers().len(), 1);
+    replace(&mut d, broker_data("broker-user"), 60);
+    d.activate("broker-user").unwrap();
+    assert_eq!(d.active().unwrap().0.name(), "company");
+    // A second Broker replaces the first and its sign-in.
+    let mut second = broker();
+    let ProviderKind::Broker(service) = &mut second.kind else {
+        unreachable!()
+    };
+    service.endpoint = "https://other-broker.example".into();
+    d.add_provider("other".into(), second.clone(), 70).unwrap();
     assert!(d.provider("company").is_none());
     assert!(d.profile("broker-user").is_none());
     assert!(d.active_name().is_none());
-    assert!(d.profile("local-user").is_some());
+    assert_eq!(d.broker().unwrap().name(), "other");
+    // The same name configured again is replaced too.
+    d.add_provider("other".into(), second, 75).unwrap();
+    assert_eq!(d.providers().len(), 1);
+    // A local provider replaces the Broker and is active at once.
+    d.add_provider("workstation".into(), local(), 80).unwrap();
+    assert!(d.broker().is_none());
+    let (provider, profile) = d.active().unwrap();
+    assert_eq!(
+        (provider.name(), profile.name()),
+        ("workstation", "workstation")
+    );
+    // Another local configuration replaces it, with a new space for re-embedding.
+    let mut gpu = local();
+    gpu.embedding = AiService::Local(LocalExecution {
+        device: LocalDevice::Cuda,
+        device_id: 1,
+    });
+    d.add_provider("gpu".into(), gpu.clone(), 90).unwrap();
+    assert!(d.provider("workstation").is_none());
+    let (provider, profile) = d.active().unwrap();
+    assert_eq!((provider.name(), profile.name()), ("gpu", "gpu"));
+    assert_eq!(provider.config(), &gpu);
+    let roundtrip = AuthDocument::decode(&d.encode().unwrap(), limits()).unwrap();
+    assert_eq!(roundtrip.active_name(), Some("gpu"));
+}
+#[test]
+fn removing_the_broker_makes_the_local_provider_active_again() {
+    let mut d = fixture();
+    d.remove_provider("company", 50).unwrap();
+    assert!(d.provider("company").is_none());
+    assert!(d.profile("broker-user").is_none());
+    let (provider, profile) = d.active().unwrap();
+    assert_eq!((provider.name(), profile.name()), ("local", "local"));
+    assert!(matches!(provider.config().kind, ProviderKind::Local { .. }));
+    assert_eq!(
+        error(d.remove_provider("company", 60)),
+        ProfileError::Missing
+    );
+    // Signing out of the local provider keeps it active with a fresh profile.
+    let mut d = local_fixture();
+    d.logout(None, 50).unwrap();
+    let (provider, profile) = d.active().unwrap();
+    assert_eq!(
+        (provider.name(), profile.name()),
+        ("workstation", "workstation")
+    );
+    let ProfileCredentials::Local(c) = &profile.data().unwrap().credentials else {
+        panic!()
+    };
+    assert!(c.mcp_key.is_none());
 }
 fn update() -> TokenUpdate {
     TokenUpdate {
@@ -753,7 +913,8 @@ fn replacement_denials_leave_identity_and_tokens_unchanged() {
         }
         let before = d.encode().unwrap();
         let expected_error = match scenario {
-            1 => ProfileError::Stale,
+            // A Broker update drops its sign-in: nothing is left to refresh.
+            1 => ProfileError::Missing,
             _ => ProfileError::Limit,
         };
         assert_eq!(
@@ -773,8 +934,8 @@ fn revision_overflow_and_global_prospective_capacity_fail_before_mutation() {
     let mut v = value(&d);
     v["document_revision"] = json!(u64::MAX);
     let mut loaded = decode_value(&v).unwrap();
-    assert_eq!(error(loaded.logout(None)), ProfileError::Limit);
-    assert_eq!(loaded.profiles.len(), 2);
+    assert_eq!(error(loaded.logout(None, 99)), ProfileError::Limit);
+    assert_eq!(loaded.profiles.len(), 1);
     v["providers"][0]["revision"] = json!(u64::MAX);
     let mut loaded = decode_value(&v).unwrap();
     assert_eq!(
@@ -894,12 +1055,12 @@ fn ai_protocol_dimension_modes_and_local_platform_rules_preserved() {
         assert!(validate_config(&cfg).is_err());
     }
     let mut v = value(&fixture());
-    v["providers"][1]["config"]["embedding"]["protocol"] = json!("openai");
+    v["providers"][0]["config"]["embedding"]["protocol"] = json!("openai");
     assert!(decode_value(&v).is_err());
 }
 #[test]
 fn direct_rerank_rejects_embedding_protocols_before_create_update_and_decode() {
-    let base = fixture();
+    let base = local_fixture();
     let bytes = base.encode().unwrap();
     for (protocol, name) in [
         (DirectProtocol::OpenAi, "openai"),
@@ -1036,21 +1197,13 @@ fn endpoints_mcp_resources_provider_boundaries_and_local_credentials_validation(
     assert!(validate_data(&broker_data("broker-user"), Some(&local())).is_err());
 }
 #[test]
-fn stale_credentials_survive_provider_kind_changes_as_data_only() {
-    let mut d = fixture();
-    d.activate("local-user").unwrap();
+fn a_local_provider_changed_into_a_broker_drops_the_local_sign_in() {
+    let mut d = local_fixture();
     d.update_provider("workstation", broker(), 50).unwrap();
     let loaded = AuthDocument::decode(&d.encode().unwrap(), limits()).unwrap();
-    assert!(matches!(
-        loaded
-            .profile("local-user")
-            .unwrap()
-            .data()
-            .expect("Local/Code fixture")
-            .credentials,
-        ProfileCredentials::Local(_)
-    ));
-    assert_eq!(error(loaded.active()), ProfileError::Stale);
+    assert!(loaded.profile("local-user").is_none());
+    assert_eq!(error(loaded.active()), ProfileError::NoActive);
+    assert!(loaded.broker().is_some());
 }
 #[test]
 fn failures_do_not_echo_sensitive_input() {
@@ -1128,8 +1281,10 @@ fn local_static_broker_key_is_explicit_and_roundtrips_in_broker_ai_mode() {
         panic!()
     };
     c.broker_key = Some(secret("static-broker-sentinel"));
-    replace(&mut d, data, 20);
+    // Without a key the provider has no active profile yet.
     assert_eq!(error(d.active()), ProfileError::NoActive);
+    replace(&mut d, data, 20);
+    d.activate("ci").unwrap();
     let loaded = AuthDocument::decode(&d.encode().unwrap(), limits()).unwrap();
     let ProfileCredentials::Local(c) = &loaded
         .profile("ci")
@@ -1163,7 +1318,6 @@ fn maximum_document_revision_and_current_credential_mismatch_are_denied() {
     );
     let mut v = value(&d);
     v["profiles"][0]["data"]["provider"] = json!("workstation");
-    v["profiles"][0]["provider_revision"] = json!(d.provider("workstation").unwrap().revision());
     assert_eq!(error(decode_value(&v)), ProfileError::InvalidDocument);
     let mut v = value(&d);
     v["profiles"][0]["provider_revision"] = json!(0);
@@ -1198,6 +1352,7 @@ fn explicit_local_anonymous_assertion_roundtrips_and_cannot_claim_named_identity
     c.embedding_api_key = None;
     c.rerank_api_key = None;
     replace(&mut d, data, 20);
+    d.activate("public-user").unwrap();
     let mut v = value(&d);
     assert_eq!(
         v["profiles"][0]["data"]["credentials"]["local"]["anonymous"],
@@ -1219,7 +1374,7 @@ fn explicit_local_anonymous_assertion_roundtrips_and_cannot_claim_named_identity
 
 #[test]
 fn lifecycle_fence_first_activation_and_unrelated_edits_preserve_own_bindings() {
-    let mut d = fixture();
+    let mut d = local_fixture();
     d.active_profile = None;
     let original = d.profile("local-user").unwrap();
     let (revision, token, provider, created, updated) = (
@@ -1241,18 +1396,10 @@ fn lifecycle_fence_first_activation_and_unrelated_edits_preserve_own_bindings() 
         ),
         (revision + 1, token, provider, created, updated)
     );
-    replace(&mut d, broker_data("broker-user"), 50);
-    d.update_provider("company", broker(), 60).unwrap();
-    let (_, p) = d.active().unwrap();
-    assert_eq!(
-        (p.revision(), p.token_revision(), p.provider_revision()),
-        (revision + 1, token, provider)
-    );
     d.replace_profile_data(local_data("local-user", "workstation"), 60)
         .unwrap();
     assert_eq!(d.profile("local-user").unwrap().revision(), revision + 2);
 }
-
 #[test]
 fn lifecycle_fence_codec_rejects_future_own_revisions_and_accepts_exact_upper_bound() {
     let d = fixture();
@@ -1296,8 +1443,8 @@ fn lifecycle_fence_valid_maximum_document_rejects_all_mutations_before_effects()
     }
     let mut d = decode_value(&v).unwrap();
     let before = d.encode().unwrap();
-    assert_eq!(error(d.activate("local-user")), ProfileError::Limit);
-    assert_eq!(error(d.logout(None)), ProfileError::Limit);
+    assert_eq!(error(d.activate("broker-user")), ProfileError::Limit);
+    assert_eq!(error(d.logout(None, 60)), ProfileError::Limit);
     assert_eq!(
         error(d.add_provider("new".into(), local(), 60)),
         ProfileError::Limit
@@ -1317,21 +1464,25 @@ fn lifecycle_fence_valid_maximum_document_rejects_all_mutations_before_effects()
     assert_eq!(&*before, &*d.encode().unwrap());
 }
 
+/// The local fixture with its profile not (yet) active, as inside a sign-in publication.
+fn inactive(revision: u64) -> AuthDocument {
+    let mut d = local_fixture();
+    d.active_profile = None;
+    d.revision = revision;
+    d.profiles[0].revision = revision;
+    d
+}
 #[test]
 fn lifecycle_fence_activation_digit_growth_is_counted_before_mutation() {
-    let mut v = value(&fixture());
-    v["document_revision"] = json!(9);
-    v["profiles"][1]["revision"] = json!(9);
-    let mut future = decode_value(&v).unwrap();
-    let original = future.encode().unwrap();
+    let original = inactive(9).encode().unwrap();
+    let mut future = inactive(9);
     future.activate("local-user").unwrap();
     let exact = future.encode().unwrap().len();
     assert!(exact > original.len());
     let token = future.profile("local-user").unwrap().token_revision();
     for cap in [exact - 1, exact] {
-        let mut policy = limits();
-        policy.bytes = cap;
-        let mut d = AuthDocument::decode(&original, policy).unwrap();
+        let mut d = inactive(9);
+        d.limits.bytes = cap;
         let result = d.activate("local-user");
         if cap == exact {
             result.unwrap();
@@ -1347,12 +1498,8 @@ fn lifecycle_fence_activation_digit_growth_is_counted_before_mutation() {
 
 #[test]
 fn lifecycle_fence_first_selector_nodes_are_admitted_before_own_revision_changes() {
-    let mut v = value(&fixture());
-    v.as_object_mut().unwrap().remove("active_profile");
-    let mut policy = limits();
-    policy.nodes = nodes(&v);
-    let bytes = serde_json::to_vec(&v).unwrap();
-    let mut d = AuthDocument::decode(&bytes, policy).unwrap();
+    let mut d = inactive(9);
+    d.limits.nodes = nodes(&value(&d));
     let before = d.encode().unwrap();
     assert_eq!(error(d.activate("local-user")), ProfileError::Limit);
     assert_eq!(&*d.encode().unwrap(), &*before);
@@ -1535,6 +1682,7 @@ fn device_codec_roundtrip_presence_and_closed_token_shape() {
     document
         .replace_broker_device_profile(
             BrokerDeviceProfileData {
+                service_credential: false,
                 name: "device".into(),
                 provider: "device-provider".into(),
                 issuer: "https://broker.example".into(),
@@ -1549,6 +1697,7 @@ fn device_codec_roundtrip_presence_and_closed_token_shape() {
             2,
         )
         .unwrap();
+    document.activate("device").unwrap();
     let bytes = document.encode().unwrap();
     let decoded = AuthDocument::decode(&bytes, limits()).unwrap();
     assert_eq!(&*bytes, &*decoded.encode().unwrap());
@@ -1593,6 +1742,73 @@ fn device_codec_roundtrip_presence_and_closed_token_shape() {
             .unwrap()
             .len(),
         0
+    );
+}
+
+fn service_profile(name: &str, provider: &str) -> BrokerDeviceProfileData {
+    BrokerDeviceProfileData {
+        service_credential: true,
+        name: name.into(),
+        provider: provider.into(),
+        issuer: "https://broker.example".into(),
+        subject: "local|service-subject".into(),
+        tokens: BrokerDeviceTokens {
+            access_token: secret("gb_sc_service-canary"),
+            expires_at: 1_000,
+        },
+        s3_disabled: false,
+        metadata: BrokerDeviceMetadata {
+            username: Some("graphit-server".into()),
+            organization: None,
+            teams: Some(Vec::new()),
+        },
+    }
+}
+
+#[test]
+fn service_credential_profile_roundtrips_and_is_allowed_beside_an_mcp_resource() {
+    // The fixture's Broker names an MCP resource: a device sign-in is refused there, a
+    // service credential is not.
+    let mut document = AuthDocument::new(limits()).unwrap();
+    document
+        .add_provider("company".into(), broker(), 1)
+        .unwrap();
+    let mut device = service_profile("server", "company");
+    device.service_credential = false;
+    assert_eq!(
+        error(document.replace_broker_device_profile(device, 2)),
+        ProfileError::InvalidDocument
+    );
+    document
+        .replace_broker_device_profile(service_profile("server", "company"), 2)
+        .unwrap();
+    document.activate("server").unwrap();
+    let bytes = document.encode().unwrap();
+    let raw: Value = serde_json::from_slice(&bytes).unwrap();
+    let credentials = &raw["profiles"][0]["data"]["credentials"];
+    assert_eq!(credentials["kind"], "broker_service");
+    assert!(credentials["tokens"].get("refresh_token").is_none());
+    let decoded = AuthDocument::decode(&bytes, limits()).unwrap();
+    assert_eq!(&*bytes, &*decoded.encode().unwrap());
+    let (_, profile) = decoded.active().unwrap();
+    let data = profile.broker_device_data().unwrap();
+    assert!(data.service_credential);
+    assert_eq!(data.tokens.access_token.expose(), "gb_sc_service-canary");
+    assert_eq!(data.metadata.username.as_deref(), Some("graphit-server"));
+    let reference = profile.broker_credentials().unwrap();
+    assert!(reference.service_credential && reference.device);
+    // A service credential never carries refresh or ID tokens.
+    for token in ["refresh_token", "id_token"] {
+        let mut v = raw.clone();
+        v["profiles"][0]["data"]["credentials"]["tokens"][token] = json!("forbidden");
+        assert_eq!(error(decode_value(&v)), ProfileError::InvalidDocument);
+    }
+    // Only a Broker provider takes it.
+    let mut local_doc = AuthDocument::new(limits()).unwrap();
+    local_doc.add_provider("local".into(), local(), 1).unwrap();
+    assert_eq!(
+        error(local_doc.replace_broker_device_profile(service_profile("server", "local"), 2)),
+        ProfileError::InvalidDocument
     );
 }
 

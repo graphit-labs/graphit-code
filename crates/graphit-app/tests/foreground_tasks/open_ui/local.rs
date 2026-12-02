@@ -167,8 +167,11 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
         .unwrap();
     assert_eq!(identity.status(), StatusCode::OK);
     let identity = identity.json::<Value>().await.unwrap();
+    // A fresh installation runs the local provider with its default sign-in, `local`.
     assert_eq!(identity["mode"], "local");
-    assert_eq!(identity["anonymous"], true);
+    assert_eq!(identity["provider"], "local");
+    assert_eq!(identity["username"], "local");
+    assert_eq!(identity["anonymous"], false);
     assert!(identity["subject"].is_null());
     for (path, body) in [("tasks", json!({"selection":{}}))] {
         let reply = http
@@ -255,18 +258,14 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     );
     assert!(hook.contains("USER Memory state: loaded"), "{hook}");
     assert!(hook.contains("installation-personal-marker"), "{hook}");
-    let providers: Value =
-        serde_json::from_slice(&f.output(&["provider", "list"]).await.stdout).unwrap();
-    assert!(
-        providers["providers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "local")
-    );
-    let accounts: Value =
-        serde_json::from_slice(&f.output(&["account", "list"]).await.stdout).unwrap();
-    assert!(accounts["active"].is_null());
+    // A fresh installation runs the local provider, active, without any login.
+    let provider: Value =
+        serde_json::from_slice(&f.output(&["provider", "show"]).await.stdout).unwrap();
+    assert_eq!(provider["provider"]["name"], "local");
+    let account: Value =
+        serde_json::from_slice(&f.output(&["account", "show"]).await.stdout).unwrap();
+    assert_eq!(account["profile"]["name"], "local");
+    assert_eq!(account["profile"]["active"], true);
     let post = http
         .post(format!("{origin}/api/tasks/contexts"))
         .header(header::ORIGIN, "https://foreign.example")
@@ -280,7 +279,6 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     f.output(&[
         "provider",
         "update",
-        "local",
         "--embedding-mode",
         "disabled",
         "--rerank-mode",
