@@ -274,7 +274,7 @@ async fn copied_inner<'a>(
         return Ok(lexical_response(lexical));
     }
     if !embedding {
-        return Ok(component_unavailable(input.mode, lexical, "model_disabled"));
+        return no_model(pin, &input, k, lexical, "model_disabled").await;
     }
     if !pin.nn_present() {
         // No vector at all yet: neither discovery nor a model call is needed to say so.
@@ -286,18 +286,14 @@ async fn copied_inner<'a>(
         .map_err(|_| ReadFailure::Query(io::Error::other("semantic model state poisoned")))?
         .clone();
     let Some(resources) = resources else {
-        return Ok(component_unavailable(
-            input.mode,
-            lexical,
-            "model_unavailable",
-        ));
+        return no_model(pin, &input, k, lexical, "model_unavailable").await;
     };
     original.check().map_err(|_| ReadFailure::Context)?;
     let Some(service) =
         crate::embedding_service::search_service(context.auth.issuer(), authority.principal())
             .map_err(|error| ReadFailure::Query(io::Error::other(error)))?
     else {
-        return Ok(component_unavailable(input.mode, lexical, "model_disabled"));
+        return no_model(pin, &input, k, lexical, "model_disabled").await;
     };
     let metadata = crate::embedding_service::metadata(&service, &resources.execution())
         .await
@@ -422,6 +418,22 @@ async fn copied_inner<'a>(
 /// No entity has a vector in the query's space yet: semantic and hybrid queries are answered
 /// by lexical ranking alone, marked with the vector status and coverage. A raw `vector` query
 /// has no lexical equivalent.
+/// No model embeds the query: lexical ranking answers, like the other modules, and the
+/// answer says semantic coverage is `none`.
+async fn no_model(
+    pin: &EntitySearch,
+    input: &Input,
+    k: usize,
+    lexical: Vec<Hit>,
+    status: &str,
+) -> Result<Value, ReadFailure> {
+    let coverage = pin.uncovered().await.map_err(ReadFailure::Query)?;
+    let mut value = pending_vectors(pin, input, k, lexical, status, None).await?;
+    if value.get("vector_status").is_some() {
+        value["semantic"] = json!({"state": "none", "embedded": 0, "total": coverage.total});
+    }
+    Ok(value)
+}
 async fn pending_vectors(
     pin: &EntitySearch,
     input: &Input,

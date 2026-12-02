@@ -7,7 +7,8 @@ storage and hosted embeddings/rerank).
 
 ## `auth.json`
 
-`<global>/auth.json` holds providers and profiles, protected by private file permissions (0600 on
+`<global>/auth.json` holds the installation's provider and its profile, protected by private file
+permissions (0600 on
 Unix, the user-profile ACL on Windows). Secrets are zeroized in memory. The owning process (the
 daemon, or an auth command while no daemon runs) reads the file once into memory; every change is
 written atomically and replaces the in-memory copy. Writes are last-write-wins; provider and profile
@@ -17,10 +18,22 @@ revisions are still bumped and shown, but no command takes an expected revision.
   (`local {device}`, `direct {protocol, endpoint, model, …}`, `broker`, `disabled`; a Broker
   provider allows only `broker` or `disabled`); optional `s3 {bucket, region, endpoint, prefix,
   credential source}`.
-- **Profile**: a login on one provider. Local profiles hold an MCP key and optional API or S3
-  keys; Broker profiles hold the OIDC tokens. Token refresh takes a per-profile lock.
+- **Profile**: the sign-in on that provider. Local profiles hold an MCP key and optional API or
+  S3 keys; Broker profiles hold the OIDC tokens (interactive login), an access token without
+  refresh (`broker_device`) or a service credential (`broker_service`). Token refresh takes a
+  per-profile lock.
 
-`graphit provider`, `login`, `logout`, `account` and `refresh` manage them.
+**One provider at a time.** The document holds at most one provider and one profile, and the
+profile is the active one; decoding refuses anything else. `AuthDocument::add_provider`
+replaces whatever is configured (a Broker or a local provider, under any name) with its sign-in.
+A local provider is active at once (`activate_local` gives it a profile named after it); a Broker
+is active once signed in to. Removing the provider, or signing out of the local one, brings back
+the default `local` provider, active; signing out of a Broker leaves it configured with nothing
+active, so no local model runs while a Broker is configured. The daemon calls `activate_local`
+at start, so a fresh installation runs the local provider without any login.
+
+`graphit provider show|add|update|remove`, `login`, `logout`, `account show` and `refresh` manage
+them.
 
 ## Broker
 
@@ -30,8 +43,17 @@ revisions are still bumped and shown, but no command takes an expected revision.
    and `embeddings` (`model`, `space_id`, `dimensions`, `max_batch`, `max_input_bytes`) and
    `rerank` (`model`, `max_documents`) when configured. Service routes are fixed paths.
 2. **Login** — Authorization Code with PKCE through a loopback redirect (the CLI opens the
-   browser), or the device flow (`--device`). The web UI uses a separate server-side flow.
-3. **Verification** — access tokens are JWTs verified locally against the Broker's JWKS.
+   browser), the device flow (`--device`), or a **service credential**
+   (`--service-credential-file`): an opaque `gb_sc_…` token an administrator issues to a service
+   identity in the Broker console. `GET /v1/identity` checks it once and names the identity
+   (`{issuer, subject, username, name, organization, teams, kind, expires_in}`; a service
+   credential must answer `kind: "service"`); the profile stores it with the Broker endpoint as
+   issuer and `issuer|subject` as subject. It is never refreshed, and the Broker verifies it on
+   every call until it expires or is revoked, which suits a long-running server. The web UI uses a
+   separate server-side flow.
+3. **Verification** — access tokens are JWTs verified locally against the Broker's JWKS. A
+   service credential is opaque: the installation's Native principal takes the identity stored at
+   sign-in, and the Broker checks the credential on each call.
 4. **Services**:
 
 | Service | Use |
@@ -42,6 +64,11 @@ revisions are still bumped and shown, but no command takes an expected revision.
 | presence (`/v1/realtime` WebSocket) | the Now live activity view |
 | inventory (`PUT /v1/instances/<id>/inventory`) | publishes this installation's project inventory; 204 confirms |
 | agent instructions (`/v1/agent-instructions`) | the deployment's instruction templates, `{templates}` |
+| identity (`GET /v1/identity`) | who a bearer names; checks a service credential at sign-in |
+
+A service credential reaches every route above except project access (per-user, JWT only): its
+service identity needs a Broker grant for what the installation uses (`embeddings`, `rerank`,
+`hub`, storage, `presence:read`, `presence:publish`).
 
 **Embedding space.** `space_id` is the lowercase hex SHA-256 the client already uses as its
 vector id (`crates/graphit-app/src/embedding_metadata.rs`, over the model, model revision, recipe
@@ -90,8 +117,8 @@ Every programmatic request to the daemon carries `Authorization: Bearer <token>`
 | `local` | the active Local profile's MCP key | MCP clients given that key, e.g. a containerized daemon |
 | `role` | an opaque `gr1_…` bearer minted for one helper-agent run | `graphit mcp --role` |
 
-Remote MCP clients present a Broker access token issued for the provider's MCP resource. When a
-`task.browser` provider names one, `/mcp` callers without `x-graphit-auth-origin` must send such a
+Remote MCP clients present a Broker access token issued for the provider's MCP resource. When the
+Broker provider names one, `/mcp` callers without `x-graphit-auth-origin` must send such a
 token: otherwise the daemon answers `401` with `WWW-Authenticate: Bearer resource_metadata=…`, and
 `/.well-known/oauth-protected-resource[/mcp]` (RFC 9728) names the Broker as the authorization
 server (`source_server/mcp_oauth.rs`). Browsers use a `__Host-graphit_session` cookie
@@ -120,17 +147,18 @@ Indexes belong to the installation and have one embedding space, the one of the 
 active profile; background indexing always runs as the installation principal. `AuthStore`
 counts its applied publications (`subscribe`), and the daemon compares the active profile,
 provider and provider revision after each one (`embedding_selection` in `foreground_source.rs`).
-When they change (sign-in, sign-out, `account use`, `provider update`) it reselects the models,
+When they change (a provider replaced or removed, sign-in, sign-out, `provider update`) it
+reselects the models,
 republishes them and rescans every project. Each module compares the stored vector identity with
 the new space: vectors of another space stop being searched and are re-embedded through the new
 provider, compatible ones are kept. Token refreshes do not count as a change.
 
-A Web or Incoming principal is the Broker's: its query embeddings and rerank go to its own Broker
-with its own token. It searches the installation's indexes, so its results are complete when the
-installation is signed in to the same Broker (the same `space_id`). An installation on another
-provider is not switched by a web sign-in: background re-embedding needs a credential that lives
-as long as the installation, and several users of several Brokers would contend for one index.
-Such a session gets coverage `none` and lexical results instead (`docs/guides/ai-models.md`).
+A Web or Incoming principal is the Broker's: its query embeddings and rerank go to the Broker
+with its own token. Web sign-in exists only while a Broker is configured, and it is the
+installation's one Broker, so a session searches indexes embedded in its own space; they are
+complete once the installation itself is signed in and has embedded them. A shared server signs
+in with a service credential so that this holds for good. While the installation is not signed
+in, sessions get coverage `none` and lexical results (`docs/guides/ai-models.md`).
 
 ## Permissions
 

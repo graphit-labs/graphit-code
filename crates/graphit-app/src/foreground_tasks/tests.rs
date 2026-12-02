@@ -1,8 +1,52 @@
 use super::*;
+use graphit_auth::profile::{
+    AiService, AuthDocument, BrokerService, ProfileLimits, ProviderConfig, S3Location, S3Source,
+};
 use graphit_core::{brand::Brand, config::ConfigDocument, file_lock::Cancellation};
 use serde_json::{Value, json};
 
-fn capture(layers: Vec<(ConfigSource, Value)>) -> io::Result<Option<ForegroundTaskConfig>> {
+/// The installation's one provider: a Broker, or (when `broker` is false) the local one.
+fn provider(broker: bool) -> AuthDocument {
+    let mut document = AuthDocument::new(ProfileLimits {
+        bytes: 65536,
+        nodes: 4096,
+        scalar_bytes: 4096,
+        collection_entries: 64,
+        providers: 16,
+        profiles: 16,
+    })
+    .unwrap();
+    document.activate_local(1).unwrap();
+    if broker {
+        document
+            .add_provider(
+                "company".into(),
+                ProviderConfig {
+                    kind: ProviderKind::Broker(BrokerService {
+                        endpoint: "https://broker.example".into(),
+                        mcp_resource: None,
+                        allow_anonymous: false,
+                    }),
+                    embedding: AiService::Disabled,
+                    rerank: AiService::Disabled,
+                    s3: S3Location {
+                        bucket: None,
+                        region: None,
+                        endpoint: None,
+                        prefix: None,
+                        source: S3Source::BrokerScope,
+                    },
+                },
+                1,
+            )
+            .unwrap();
+    }
+    document
+}
+fn capture_with(
+    layers: Vec<(ConfigSource, Value)>,
+    broker: bool,
+) -> io::Result<Option<ForegroundTaskConfig>> {
     let brand = Brand::default();
     let documents = layers
         .into_iter()
@@ -20,63 +64,59 @@ fn capture(layers: Vec<(ConfigSource, Value)>) -> io::Result<Option<ForegroundTa
     let original = hub
         .request_context(Instant::now(), &cancel)
         .map_err(io::Error::other)?;
-    ForegroundTaskConfig::capture(&snapshot, &hub, NativeBinding::Codex, original.snapshot())
+    let document = provider(broker);
+    ForegroundTaskConfig::capture(
+        &snapshot,
+        document.broker(),
+        &hub,
+        NativeBinding::Codex,
+        original.snapshot(),
+    )
+}
+fn capture(layers: Vec<(ConfigSource, Value)>) -> io::Result<Option<ForegroundTaskConfig>> {
+    capture_with(layers, true)
 }
 fn valid() -> Value {
-    json!({"providers":["broker"],"project_endpoint":"https://broker.example/v1/project/access/authorize"})
+    json!({"public_origin":"https://graphit.example"})
 }
 
 #[test]
-fn browser_csv_providers_use_the_same_capture_validation_and_precedence() {
-    for source in [
-        ConfigSource::Global,
-        ConfigSource::Environment,
-        ConfigSource::Command,
-    ] {
-        let mut value = valid();
-        value["providers"] = json!("first, second");
-        let value = if source == ConfigSource::Environment {
-            json!(value.to_string())
-        } else {
-            value
-        };
-        let captured = capture(vec![(source, value)]).unwrap().unwrap();
-        assert_eq!(captured.browser_providers(), ["first", "second"]);
-    }
-    let mut command = valid();
-    command["providers"] = json!("selected");
-    let captured = capture(vec![
-        (ConfigSource::Global, valid()),
-        (ConfigSource::Command, command),
-    ])
-    .unwrap()
-    .unwrap();
-    assert_eq!(captured.browser_providers(), ["selected"]);
-    for providers in [
-        json!(""),
-        json!("  "),
-        json!("first,,second"),
-        json!("first,"),
-        json!("first, first"),
-        json!(null),
-        json!(false),
-        json!(123),
-        json!(["first", 123]),
-    ] {
+fn web_sign_in_is_the_brokers_and_task_browser_only_tunes_it() {
+    // Without a Broker there is no web sign-in, whatever task.browser says.
+    assert!(capture_with(vec![], false).unwrap().is_none());
+    assert!(
+        capture_with(vec![(ConfigSource::Global, valid())], false)
+            .unwrap()
+            .is_none()
+    );
+    // With the Broker, its name and project-access route are the web sign-in's, with or
+    // without task.browser; the defaults allow loopback HTTP.
+    let defaults = capture(vec![]).unwrap().unwrap();
+    assert_eq!(defaults.browser_providers(), ["company"]);
+    assert_eq!(
+        defaults.config.project_endpoint,
+        "https://broker.example/v1/project/access/authorize"
+    );
+    assert!(defaults.config.allow_loopback_http);
+    let configured = capture(vec![(ConfigSource::Global, valid())])
+        .unwrap()
+        .unwrap();
+    assert_eq!(configured.browser_providers(), ["company"]);
+    assert_eq!(
+        configured.config.project_endpoint,
+        "https://broker.example/v1/project/access/authorize"
+    );
+    assert!(!configured.config.allow_loopback_http);
+    // The provider list and endpoint are no longer settings.
+    for key in ["providers", "project_endpoint"] {
         let mut config = valid();
-        config["providers"] = providers;
+        config[key] = json!(["company"]);
         assert!(capture(vec![(ConfigSource::Global, config)]).is_err());
     }
 }
 
 #[test]
 fn global_opt_in_ignores_project_and_preserves_sdk_bounds() {
-    assert!(capture(vec![]).unwrap().is_none());
-    assert!(
-        capture(vec![(ConfigSource::Project, json!({}))])
-            .unwrap()
-            .is_none()
-    );
     let mut global = valid();
     global["public_origin"] = json!("https://graphit.example");
     let mut project = valid();
@@ -109,15 +149,7 @@ fn global_opt_in_ignores_project_and_preserves_sdk_bounds() {
 }
 #[test]
 fn invalid_objects_are_causal_and_never_become_disabled() {
-    for value in [
-        json!(null),
-        json!("false"),
-        json!({}),
-        json!({"providers":[],"project_endpoint":"x"}),
-        json!({"providers":[" "],"project_endpoint":"x"}),
-        json!({"providers":["x","x"],"project_endpoint":"x"}),
-        json!({"providers":["x"],"project_endpoint":" "}),
-    ] {
+    for value in [json!(null), json!("false")] {
         let error = match capture(vec![(ConfigSource::Global, value)]) {
             Err(e) => e,
             Ok(_) => panic!("invalid browser configuration accepted"),
@@ -156,13 +188,14 @@ fn environment_json_and_command_precedence_use_core_capture() {
             .get::<BrowserConfig>(&key)
             .unwrap()
             .unwrap()
-            .providers,
-        ["broker"]
+            .public_origin
+            .as_deref(),
+        Some("https://graphit.example")
     );
     let mut command = valid();
     command["refresh_margin_ms"] = json!(0);
     let captured = capture(vec![
-        (ConfigSource::Global, json!({"providers":[]})),
+        (ConfigSource::Global, json!({"refresh_margin_ms": 5})),
         (ConfigSource::Command, command),
     ])
     .unwrap()
@@ -177,77 +210,13 @@ fn cancelled_original_does_not_capture_policy() {
     let cancellation = Cancellation::default();
     let original = hub.request_context(Instant::now(), &cancellation).unwrap();
     cancellation.cancel();
-    let result =
-        ForegroundTaskConfig::capture(&config, &hub, NativeBinding::Codex, original.snapshot());
-    assert!(result.is_err());
-}
-
-#[test]
-fn active_broker_supplies_browser_defaults_while_local_needs_no_broker() {
-    use graphit_auth::profile::{
-        AiService, AuthDocument, BrokerService, ProfileLimits, ProviderConfig, S3Location, S3Source,
-    };
-    let brand = Brand::default();
-    let config = ConfigSnapshot::new(&brand, []).unwrap();
-    let hub = HubResourcePolicy::resolve(&config).unwrap();
-    let cancellation = Cancellation::default();
-    let original = hub.request_context(Instant::now(), &cancellation).unwrap();
-    let mut document = AuthDocument::new(ProfileLimits {
-        bytes: 65536,
-        nodes: 4096,
-        scalar_bytes: 4096,
-        collection_entries: 64,
-        providers: 16,
-        profiles: 16,
-    })
-    .unwrap();
-    document.ensure_default_local(1).unwrap();
-    assert!(
-        ForegroundTaskConfig::for_active_broker(
-            document.provider("local").unwrap(),
-            &hub,
-            NativeBinding::Codex,
-            original.snapshot(),
-            &brand
-        )
-        .unwrap()
-        .is_none()
-    );
-    document
-        .add_provider(
-            "company".into(),
-            ProviderConfig {
-                kind: ProviderKind::Broker(BrokerService {
-                    endpoint: "https://broker.example".into(),
-                    mcp_resource: None,
-                    allow_anonymous: false,
-                }),
-                embedding: AiService::Disabled,
-                rerank: AiService::Disabled,
-                s3: S3Location {
-                    bucket: None,
-                    region: None,
-                    endpoint: None,
-                    prefix: None,
-                    source: S3Source::BrokerScope,
-                },
-            },
-            1,
-        )
-        .unwrap();
-    let captured = ForegroundTaskConfig::for_active_broker(
-        document.provider("company").unwrap(),
+    let document = provider(true);
+    let result = ForegroundTaskConfig::capture(
+        &config,
+        document.broker(),
         &hub,
         NativeBinding::Codex,
         original.snapshot(),
-        &brand,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(captured.browser_providers(), ["company"]);
-    assert_eq!(
-        captured.config.project_endpoint,
-        "https://broker.example/v1/project/access/authorize"
     );
-    assert!(captured.config.allow_loopback_http);
+    assert!(result.is_err());
 }

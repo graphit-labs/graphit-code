@@ -362,7 +362,12 @@ pub fn search_service(
 ) -> Result<Option<Service>, ServiceUseError> {
     match issuer.service(caller, ServicePurpose::Embedding) {
         Ok(service) => Ok(Some(service)),
-        Err(ServiceUseError::Disabled) => Ok(None),
+        // No model serves the query: the service is off, or a Broker is configured and the
+        // installation is not signed in to it (nothing is active). Search answers lexically.
+        Err(
+            ServiceUseError::Disabled
+            | ServiceUseError::Profile(graphit_auth::profile::ProfileError::NoActive),
+        ) => Ok(None),
         Err(error) => Err(error),
     }
 }

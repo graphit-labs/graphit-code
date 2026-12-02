@@ -20,12 +20,13 @@ pub struct ProviderArguments {
     #[command(subcommand)]
     pub command: ProviderCommand,
 }
+/// The installation has one provider at a time: the local provider, or one Broker.
 #[derive(Subcommand, Serialize, Deserialize)]
 pub enum ProviderCommand {
-    List,
-    Show {
-        name: String,
-    },
+    /// The configured provider.
+    Show,
+    /// Configure the provider. It replaces the one configured now, whatever its type, with its
+    /// sign-in: a local provider is active at once, a Broker once it is signed in to.
     Add {
         name: String,
         #[arg(long = "type", value_enum)]
@@ -33,17 +34,15 @@ pub enum ProviderCommand {
         #[command(flatten)]
         fields: ProviderFields,
     },
+    /// Change the configured provider. A Broker needs a new sign-in afterwards.
     Update {
-        name: String,
         #[arg(long = "type", value_enum)]
         kind: Option<ProviderType>,
         #[command(flatten)]
         fields: ProviderFields,
     },
+    /// Remove the configured provider and its sign-in; the local provider becomes active.
     Remove {
-        name: String,
-        #[arg(long)]
-        cascade: bool,
         #[arg(long, required = true)]
         yes: bool,
     },
@@ -55,23 +54,25 @@ pub struct AccountArguments {
 }
 #[derive(Subcommand, Serialize, Deserialize)]
 pub enum AccountCommand {
-    List,
-    Show { profile: Option<String> },
-    Use { profile: String },
+    /// The active sign-in.
+    Show,
 }
 #[derive(Args, Serialize, Deserialize)]
-pub struct LogoutArguments {
-    #[arg(long)]
-    pub profile: Option<String>,
-}
+pub struct LogoutArguments {}
 #[derive(Args, Serialize, Deserialize)]
 pub struct RefreshArguments {}
 #[derive(Args, Serialize, Deserialize)]
 pub struct LoginArguments {
     /// Authorize with a public user code instead of a loopback callback.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "service_credential")]
     #[serde(default)]
     pub device: bool,
+    /// Sign the installation in to the Broker with a service credential (`gb_sc_…`) read from
+    /// this file: an administrator issues it in the Broker console. It is never refreshed and
+    /// lasts until it expires or is revoked; a shared server stays signed in with it.
+    #[arg(long = "service-credential-file", value_name = "PATH", value_parser = secret_file)]
+    #[serde(default, with = "secret_wire")]
+    pub service_credential: Option<SecretString>,
     #[arg(long)]
     pub profile: String,
     #[arg(long)]
@@ -111,6 +112,13 @@ pub struct LoginArguments {
     pub s3_expires_at: Option<i64>,
     #[arg(long)]
     pub aws_profile: Option<String>,
+}
+/// The trimmed contents of a credential file.
+pub fn secret_file(path: &str) -> Result<SecretString, String> {
+    let raw = secrecy::zeroize::Zeroizing::new(
+        std::fs::read_to_string(path).map_err(|error| format!("cannot read {path}: {error}"))?,
+    );
+    secret(raw.trim())
 }
 fn secret(value: &str) -> Result<SecretString, String> {
     if value.is_empty() {

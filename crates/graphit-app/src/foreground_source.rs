@@ -1664,27 +1664,18 @@ impl ForegroundSource {
         let scalar = number(&policy, ResourceSetting::ContentScalarBytes)?;
         let entries = number(&policy, ResourceSetting::ContentCollectionEntries)?;
         let retained = number(&policy, ResourceSetting::RetainedBytes)?;
-        let mut task_config =
-            ForegroundTaskConfig::capture(config, &policy, binding, original.snapshot())?;
         // Capture the configured transport pairs once. Selection stays explicit per request.
         let web_provider_snapshot = Some(auth_snapshot(installation, config, original)?);
-        if task_config.is_none()
-            && let Some(snapshot) = &web_provider_snapshot
-        {
-            match snapshot.document().active() {
-                Ok((provider, _)) => {
-                    task_config = ForegroundTaskConfig::for_active_broker(
-                        provider,
-                        &policy,
-                        binding,
-                        original.snapshot(),
-                        config.brand(),
-                    )?
-                }
-                Err(ProfileError::NoActive) => {}
-                Err(error) => return Err(io_error(error).into()),
-            }
-        }
+        // Web users sign in through the installation's Broker, when one is configured.
+        let task_config = ForegroundTaskConfig::capture(
+            config,
+            web_provider_snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.document().broker()),
+            &policy,
+            binding,
+            original.snapshot(),
+        )?;
         let permissions = [
             Permission::Read(Module::Ast),
             Permission::Read(Module::Knowledge),
@@ -1871,22 +1862,21 @@ impl ForegroundSource {
             policy,
         };
         let configured = (|| -> io::Result<()> {
-            // D0 has a real default provider, without creating an account or login.
+            // With no Broker configured the local provider is the active one: a fresh
+            // installation gets it here, without a remote account or a model download. Local
+            // models then run once they are installed.
             {
                 use graphit_auth::profile_manager::NativeProfileManager;
                 let caller = owner.auth.issuer().installation_principal();
                 let manager = NativeProfileManager::new(owner.auth.issuer(), &caller, original)
                     .map_err(io_error)?;
-                let snapshot = manager.snapshot().map_err(io_error)?;
-                if snapshot.providers().next().is_none() {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_err(io_error)?
-                        .as_secs();
-                    manager
-                        .ensure_default_local(i64::try_from(now).map_err(io_error)?)
-                        .map_err(io_error)?;
-                }
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(io_error)?
+                    .as_secs();
+                manager
+                    .activate_local(i64::try_from(now).map_err(io_error)?)
+                    .map_err(io_error)?;
             }
             let inventory = GlobalProjectInventory::at(installation, bytes)?;
             let mut projects: Vec<(ProjectPaths, ProjectId, VersionContext)> =

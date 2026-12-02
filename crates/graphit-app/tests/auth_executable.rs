@@ -47,7 +47,8 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(out.stdout, b"{\"status\":\"applied\"}\n");
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer["status"], "applied");
         assert!(out.stderr.is_empty());
         assert!(!self.paths.root().join("daemon/mcp.key").exists());
     }
@@ -79,35 +80,29 @@ fn local_lifecycle_outside_project_preserves_native_cas_redaction_and_cleanup() 
             "private-auth-executable-canary",
         ]);
     }
-    let accounts = f.read(&["account", "list"]);
-    assert_eq!(accounts["active"], "bob");
-    assert_eq!(accounts["profiles"].as_array().unwrap().len(), 2);
+    // One sign-in at a time: bob's replaced alice's.
+    let account = f.read(&["account", "show"]);
+    assert_eq!(account["profile"]["name"], "bob");
     assert!(
-        !accounts
+        !account
             .to_string()
             .contains("private-auth-executable-canary")
     );
-    assert!(!accounts.to_string().contains("mcp_key"));
-    f.publish(&["account", "use", "alice"]);
-    assert_eq!(f.read(&["account", "show"])["profile"]["name"], "alice");
-    let profile = f.read(&["account", "show"]);
-    assert!(profile["profile"]["created_at"].as_i64().is_some());
-    assert!(profile["profile"]["updated_at"].as_i64().is_some());
+    assert!(!account.to_string().contains("mcp_key"));
+    assert!(account["profile"]["created_at"].as_i64().is_some());
+    assert!(account["profile"]["updated_at"].as_i64().is_some());
     f.publish(&["logout"]);
-    assert!(f.read(&["account", "show"])["profile"].is_null());
-    f.publish(&["provider", "update", "local", "--rerank-mode", "disabled"]);
+    assert_eq!(f.read(&["account", "show"])["profile"]["name"], "local");
+    f.publish(&["provider", "update", "--rerank-mode", "disabled"]);
     assert_eq!(
-        f.read(&["provider", "show", "local"])["config"]["rerank"]["mode"],
+        f.read(&["provider", "show"])["provider"]["config"]["rerank"]["mode"],
         "disabled"
     );
-    f.publish(&["provider", "remove", "local", "--yes", "--cascade"]);
-    assert!(
-        f.read(&["provider", "list"])["providers"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(f.read(&["provider", "list"])["revision"].as_u64().unwrap() > 1);
+    f.publish(&["provider", "remove", "--yes"]);
+    let provider = f.read(&["provider", "show"]);
+    assert_eq!(provider["provider"]["name"], "local");
+    assert_eq!(provider["provider"]["config"]["rerank"]["mode"], "local");
+    assert!(provider["revision"].as_u64().unwrap() > 1);
 }
 #[test]
 fn global_configuration_is_native_and_project_agent_and_version_are_irrelevant() {
@@ -136,7 +131,7 @@ fn global_configuration_is_native_and_project_agent_and_version_are_irrelevant()
         "--project-version",
         "ignored-auth-version",
         "provider",
-        "list",
+        "show",
     ]);
     // Auth does not select a project version.
     command.env(
@@ -153,7 +148,7 @@ fn global_configuration_is_native_and_project_agent_and_version_are_irrelevant()
         String::from_utf8_lossy(&out.stderr)
     );
     fs::write(f.paths.config_file(), b"invalid native global JSON").unwrap();
-    let out = f.run(&["provider", "list"]);
+    let out = f.run(&["provider", "show"]);
     assert!(!out.status.success());
     assert!(!f.paths.root().join("daemon/mcp.key").exists());
 }
@@ -165,7 +160,7 @@ fn typed_globals_override_environment_policy_and_explicit_installation_wins() {
         "-c",
         "hub.limits.content.input_bytes=8388608",
         "provider",
-        "list",
+        "show",
     ]);
     c.env(
         f.paths.brand().environment_variable("GLOBAL_DIR").unwrap(),
@@ -189,7 +184,7 @@ fn typed_globals_override_environment_policy_and_explicit_installation_wins() {
     );
     assert!(!other.exists());
     let out = f
-        .command(&["provider", "list"])
+        .command(&["provider", "show"])
         .env(
             ConfigKey::new(
                 graphit_hub::policy::ResourceSetting::ContentInputBytes
@@ -203,7 +198,7 @@ fn typed_globals_override_environment_policy_and_explicit_installation_wins() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    let out = f.run(&["--version", "provider", "list"]);
+    let out = f.run(&["--version", "provider", "show"]);
     assert_eq!(out.status.code(), Some(2));
 }
 
@@ -233,7 +228,7 @@ fn direct_embedding_configuration_preserves_explicit_model_identity_and_protocol
         "--embedding-request-dimensions",
         "512",
     ]);
-    let provider = f.read(&["provider", "show", "openai"]);
+    let provider = f.read(&["provider", "show"])["provider"].clone();
     let embedding = &provider["config"]["embedding"];
     assert_eq!(embedding["model_revision"], "fixture-openai-revision");
     assert_eq!(embedding["recipe"], "fixture-openai-recipe");
@@ -262,7 +257,7 @@ fn direct_embedding_configuration_preserves_explicit_model_identity_and_protocol
         "--embedding-batch-endpoint",
         "https://example.invalid/v1beta/models/gemini-embedding-001:batchEmbedContents",
     ]);
-    let provider = f.read(&["provider", "show", "google"]);
+    let provider = f.read(&["provider", "show"])["provider"].clone();
     let embedding = &provider["config"]["embedding"];
     assert_eq!(embedding["model_revision"], "fixture-google-revision");
     assert_eq!(embedding["recipe"], "fixture-google-recipe");
@@ -295,7 +290,7 @@ fn closed_output_preserves_applied_publication_and_removes_owned_key() {
         "{diagnostic}"
     );
     assert!(!f.paths.root().join("daemon/mcp.key").exists());
-    assert!(f.read(&["provider", "show", "applied"])["config"].is_object());
+    assert!(f.read(&["provider", "show"])["provider"]["config"].is_object());
 }
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -343,7 +338,7 @@ async fn retained_unserved_daemon_refuses_transport_without_touching_foreign_fil
         "-c",
         "hub.limits.request.deadline_ms=250",
         "provider",
-        "list",
+        "show",
     ]);
     assert!(!out.status.success());
     assert_eq!(
@@ -352,5 +347,5 @@ async fn retained_unserved_daemon_refuses_transport_without_touching_foreign_fil
     );
     assert_eq!(fs::read(f.paths.auth_file()).ok(), auth);
     owner.shutdown().await.unwrap();
-    assert!(f.run(&["provider", "list"]).status.success());
+    assert!(f.run(&["provider", "show"]).status.success());
 }

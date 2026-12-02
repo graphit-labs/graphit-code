@@ -1661,9 +1661,12 @@ pub(crate) fn browser_provider(server: &GraphServer, raw: &str, endpoint: &str) 
         .add_provider(
             "broker".into(),
             ProviderConfig {
+                // The installation's one Broker also serves web MCP clients.
                 kind: ProviderKind::Broker(BrokerService {
                     endpoint: endpoint.into(),
-                    mcp_resource: None,
+                    mcp_resource: Some(
+                        crate::task_server::browser::user_memory_fixture::RESOURCE.into(),
+                    ),
                     allow_anonymous: false,
                 }),
                 embedding: AiService::Disabled,

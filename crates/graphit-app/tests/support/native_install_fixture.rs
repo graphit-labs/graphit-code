@@ -81,7 +81,10 @@ impl Fixture {
     pub fn new(broker: &auth::Broker, ctx: &RequestContext<'_>, local: bool) -> Self {
         let f = auth::Fixture::new(ctx, true);
         f.profile(broker, auth::now() + 600, "broker-api", local, ctx);
-        let cleared = f.store().mutate(|doc| doc.logout(Some("native"))).unwrap();
+        let cleared = f
+            .store()
+            .mutate(|doc| doc.logout(Some("native"), 1))
+            .unwrap();
         assert_eq!(cleared, graphit_auth::store::AuthPublicationEffect::Applied);
         assert_eq!(f.key(ctx).len(), 64);
         assert!(

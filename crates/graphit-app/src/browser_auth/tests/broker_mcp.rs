@@ -129,7 +129,7 @@ async fn a_broker_mcp_caller_reads_and_writes_granted_projects_only() {
         .unwrap();
     let principal = server
         .issuer()
-        .incoming_principal(identity, &verifier, "seed")
+        .incoming_principal(identity, &verifier, "broker")
         .unwrap();
     let backend = task::backend(&format!("{}/v1/project/access/authorize", f.issuer.origin));
     f.issuer.project_grant.store(true, Ordering::Release);

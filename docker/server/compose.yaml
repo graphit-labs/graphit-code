@@ -41,10 +41,13 @@ services:
     environment:
       # Indexing jobs run in graphit-worker; this server holds no SSH key.
       GRAPHIT_INDEXING__RUN_JOBS: "false"
-      GRAPHIT_TASK__BROWSER: >-
-        {"providers":["company"],
-        "project_endpoint":"https://${BROKER_HOST}${PUBLIC_PORT_SUFFIX:-}/v1/project/access/authorize",
-        "public_origin":"https://${CODE_HOST}${PUBLIC_PORT_SUFFIX:-}"}
+      # Web users sign in through the server's Broker provider.
+      GRAPHIT_TASK__BROWSER: '{"public_origin":"https://${CODE_HOST}${PUBLIC_PORT_SUFFIX:-}"}'
+    # The server signs in to the Broker with this service credential (`graphit login
+    # --service-credential-file`), so it stays signed in and every web or MCP user who signs
+    # in through the Broker gets full Broker search on its indexes.
+    secrets:
+      - graphit-credential
     volumes:
       - graphit-data:/home/graphit/.graphit
       # Repositories to index; writable by UID/GID 10001.
@@ -102,8 +105,11 @@ volumes:
   graphit-worker-data:
   minio-data:
 
-# Files in worker/, owned by UID 10001 with mode 0600 (OpenSSH refuses a readable key).
+# Files in server/ and worker/, owned by UID 10001 with mode 0600 (OpenSSH refuses a
+# readable key).
 secrets:
+  graphit-credential:
+    file: ./server/credential
   graphit-worker-credential:
     file: ./worker/credential
   graphit-worker-ssh-key:

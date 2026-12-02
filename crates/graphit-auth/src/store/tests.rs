@@ -107,9 +107,9 @@ fn identical_documents_are_unchanged_and_failed_mutations_write_nothing() {
     );
     assert_eq!(
         store
-            .mutate(|doc| doc.add_provider("local".into(), config(1), 2))
+            .mutate(|doc| doc.update_provider("missing", config(1), 2))
             .unwrap_err(),
-        AuthStoreError::Profile(ProfileError::Conflict)
+        AuthStoreError::Profile(ProfileError::Missing)
     );
     assert_eq!(std::fs::read(temp.path().join(AUTH_FILE)).unwrap(), bytes);
 }
@@ -154,7 +154,7 @@ fn subscribers_see_applied_publications_only() {
     // An identical document and a failed mutation publish nothing.
     store.mutate(|_| Ok(())).unwrap();
     store
-        .mutate(|doc| doc.add_provider("local".into(), config(1), 2))
+        .mutate(|doc| doc.update_provider("missing", config(1), 2))
         .unwrap_err();
     assert!(!changes.has_changed().unwrap());
     store

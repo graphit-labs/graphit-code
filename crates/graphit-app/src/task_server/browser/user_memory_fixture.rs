@@ -14,6 +14,8 @@ use graphit_records::{
 pub(crate) const RESOURCE: &str = "https://mcp.example/user-memory";
 pub(crate) use super::memory_fixture::Seed;
 
+/// The installation's one Broker provider, `broker`, with the MCP resource Incoming users'
+/// tokens name; the Web fixture has usually configured it already.
 pub(crate) fn provider(server: &TaskServer, runtime: &str, endpoint: &str) -> u64 {
     let cancel = Cancellation::default();
     let original = RequestContext::new(
@@ -25,9 +27,23 @@ pub(crate) fn provider(server: &TaskServer, runtime: &str, endpoint: &str) -> u6
     let issuer = server.0.auth.issuer();
     let parent = issuer.authenticate_runtime(runtime).unwrap();
     let manager = NativeProfileManager::new(issuer, &parent, &original).unwrap();
+    if let Some(existing) = manager
+        .snapshot()
+        .unwrap()
+        .providers()
+        .find(|p| p.name() == "broker")
+        .map(|p| (p.revision(), p.config().clone()))
+    {
+        assert!(matches!(
+            &existing.1.kind,
+            ProviderKind::Broker(service)
+                if service.endpoint == endpoint && service.mcp_resource.as_deref() == Some(RESOURCE)
+        ));
+        return existing.0;
+    }
     let publication = manager
         .add_provider(
-            "seed".into(),
+            "broker".into(),
             ProviderConfig {
                 kind: ProviderKind::Broker(BrokerService {
                     endpoint: endpoint.into(),
@@ -54,12 +70,12 @@ pub(crate) fn provider(server: &TaskServer, runtime: &str, endpoint: &str) -> u6
     let snapshot = manager.snapshot().unwrap();
     snapshot
         .providers()
-        .find(|p| p.name() == "seed")
+        .find(|p| p.name() == "broker")
         .unwrap()
         .revision()
 }
 
-/// The Incoming USER principal of a "seed" provider token.
+/// The Incoming USER principal of a `broker` provider token.
 async fn user(
     server: &TaskServer,
     verifier: &BrokerVerifier,
@@ -74,7 +90,7 @@ async fn user(
         .0
         .auth
         .issuer()
-        .incoming_principal(identity, verifier, "seed")
+        .incoming_principal(identity, verifier, "broker")
         .unwrap()
 }
 

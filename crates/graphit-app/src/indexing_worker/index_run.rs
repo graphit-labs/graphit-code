@@ -112,8 +112,8 @@ impl Worker {
             .request_context(Instant::now(), &cancel)
             .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
         use crate::auth_cli::{
-            AccountArguments, AccountCommand, Command, LoginArguments, ProviderArguments,
-            ProviderCommand, ProviderFields, ProviderType, ServiceMode,
+            Command, LoginArguments, ProviderArguments, ProviderCommand, ProviderFields,
+            ProviderType, ServiceMode,
         };
         let commands = [
             Command::Provider(Box::new(ProviderArguments {
@@ -129,6 +129,7 @@ impl Worker {
                 },
             })),
             Command::Login(Box::new(LoginArguments {
+                service_credential: None,
                 device: false,
                 profile: PROFILE.into(),
                 provider: PROVIDER.into(),
@@ -147,11 +148,6 @@ impl Worker {
                 s3_expires_at: None,
                 aws_profile: None,
             })),
-            Command::Account(AccountArguments {
-                command: AccountCommand::Use {
-                    profile: PROFILE.into(),
-                },
-            }),
         ];
         for command in commands {
             let mut sink = Vec::new();

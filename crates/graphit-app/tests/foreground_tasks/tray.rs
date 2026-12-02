@@ -491,10 +491,11 @@ async fn native_menu_login_quit_failure_recovery_and_signal_join_use_real_consum
         })
         .await;
         desktop_alive(&mut window).await;
-        let original_account = runtime_command(&fixture, &["account", "list"]).await;
+        // A fresh installation runs the local provider; the Broker added next replaces it.
+        let original_account = runtime_command(&fixture, &["account", "show"]).await;
         assert!(original_account.status.success());
         let original_accounts: Value = serde_json::from_slice(&original_account.stdout).unwrap();
-        assert!(original_accounts["active"].is_null());
+        assert_eq!(original_accounts["profile"]["name"], "local");
         let provider = runtime_command(
             &fixture,
             &[
@@ -578,7 +579,7 @@ async fn native_menu_login_quit_failure_recovery_and_signal_join_use_real_consum
             |entries| entries.keys().any(|key| key.contains("Daemon running")),
         )
         .await;
-        let before = runtime_command(&fixture, &["account", "show", "tray-profile"]).await;
+        let before = runtime_command(&fixture, &["account", "show"]).await;
         assert!(before.status.success());
         let profile: Value = serde_json::from_slice(&before.stdout).unwrap();
         assert_eq!(
@@ -632,7 +633,7 @@ async fn native_menu_login_quit_failure_recovery_and_signal_join_use_real_consum
             .await
             .unwrap()
             .unwrap();
-        let after = runtime_command(&fixture, &["account", "show", "tray-profile"]).await;
+        let after = runtime_command(&fixture, &["account", "show"]).await;
         assert!(
             after.status.success(),
             "account read after cancelled Login failed: {}",
@@ -667,11 +668,7 @@ async fn native_menu_login_quit_failure_recovery_and_signal_join_use_real_consum
         fixture.assert_clean();
         // The OAuth fixture proves Login, not Native inventory/Presence service hosting.
         // Restore its original account selection for the independent signal journey.
-        let restored = runtime_command(
-            &fixture,
-            &["--non-interactive", "logout", "--profile", "tray-profile"],
-        )
-        .await;
+        let restored = runtime_command(&fixture, &["--non-interactive", "logout"]).await;
         assert!(
             restored.status.success(),
             "original profile restoration failed: {}",

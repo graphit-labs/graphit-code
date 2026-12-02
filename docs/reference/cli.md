@@ -26,7 +26,7 @@ context `id@version` (default: the current checkout). Errors go to stderr, as
 
 | Command | Does |
 |---|---|
-| `init [--agent A] [--project-dir D] [--name N] [--project-id ID] [--broker URL [--broker-provider P] [--device]]` | prepare the project, start the daemon, install the agent integration in the project; `--broker` signs in to a Broker and makes it the provider (no local models) |
+| `init [--agent A] [--project-dir D] [--name N] [--project-id ID] [--broker URL [--broker-provider P] [--device \| --service-credential-file F]]` | prepare the project, start the daemon, install the agent integration in the project; the local provider is active unless `--broker` replaces it: it signs in to the Broker and makes it the installation's one provider (no local models) |
 | `sync [--agent A] [--project-dir D]` | reconcile Hub artifacts, skills, helper agents, Git and agent hooks, MCP config in the project |
 | `remove [--agent A] [--project-dir D]` | remove the project integration, or one agent's |
 | `uninstall` | stop and remove the user installation and its local data |
@@ -123,10 +123,10 @@ Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power`, `mcp`, `languag
 
 | Command | Does |
 |---|---|
-| `provider list\|show\|add\|update\|remove` | providers (local, S3, Broker, model services) |
-| `login --provider P --profile N [--device]` | sign in and activate a profile |
-| `account list\|show\|use` | profiles |
-| `logout [--profile N]`, `refresh [--profile N]` | sign out, renew a Broker session |
+| `provider show\|add\|update\|remove --yes` | the installation's one provider (local, with S3 or model services, or a Broker); `add` replaces the configured one and names it, `remove` returns to the local provider |
+| `login --provider P --profile N [--device \| --service-credential-file F]` | sign in; a service credential signs a server in for good |
+| `account show` | the active sign-in |
+| `logout`, `refresh` | sign out, renew a Broker session |
 | `now --provider P --project-id ID` | live project activity through a Broker |
 
 ## Daemon, UI, projects, Git

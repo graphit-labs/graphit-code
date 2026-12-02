@@ -1157,6 +1157,50 @@ async fn available_search_survives_independent_graph_and_source_unavailability()
 }
 
 #[tokio::test]
+async fn without_any_model_semantic_search_answers_lexically_with_coverage_none() {
+    let f = Fixture::new(&[Permission::Read(Module::Ast)]).await;
+    f.raw(0, Some(BODY)).await;
+    f.publish(0, true).await;
+    // The same projects and vectors, served with no embedding model at all.
+    let global = ConfigStore::global(&f.source.paths).unwrap();
+    let config = ConfigSnapshot::new(f.source.paths.brand(), [global.load().unwrap()]).unwrap();
+    let mut modelless = SourceServer::new(
+        Arc::clone(&f.source.auth),
+        Arc::clone(&f.source.projects),
+        0,
+        f.source.server.0.policy.clone(),
+        CancellationToken::new(),
+    )
+    .unwrap();
+    modelless.attach_project_hook(&config).unwrap();
+    modelless.attach_semantic_model(None).unwrap();
+    let snapshot = modelless.0.live_projects.snapshot().unwrap();
+    let answer = execute(
+        &modelless.0,
+        &snapshot.projects[0],
+        serde_json::from_value(json!({"query":"first","k":2})).unwrap(),
+        &f.source.raw,
+        false,
+        &Cancellation::default(),
+        Instant::now() + Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer["status"], "available", "{answer}");
+    assert_eq!(answer["mode"], "hybrid");
+    assert_eq!(answer["vector_status"], "model_unavailable");
+    assert_eq!(answer["semantic"]["state"], "none");
+    assert_eq!(answer["semantic"]["embedded"], 0);
+    assert!(answer["semantic"]["total"].as_u64().unwrap() > 0);
+    assert!(
+        !answer["results"].as_array().unwrap().is_empty(),
+        "{answer}"
+    );
+    modelless.shutdown().await.unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
 async fn absent_empty_denied_and_cancelled_query_do_not_contact_closed_model() {
     let mut f = Fixture::new(&[Permission::Read(Module::Ast)]).await;
     f.raw(0, Some(BODY)).await;

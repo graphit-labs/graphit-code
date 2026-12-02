@@ -12,7 +12,8 @@ graphit --version
 graphit daemon status
 graphit index status
 graphit config list
-graphit account list
+graphit provider show
+graphit account show
 ```
 
 Errors name their cause; read them first. Outputs redact secrets, but never paste tokens or cookies

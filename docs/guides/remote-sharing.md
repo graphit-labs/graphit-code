@@ -15,20 +15,30 @@ Out of the box everything is local. To work as a team you can add:
 
 ## Providers and accounts
 
-A **provider** says where you connect (local, S3, Broker); an **account profile** is your login on
-it. A fresh installation has a `local` provider and needs no login.
+An installation has **one provider** at a time, and it is the active one: the **local** provider
+(this machine, optionally with your own S3 bucket or remote model APIs) or **one Broker**. A fresh
+installation has the `local` provider, active, with no login. Your **account** is your sign-in on
+that provider.
 
 ```bash
-graphit provider list | show <name>
-graphit account list
-graphit account use <profile>      # switch the active profile
+graphit provider show              # the configured provider
+graphit account show               # its sign-in
 graphit refresh                    # renew a Broker session
-graphit logout --profile <profile>
+graphit logout
+graphit provider remove --yes      # back to the local provider
 ```
 
-After `graphit provider update`, log in again. The running daemon follows account and provider
-changes: switching between local and Broker accounts re-embeds the indexes through the new
-provider in the background ([AI models](ai-models.md#signing-in-signing-out-and-switching-provider)).
+Configuring a provider (`graphit provider add`, `graphit init --broker`) **replaces** the one
+configured now, whatever its type, together with its sign-in, and the answer names what it
+replaced (`"replaced": "local"`). A Broker replaces the local provider or the previous Broker;
+a local provider replaces the Broker. Removing the Broker, or signing out of it and removing
+it, makes the local provider active again. While a Broker is configured, the local provider and
+local models are not used, even before you sign in. After `graphit provider update` of a
+Broker, sign in again; a local provider stays active.
+
+The running daemon follows these changes: when the embedding space changes it re-embeds the
+indexes through the new provider in the background
+([AI models](ai-models.md#signing-in-signing-out-and-switching-provider)).
 
 ## Option 1: your own S3 bucket
 
@@ -52,7 +62,11 @@ storage.
 graphit provider add company --type broker --broker-endpoint https://broker.example.com
 graphit login --provider company --profile work            # opens the browser
 graphit login --provider company --profile work --device   # code login without a browser, no refresh
+graphit login --provider company --profile server \
+  --service-credential-file /etc/graphit/credential        # a server: a Broker service credential
 ```
+
+`graphit init --broker https://broker.example.com` does the first two steps in one.
 
 You sign in once with the Broker (which may use Entra ID, Okta, Keycloak, Auth0, … behind it). The
 Broker decides which projects and Hub catalogs you can read or write, hands out short-lived S3
@@ -63,12 +77,12 @@ Identity providers, roles and storage are configured on the Broker.
 
 ## Web UI with Broker sign-in
 
-With a Broker account active, `graphit ui` signs you in through the Broker. For a server others
-reach, set the public HTTPS address:
+With a Broker configured, the web UI signs people in through that Broker, and the Broker's
+project-access route decides which projects each person sees. For a server others reach, set the
+public HTTPS address:
 
 ```bash
-graphit config --global set task.browser \
-  '{"providers":["company"],"project_endpoint":"https://broker.example.com/v1/project/access/authorize","public_origin":"https://graphit.example.com"}'
+graphit config --global set task.browser '{"public_origin":"https://graphit.example.com"}'
 graphit daemon restart
 ```
 
@@ -87,8 +101,7 @@ Claude custom connectors and ChatGPT connectors run in their vendor's cloud. The
 HTTPS URL on port 443, streamable HTTP, and OAuth 2.1 with dynamic client registration; they
 cannot send Graphit's own headers. A Graphit server with a Broker provides that:
 
-1. Add a Broker provider that names the public MCP URL, and list it in `task.browser`
-   ([web UI](#web-ui-with-broker-sign-in)):
+1. Configure the Broker provider with the public MCP URL ([web UI](#web-ui-with-broker-sign-in)):
 
    ```bash
    graphit provider add company --type broker \
@@ -129,7 +142,7 @@ and runs as UID/GID 10001.
 | `GRAPHIT_MCP__HOST` / `GRAPHIT_MCP__PORT` | `0.0.0.0` / `8081` |
 | `GRAPHIT_MODULES__AGENT` | `false` (no agent CLI in the image) |
 | `GRAPHIT_MODULES__DREAM` | `false` |
-| `GRAPHIT_TASK__BROWSER` | unset; set it for Broker sign-in in the web UI |
+| `GRAPHIT_TASK__BROWSER` | unset; web sign-in settings such as `public_origin` |
 
 Any other configuration key works as a `GRAPHIT_*` variable
 ([keys](../reference/configuration-keys.md)). The container runs
@@ -137,24 +150,33 @@ Any other configuration key works as a `GRAPHIT_*` variable
 one-off commands use the same image and volume.
 
 People sign in to the web UI through the Broker, and their requests run with their own tokens and
-project grants. Semantic search over the server's indexes needs the server itself signed in to the
-same Broker, since the indexes are embedded in the server's space; without that, web users get
-lexical results with `semantic` coverage `none`. Use one Broker provider for
-that and for web MCP clients. (`graphit login --device` gives an access token without refresh,
-which expires after the Broker's `oidc.access_ttl`, so it does not suit a long-running server.)
+project grants. The server is signed in to the same Broker with a **service credential**, so it
+stays signed in: its indexes are embedded through the Broker, in the Broker's space, and every
+web or MCP user who signs in gets full semantic search over them (`semantic` coverage
+`complete`). Browser and device sign-ins do not suit a server: their access tokens expire after
+the Broker's `oidc.access_ttl` (`--device` has no refresh at all).
+
+**The service credential.** In the Broker console, under **People & services**, create a service
+identity for the server (for example `graphit-server`) and issue it a token. Give it one grant on
+all projects (`*`) with what the server uses: `embeddings` and `rerank`, `hub`, the storage
+capabilities with the operations it needs, and `presence:read` and `presence:publish`. The token
+(`gb_sc_…`) lasts until it expires (90 days by default) or is revoked; to rotate it, issue a new
+one and run the login again.
 
 ```bash
 docker volume create graphit-data
-# 1. The Broker provider. Use --embedding-mode broker --rerank-mode broker when the Broker
-#    serves them; without embeddings, code search uses --mode fts.
+printf %s "$SERVER_TOKEN" > /srv/graphit/credential && chmod 0600 /srv/graphit/credential
+# 1. The Broker provider and the server's sign-in
 docker run --rm -v graphit-data:/home/graphit/.graphit ghcr.io/graphit-labs/graphit-code:latest \
   graphit --non-interactive provider add company --type broker \
-  --broker-endpoint https://broker.example.com --mcp-resource https://graphit.example.com/mcp \
-  --embedding-mode disabled --rerank-mode disabled
+  --broker-endpoint https://broker.example.com --mcp-resource https://graphit.example.com/mcp
+docker run --rm -v graphit-data:/home/graphit/.graphit -v /srv/graphit/credential:/run/secrets/credential:ro \
+  ghcr.io/graphit-labs/graphit-code:latest graphit --non-interactive login --provider company \
+  --profile company --service-credential-file /run/secrets/credential
 # 2. The daemon, with Broker sign-in for the web UI
 docker run -d --name graphit --restart unless-stopped -p 127.0.0.1:8081:8081 \
   -v graphit-data:/home/graphit/.graphit -v /srv/repos:/workspace \
-  -e GRAPHIT_TASK__BROWSER='{"providers":["company"],"project_endpoint":"https://broker.example.com/v1/project/access/authorize","public_origin":"https://graphit.example.com"}' \
+  -e GRAPHIT_TASK__BROWSER='{"public_origin":"https://graphit.example.com"}' \
   ghcr.io/graphit-labs/graphit-code:latest
 # 3. Index a repository mounted under /workspace (owned by UID 10001)
 docker exec -w /workspace/payments graphit graphit --non-interactive init
@@ -208,16 +230,24 @@ docker compose exec -T minio mc admin policy attach local graphit-broker --user 
 ```
 
 Then sign in at `https://$BROKER_HOST/admin/` with `admin` (change the password, enroll TOTP)
-and give people access to projects in **Access**. Configure Graphit Code through the compose
-service, start it and index the repositories under `repos/`:
+and give people access to projects in **Access**. Create the server's service identity and its
+grant there ([the service credential](#run-a-shared-server-in-a-container)) and save its token
+as `server/credential`. Configure Graphit Code through the compose service, which signs in with
+that file (the `graphit-credential` secret), start it and index the repositories under `repos/`:
 
 ```bash
+mkdir -p server && printf %s "$SERVER_TOKEN" > server/credential   # gb_sc_… from the console
+sudo chown -R 10001:10001 server && sudo chmod 0600 server/credential
 docker compose run --rm -T graphit graphit --non-interactive provider add company \
-  --type broker --broker-endpoint "https://$BROKER_HOST" --mcp-resource "https://$CODE_HOST/mcp" \
-  --embedding-mode disabled --rerank-mode disabled
+  --type broker --broker-endpoint "https://$BROKER_HOST" --mcp-resource "https://$CODE_HOST/mcp"
+docker compose run --rm -T graphit graphit --non-interactive login --provider company \
+  --profile company --service-credential-file /run/secrets/graphit-credential
 docker compose up -d graphit
 docker compose exec -T -w /workspace/payments graphit graphit --non-interactive init
 ```
+
+To rotate the token, replace `server/credential` and run the `login` line again
+(`docker compose exec -T graphit graphit …` while the service runs).
 
 The web UI is at `https://$CODE_HOST/`, the Broker console at `https://$BROKER_HOST/admin/` and
 the MCP URL for web clients is `https://$CODE_HOST/mcp`.

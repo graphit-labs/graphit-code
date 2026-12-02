@@ -731,7 +731,8 @@ async fn cookie_ast_vector_search_of_a_broker_session_never_uses_the_foreground_
     let cookie = f.login().await;
     let selection = json!({"project_dir":graphit_core::native_path::NativePath::new(selected.0.root().to_owned()).unwrap(),"project_version":selected.2.version()});
     // The Web user signed in through the Broker, whose embeddings are disabled: the foreground
-    // CPU model and its NN index exist, yet vector search never uses them.
+    // CPU model and its NN index exist, yet vector search never uses them. Semantic search
+    // answers lexically with coverage none; vector search has nothing to answer with.
     for mode in ["semantic", "vector"] {
         let response = post(&f, &cookie, "search", json!({"selection":selection,"search":{"query":"browser_search_sum","mode":mode,"k":8,"metric":"cosine"}})).await;
         assert_eq!(
@@ -741,8 +742,22 @@ async fn cookie_ast_vector_search_of_a_broker_session_never_uses_the_foreground_
             response.text().await.unwrap()
         );
         let result: Value = response.json().await.unwrap();
-        assert_eq!(result["status"], "model_disabled", "{mode}: {result}");
-        assert!(result["results"].as_array().unwrap().is_empty());
+        if mode == "vector" {
+            assert_eq!(result["status"], "model_disabled", "{mode}: {result}");
+            assert!(result["results"].as_array().unwrap().is_empty());
+            continue;
+        }
+        assert_eq!(result["status"], "available", "{mode}: {result}");
+        assert_eq!(result["mode"], "hybrid");
+        assert_eq!(result["vector_status"], "model_disabled");
+        assert_eq!(result["semantic"]["state"], "none");
+        assert!(
+            result["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row.get("distance").is_none())
+        );
     }
     let config = graphit_core::config::ConfigStore::project(&selected.0)
         .unwrap()
@@ -890,12 +905,19 @@ async fn cookie_imported_ast_search_and_source_of_a_broker_session_use_exported_
             response.text().await.unwrap()
         );
         let result: Value = response.json().await.unwrap();
-        if matches!(mode, "semantic" | "vector") {
+        if mode == "vector" {
             assert_eq!(result["status"], "model_disabled", "{mode}: {result}");
             continue;
         }
         assert_eq!(result["status"], "available");
-        assert_eq!(result["mode"], mode);
+        if mode == "semantic" {
+            // No model serves the Broker session: lexical ranking answers, coverage none.
+            assert_eq!(result["mode"], "hybrid", "{result}");
+            assert_eq!(result["vector_status"], "model_disabled");
+            assert_eq!(result["semantic"]["state"], "none");
+        } else {
+            assert_eq!(result["mode"], mode);
+        }
         assert!(result.get("search_generation").is_none());
         let hit = result["results"]
             .as_array()
@@ -984,8 +1006,15 @@ async fn cookie_imported_ast_search_and_source_of_a_broker_session_use_exported_
         .enumerate()
     {
         let mode = ["fts", "semantic", "vector", "hybrid"][index % 4];
-        assert_eq!(result["status"], "available");
-        if index >= 4 || matches!(mode, "fts" | "hybrid") {
+        // The Web fixture's Broker replaced the local provider and the installation is not
+        // signed in to it: no model serves the owner's queries either. Semantic search answers
+        // lexically; vector search has nothing to answer with.
+        if mode == "vector" {
+            assert_eq!(result["status"], "model_disabled", "{result}");
+            continue;
+        }
+        assert_eq!(result["status"], "available", "{result}");
+        if matches!(mode, "fts" | "hybrid") {
             assert_eq!(result["mode"], mode);
         }
         assert!(

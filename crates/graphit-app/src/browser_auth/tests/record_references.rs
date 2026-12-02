@@ -937,7 +937,13 @@ async fn record_references_user_only_uses_observed_owner_without_project_io_and_
     let (_temp, tasks, raw) = crate::task_server::tests::fixture_with_reference_permissions(
         &[Permission::ManageAuthProfiles],
         &[],
-        Some(&[Permission::ReadUser, Permission::Read(Module::Memory)]),
+        // Incoming seeding shares the one Broker provider's policy with Web users.
+        Some(&[
+            Permission::ReadUser,
+            Permission::Read(Module::Memory),
+            Permission::MutateUser,
+            Permission::WriteMemory,
+        ]),
         false,
     );
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
