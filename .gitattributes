@@ -27,6 +27,9 @@ crates/graphit-app/assets/ui/index.html linguist-generated=true -whitespace
 templates/agent-instructions/** text eol=lf
 crates/graphit-runtime/tests/fixtures/agent-instructions/*.md text eol=lf
 
+# Generated agent host files are compared byte-for-byte with LF output on every host.
+crates/graphit-hub/tests/golden/** text eol=lf
+
 # The frozen policy corpus is verified against original blob sizes and SHA-256.
 crates/graphit-hub/tests/fixtures/policy-corpus/** -text
 

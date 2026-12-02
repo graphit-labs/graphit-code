@@ -133,7 +133,6 @@ fn fake_ssh(bin: &Path) {
         "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/argv\"\nwhile [ $# -gt 1 ]; do shift; done\nexec sh -c \"$1\"\n",
     )
     .unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -407,7 +406,6 @@ esac
         ),
     )
     .unwrap();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -523,7 +521,6 @@ async fn gc_purges_only_its_branch_and_reports_kept_snapshots() {
 
 /// A job daemon gets `docker` (and the worker's Docker and AST settings) exactly when the
 /// worker's Docker answers, so it indexes like the client: SCIP images first, else native.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_gets_docker_only_when_the_workers_docker_answers() {
     use std::os::unix::fs::PermissionsExt;
@@ -777,49 +774,4 @@ async fn partial_clones_check_out_same_host_submodules_recursively() {
             .stdout
             .is_empty()
     );
-}
-
-#[test]
-fn only_a_service_sign_in_to_a_broker_runs_jobs() {
-    let dir = tempfile::tempdir().unwrap();
-    let installation = graphit_core::project_paths::InstallationPaths::resolve(
-        graphit_core::brand::Brand::default(),
-        dir.path(),
-        None,
-        Some(dir.path()),
-    )
-    .unwrap();
-    // A fresh installation has the local provider: no Broker, no jobs.
-    assert!(super::service_sign_in(&installation).unwrap().is_none());
-    let config = |entries: &[(&str, Value)]| {
-        let brand = graphit_core::brand::Brand::default();
-        graphit_core::config::ConfigSnapshot::new(
-            &brand,
-            [graphit_core::config::ConfigDocument::new(
-                &brand,
-                graphit_core::config::ConfigSource::Global,
-                entries
-                    .iter()
-                    .map(|(k, v)| (graphit_core::config::ConfigKey::new(k).unwrap(), v.clone())),
-            )
-            .unwrap()],
-        )
-        .unwrap()
-    };
-    let home = dir.path().join("home");
-    for entries in [
-        vec![("daemon.mode", json!("worker"))],
-        vec![("indexing.run_jobs", json!(true))],
-        vec![
-            ("daemon.mode", json!("worker")),
-            ("indexing.run_jobs", json!(false)),
-        ],
-        vec![],
-    ] {
-        assert!(
-            WorkerSettings::read(&config(&entries), &installation, &home)
-                .unwrap()
-                .is_none()
-        );
-    }
 }

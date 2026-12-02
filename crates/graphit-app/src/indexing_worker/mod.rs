@@ -18,7 +18,8 @@ mod cache;
 pub mod git;
 mod index_run;
 mod jobs;
-#[cfg(test)]
+// The job tests reach a local repository through stand-in `ssh` and `graphit` shell scripts.
+#[cfg(all(test, unix))]
 mod tests;
 pub mod wire;
 
@@ -687,6 +688,7 @@ fn parse_fingerprint(text: &str) -> Option<SshPublicKey> {
 #[cfg(test)]
 mod settings_tests {
     use super::*;
+    use serde_json::{Value, json};
 
     #[test]
     fn durations_and_sizes_parse_with_units() {
@@ -713,5 +715,50 @@ mod settings_tests {
             ("ED25519", "SHA256:AbC", "worker@host")
         );
         assert!(parse_fingerprint("nonsense").is_none());
+    }
+
+    #[test]
+    fn only_a_service_sign_in_to_a_broker_runs_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let installation = graphit_core::project_paths::InstallationPaths::resolve(
+            graphit_core::brand::Brand::default(),
+            dir.path(),
+            None,
+            Some(dir.path()),
+        )
+        .unwrap();
+        // A fresh installation has the local provider: no Broker, no jobs.
+        assert!(service_sign_in(&installation).unwrap().is_none());
+        let config = |entries: &[(&str, Value)]| {
+            let brand = graphit_core::brand::Brand::default();
+            graphit_core::config::ConfigSnapshot::new(
+                &brand,
+                [graphit_core::config::ConfigDocument::new(
+                    &brand,
+                    graphit_core::config::ConfigSource::Global,
+                    entries.iter().map(|(k, v)| {
+                        (graphit_core::config::ConfigKey::new(k).unwrap(), v.clone())
+                    }),
+                )
+                .unwrap()],
+            )
+            .unwrap()
+        };
+        let home = dir.path().join("home");
+        for entries in [
+            vec![("daemon.mode", json!("worker"))],
+            vec![("indexing.run_jobs", json!(true))],
+            vec![
+                ("daemon.mode", json!("worker")),
+                ("indexing.run_jobs", json!(false)),
+            ],
+            vec![],
+        ] {
+            assert!(
+                WorkerSettings::read(&config(&entries), &installation, &home)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 }
