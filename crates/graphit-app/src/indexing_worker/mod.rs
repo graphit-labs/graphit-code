@@ -6,16 +6,18 @@
 //! UI, Now or inventory. A daemon without a credential never reads `indexing.ssh` or
 //! `indexing.cache`.
 //!
-//! Git runs as the system `git` with OpenSSH and the worker's own key ([`git`]). Each
-//! repository has a bare clone in the worker's cache ([`cache`]). An `index` job indexes a
-//! checkout of the job's commit, on its branch, with the daemon's own pipeline in an isolated
-//! installation and
-//! publishes with the job's token ([`index_run`]).
+//! Git runs as the system `git` with OpenSSH and the worker's own key, or over HTTPS with
+//! the worker's own token ([`git`]). Each repository has a bare clone in the worker's cache
+//! ([`cache`]). An `index` job indexes a checkout of the job's commit, on its branch, with
+//! the daemon's own pipeline in an isolated installation and publishes with the job's token
+//! ([`index_run`]). Repositories with SCIP on are indexed only by workers with a sandbox
+//! ([`sandbox`]).
 mod broker;
 mod cache;
 pub mod git;
 mod index_run;
 mod jobs;
+pub mod sandbox;
 #[cfg(test)]
 mod tests;
 pub mod wire;
@@ -57,6 +59,20 @@ pub const CONFIG_KEYS: &[&str] = &[
     "indexing.cache.max_repositories",
     "indexing.cache.fetch_timeout",
     "indexing.cache.max_fetch_bytes",
+    "indexing.https.token_file",
+    "indexing.https.username",
+    "indexing.https.hosts",
+    "indexing.https.ca_file",
+    "indexing.scip.sandbox",
+    "indexing.scip.docker_host",
+    "indexing.scip.image_repository",
+    "indexing.scip.version",
+    "indexing.scip.pull",
+    "indexing.scip.memory",
+    "indexing.scip.cpus",
+    "indexing.scip.pids",
+    "indexing.scip.tmpfs_size",
+    "indexing.scip.timeout",
 ];
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -147,6 +163,18 @@ pub struct WorkerSettings {
     pub config_file: Option<PathBuf>,
     pub connect_timeout: Duration,
     pub cache: CacheLimits,
+    pub https: Option<HttpsSettings>,
+    pub ca_file: Option<PathBuf>,
+    pub scip: sandbox::ScipSettings,
+}
+
+/// `indexing.https.*`: one token, sent only to `hosts`.
+#[derive(Clone, Debug)]
+pub struct HttpsSettings {
+    pub token_file: PathBuf,
+    pub username: String,
+    /// `host` or `host:port`.
+    pub hosts: Vec<String>,
 }
 
 impl WorkerSettings {
@@ -175,6 +203,64 @@ impl WorkerSettings {
             }
         };
         let ssh = home.join(".ssh");
+        let allowed_hosts = config
+            .get::<Vec<String>>(&key("indexing.allowed_hosts")?)?
+            .unwrap_or_default();
+        let https = match text(config, "indexing.https.token_file")? {
+            Some(file) => {
+                let hosts = config
+                    .get::<Vec<String>>(&key("indexing.https.hosts")?)?
+                    .filter(|hosts| !hosts.is_empty())
+                    .unwrap_or_else(|| allowed_hosts.clone());
+                if hosts.is_empty()
+                    || hosts.iter().any(|host| {
+                        host.is_empty()
+                            || !host.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':')
+                            })
+                    })
+                {
+                    return Err(invalid(
+                        "indexing.https.hosts (or indexing.allowed_hosts) names the hosts the \
+                         HTTPS token is sent to",
+                    ));
+                }
+                Some(HttpsSettings {
+                    token_file: path(file),
+                    username: text(config, "indexing.https.username")?
+                        .unwrap_or_else(|| "x-access-token".into()),
+                    hosts: hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
+                })
+            }
+            None => None,
+        };
+        let scip = sandbox::ScipSettings {
+            mode: sandbox::SandboxMode::parse(text(config, "indexing.scip.sandbox")?.as_deref())?,
+            docker_host: text(config, "indexing.scip.docker_host")?,
+            image_repository: text(config, "indexing.scip.image_repository")?
+                .unwrap_or_else(|| "ghcr.io/graphit-labs/graphit-scip".into()),
+            version: text(config, "indexing.scip.version")?.unwrap_or_else(|| "v1".into()),
+            pull: match text(config, "indexing.scip.pull")?.as_deref() {
+                None => "missing".into(),
+                Some(pull @ ("missing" | "never" | "always")) => pull.into(),
+                Some(_) => {
+                    return Err(invalid(
+                        "indexing.scip.pull must be missing, never or always",
+                    ));
+                }
+            },
+            memory_bytes: bytes(config, "indexing.scip.memory", 4 << 30)?,
+            cpus: config
+                .get::<u32>(&key("indexing.scip.cpus")?)?
+                .unwrap_or(2)
+                .clamp(1, 256),
+            pids: config
+                .get::<u64>(&key("indexing.scip.pids")?)?
+                .unwrap_or(1024)
+                .clamp(16, 1 << 20),
+            tmpfs_bytes: bytes(config, "indexing.scip.tmpfs_size", 4 << 30)?,
+            timeout: duration(config, "indexing.scip.timeout", Duration::from_secs(1800))?,
+        };
         let settings = Self {
             broker_provider: text(config, "indexing.broker_provider")?
                 .ok_or_else(|| invalid("indexing.broker_provider names the Broker provider"))?,
@@ -187,9 +273,7 @@ impl WorkerSettings {
                 .unwrap_or(1)
                 .clamp(1, 16),
             job_timeout: duration(config, "indexing.job_timeout", Duration::from_secs(3600))?,
-            allowed_hosts: config
-                .get::<Vec<String>>(&key("indexing.allowed_hosts")?)?
-                .unwrap_or_default(),
+            allowed_hosts,
             key_file: text(config, "indexing.ssh.key_file")?.map(path),
             known_hosts_file: text(config, "indexing.ssh.known_hosts_file")?
                 .map(path)
@@ -216,6 +300,9 @@ impl WorkerSettings {
                 )?,
                 max_fetch_bytes: bytes(config, "indexing.cache.max_fetch_bytes", 8 << 30)?,
             },
+            ca_file: text(config, "indexing.https.ca_file")?.map(path),
+            https,
+            scip,
         };
         Ok(Some(settings))
     }
@@ -227,21 +314,36 @@ impl WorkerSettings {
                 .map(drop)
                 .map_err(|e| invalid(format!("{what} {} is not readable: {e}", path.display())))
         };
-        readable(&self.credential_file, "the worker credential")?;
-        readable(&self.known_hosts_file, "known_hosts")?;
-        if let Some(key) = &self.key_file {
-            readable(key, "the SSH key")?;
+        let private = |path: &Path, what: &str, code: &str| -> io::Result<()> {
+            readable(path, what)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(key)?.permissions().mode();
+                let mode = std::fs::metadata(path)?.permissions().mode();
                 if mode & 0o077 != 0 {
                     return Err(invalid(format!(
-                        "ssh_key_permissions: {} must not be readable by group or others",
-                        key.display()
+                        "{code}: {} must not be readable by group or others",
+                        path.display()
                     )));
                 }
             }
+            let _ = (what, code);
+            Ok(())
+        };
+        readable(&self.credential_file, "the worker credential")?;
+        readable(&self.known_hosts_file, "known_hosts")?;
+        if let Some(key) = &self.key_file {
+            private(key, "the SSH key", "ssh_key_permissions")?;
+        }
+        if let Some(https) = &self.https {
+            private(
+                &https.token_file,
+                "the HTTPS token",
+                "https_token_permissions",
+            )?;
+        }
+        if let Some(ca) = &self.ca_file {
+            readable(ca, "the HTTPS CA file")?;
         }
         if let Some(config) = &self.config_file {
             readable(config, "the ssh config")?;
@@ -293,6 +395,12 @@ pub struct Worker {
     /// The worker's own environment, from which job daemons get `PATH`.
     pub(crate) environment: Vec<(OsString, OsString)>,
     pub(crate) home: PathBuf,
+    /// `docker`, when on `PATH`: SCIP runs only through it, in the sandbox.
+    pub(crate) docker: Option<PathBuf>,
+    /// The sandbox found at the last registration.
+    pub(crate) sandbox: std::sync::Mutex<Option<&'static str>>,
+    /// Set when the sandbox went away: the worker registers again without it.
+    pub(crate) reregister: std::sync::atomic::AtomicBool,
 }
 
 impl Worker {
@@ -321,6 +429,22 @@ impl Worker {
         let path = var("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
         let git = which::which_in("git", Some(&path), &home)
             .map_err(|_| invalid("git is not on PATH"))?;
+        let docker = which::which_in("docker", Some(&path), &home).ok();
+        let https = match &settings.https {
+            Some(https) => {
+                let token = std::fs::read_to_string(&https.token_file)?;
+                let token = token.trim();
+                if token.is_empty() || token.chars().any(char::is_control) {
+                    return Err(invalid("the HTTPS token file is empty or not one line"));
+                }
+                Some(git::HttpsCredential {
+                    username: https.username.clone(),
+                    token: SecretString::from(token.to_owned()),
+                    hosts: https.hosts.clone(),
+                })
+            }
+            None => None,
+        };
         let git = git::GitSettings {
             git,
             home: home.clone(),
@@ -330,6 +454,8 @@ impl Worker {
             known_hosts_file: settings.known_hosts_file.clone(),
             config_file: settings.config_file.clone(),
             connect_timeout: settings.connect_timeout,
+            https,
+            ca_file: settings.ca_file.clone(),
         };
         std::fs::create_dir_all(&settings.work_dir)?;
         let jobs = settings.work_dir.join("jobs");
@@ -345,7 +471,32 @@ impl Worker {
             id,
             environment,
             home,
+            docker,
+            sandbox: std::sync::Mutex::new(None),
+            reregister: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+    /// The SCIP sandbox available now, if any; remembered for the next registration.
+    pub(crate) async fn detect_sandbox(&self) -> Option<&'static str> {
+        let path = self.cache.git().path.clone();
+        let inherited = self
+            .environment
+            .iter()
+            .find(|(k, _)| k == "DOCKER_HOST")
+            .map(|(_, v)| v.clone());
+        let env = self
+            .settings
+            .scip
+            .docker_environment(&path, &self.home, inherited.as_ref());
+        let found = self.settings.scip.detect(self.docker.as_ref(), &env).await;
+        if let Ok(mut sandbox) = self.sandbox.lock() {
+            if *sandbox != found {
+                self.reregister
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            *sandbox = found;
+        }
+        found
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -387,6 +538,9 @@ impl Worker {
     }
 
     async fn register(&self, active: u32, last_error: Option<String>) -> Result<(), BrokerError> {
+        let scip_sandbox = self.detect_sandbox().await;
+        self.reregister
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let registration = WorkerRegistration {
             hostname: hostname(),
             code_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -401,6 +555,7 @@ impl Worker {
                 .iter()
                 .map(|host| host.to_ascii_lowercase())
                 .collect(),
+            scip_sandbox: scip_sandbox.map(str::to_owned),
         };
         self.broker.register(&self.id, &registration).await
     }
@@ -417,6 +572,13 @@ impl Worker {
                 break;
             }
             while running.try_join_next().is_some() {}
+            if registered
+                && self
+                    .reregister
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                registered = false;
+            }
             if !registered {
                 match self
                     .register(
@@ -443,7 +605,7 @@ impl Worker {
             }
             let request = LeaseRequest {
                 worker_id: self.id.clone(),
-                kinds: ["probe", "scan", "index", "retire", "prune"]
+                kinds: ["probe", "scan", "index", "retire", "prune", "gc"]
                     .map(String::from)
                     .to_vec(),
                 wait_ms: 20_000,

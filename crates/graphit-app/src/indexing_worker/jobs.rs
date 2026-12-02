@@ -1,10 +1,13 @@
-//! Running one leased job: heartbeats, the `probe`, `scan`, `index`, `retire` and `prune`
-//! flows, completion.
+//! Running one leased job: heartbeats, the `probe`, `scan`, `index`, `retire`, `prune` and
+//! `gc` flows, completion.
 use super::{
     BrokerError, Worker,
     git::GitError,
     index_run::StepError,
-    wire::{CompleteRequest, HeartbeatRequest, LeasedJob, ProbeResult, ScanResult, ScannedBranch},
+    wire::{
+        CompleteRequest, GcResult, HeartbeatRequest, LeasedJob, ProbeResult, ScanResult,
+        ScannedBranch, Snapshot,
+    },
 };
 use graphit_core::file_lock::Cancellation;
 use secrecy::SecretString;
@@ -162,7 +165,7 @@ impl Worker {
         super::git::validate_url(&job.repository.url, &self.settings.allowed_hosts).map_err(
             |code| StepError {
                 code,
-                message: "the repository URL is not an allowed SSH URL".into(),
+                message: "the repository URL is not an allowed SSH or HTTPS URL".into(),
             },
         )?;
         match job.job.kind.as_str() {
@@ -170,6 +173,7 @@ impl Worker {
             "scan" => self.scan(job, log, lost).await,
             "index" => self.index(job, log, lost).await,
             "retire" => self.catalog_job(job, log, lost, None).await,
+            "gc" => self.gc(job, log, lost).await,
             "prune" => {
                 let keep = job.publication.as_ref().map_or(0, |p| p.retain);
                 if keep == 0 {
@@ -194,7 +198,8 @@ impl Worker {
         cancel: &Cancellation,
     ) -> Result<Outcome, StepError> {
         let repo = self.cache.lock(&job.repository.id).await?;
-        repo.prepare(&job.repository.url, cancel).await?;
+        repo.prepare(&job.repository.url, job.repository.partial_clone, cancel)
+            .await?;
         let default = repo.default_branch(cancel).await?;
         log.line(format!("default branch: {default:?}"));
         let mut marker = None;
@@ -222,8 +227,9 @@ impl Worker {
         log: &Log,
         cancel: &Cancellation,
     ) -> Result<Outcome, StepError> {
+        let partial = job.repository.partial_clone;
         let repo = self.cache.lock(&job.repository.id).await?;
-        repo.prepare(&job.repository.url, cancel).await?;
+        repo.prepare(&job.repository.url, partial, cancel).await?;
         if let Err(error) = repo.fetch(None, cancel).await {
             // A broken clone is disposable: clone again once.
             if error.code != "git_failed" {
@@ -231,7 +237,7 @@ impl Worker {
             }
             log.line("fetch failed; recloning");
             repo.discard();
-            repo.prepare(&job.repository.url, cancel).await?;
+            repo.prepare(&job.repository.url, partial, cancel).await?;
             repo.fetch(None, cancel).await?;
         }
         let default = repo.default_branch(cancel).await?;
@@ -268,9 +274,29 @@ impl Worker {
         let job_dir = self.settings.work_dir.join("jobs").join(&job.job.id);
         let src = job_dir.join("src");
         let state = job_dir.join("state");
+        // SCIP runs only in a sandbox found right now: never unconfined, never skipped quietly.
+        let sandbox = if job.publication.as_ref().is_some_and(|p| p.scip) {
+            match self.detect_sandbox().await {
+                Some(sandbox) => {
+                    log.line(format!("SCIP in the {sandbox} sandbox"));
+                    Some(sandbox)
+                }
+                None => {
+                    return Err(StepError {
+                        code: "scip_sandbox_unavailable",
+                        message: "the repository indexes with SCIP and this worker has no \
+                                  sandbox (gVisor or a rootless Docker daemon)"
+                            .into(),
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        let partial = job.repository.partial_clone;
         {
             let repo = self.cache.lock(&job.repository.id).await?;
-            repo.prepare(&job.repository.url, cancel).await?;
+            repo.prepare(&job.repository.url, partial, cancel).await?;
             repo.fetch(Some(branch), cancel).await?;
             let head = repo
                 .heads(cancel)
@@ -293,13 +319,53 @@ impl Worker {
                 return Ok(Outcome::Succeeded(json!({"branch_status": status})));
             }
             let _ = std::fs::remove_dir_all(&job_dir);
-            std::fs::create_dir_all(&job_dir).map_err(|e| StepError {
-                code: "job_setup_failed",
-                message: e.to_string(),
-            })?;
-            if let Err(error) = repo.checkout(&src, branch, commit, cancel).await {
+            private_dir(&job_dir)?;
+            if let Err(error) = repo
+                .checkout(
+                    &src,
+                    Some(branch),
+                    commit,
+                    partial.then_some(job.repository.url.as_str()),
+                    cancel,
+                )
+                .await
+            {
                 let _ = std::fs::remove_dir_all(&job_dir);
                 return Err(error.into());
+            }
+        }
+        if job.repository.submodules {
+            match self
+                .cache
+                .checkout_submodules(
+                    &job.repository.id,
+                    &job.repository.url,
+                    &src,
+                    commit,
+                    partial,
+                    cancel,
+                )
+                .await
+            {
+                Ok(report) => {
+                    for line in report.checked_out {
+                        log.line(format!("submodule {line}"));
+                    }
+                    for line in report.skipped {
+                        log.line(format!("submodule skipped: {line}"));
+                    }
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(&job_dir);
+                    return Err(StepError {
+                        code: if error.code == "git_failed" {
+                            "submodule_failed"
+                        } else {
+                            error.code
+                        },
+                        message: error.message,
+                    });
+                }
             }
         }
         // The job honours only the project settings on the safe list.
@@ -310,12 +376,22 @@ impl Worker {
                 message: error.to_string(),
             });
         }
+        // The sandbox's unprivileged user reads the checkout; the job directory stays private.
+        if sandbox.is_some()
+            && let Err(error) = super::sandbox::open_for_sandbox(&src)
+        {
+            let _ = std::fs::remove_dir_all(&job_dir);
+            return Err(StepError {
+                code: "job_setup_failed",
+                message: error.to_string(),
+            });
+        }
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
         let result = async {
-            self.prepare_installation(&state, job, &token, allow_loopback)?;
+            self.prepare_installation(&state, job, &token, allow_loopback, sandbox)?;
             log.line(format!("indexing {branch} at {commit}"));
-            let daemon = self.start_daemon(&job_dir, &state, &src)?;
+            let daemon = self.start_daemon(&job_dir, &state, &src, sandbox.is_some())?;
             let outcome = async {
                 let deadline = Instant::now() + self.settings.job_timeout;
                 let publication = job
@@ -368,18 +444,36 @@ impl Worker {
                         publication.artifact_id, publication.version
                     ));
                 }
+                if sandbox.is_some() {
+                    for line in scip_lines(&job_dir.join("daemon.log")) {
+                        log.line(line);
+                    }
+                }
+                // The default branch's snapshot is also `branch/default`.
+                if let Some(alias) = &publication.alias {
+                    for kind in ["knowledge", "ast"] {
+                        let receipt = self.alias(&daemon, job, kind, alias, cancel).await?;
+                        log.line(format!(
+                            "{kind}: {alias} at {} ({})",
+                            publication.version,
+                            receipt["alias"]["status"].as_str().unwrap_or("?")
+                        ));
+                        publications.push(json!({"type":kind,"id":alias,
+                            "version":publication.version,"status":"alias"}));
+                    }
+                }
                 // Retention: keep `retain` snapshots plus `latest`; a failure becomes a prune job.
                 let mut unpublished = Vec::new();
                 let mut prune_error = None;
-                for kind in ["knowledge", "ast"] {
+                for (kind, id) in artifacts(job) {
                     match self
-                        .unpublish(&daemon, job, kind, Some(publication.retain), cancel)
+                        .unpublish(&daemon, job, (kind, &id), Some(publication.retain), cancel)
                         .await
                     {
                         Ok(versions) => unpublished.extend(
                             versions
                                 .into_iter()
-                                .map(|version| json!({"type":kind,"version":version})),
+                                .map(|version| json!({"type":kind,"id":id,"version":version})),
                         ),
                         Err(error) => {
                             log.line(format!("retention failed: {}", error.message));
@@ -431,49 +525,168 @@ impl Worker {
             code: "invalid_lease",
             message: format!("a {} job needs {what}", job.job.kind),
         };
+        job.publication
+            .as_ref()
+            .ok_or_else(|| invalid("a publication"))?;
+        job.project.as_ref().ok_or_else(|| invalid("a project"))?;
+        let token = SecretString::from(job.token.clone().ok_or_else(|| invalid("a token"))?);
+        let job_dir = self.settings.work_dir.join("jobs").join(&job.job.id);
+        let _ = std::fs::remove_dir_all(&job_dir);
+        private_dir(&job_dir)?;
+        std::fs::create_dir_all(job_dir.join("src")).map_err(|e| StepError {
+            code: "job_setup_failed",
+            message: e.to_string(),
+        })?;
+        self.with_catalog_daemon(job, &token, &job_dir, cancel, async |daemon| {
+            let mut unpublished = Vec::new();
+            for (kind, id) in artifacts(job) {
+                let versions = self
+                    .unpublish(daemon, job, (kind, &id), keep, cancel)
+                    .await?;
+                log.line(format!("{kind} {id}: unpublished {versions:?}"));
+                unpublished.extend(
+                    versions
+                        .into_iter()
+                        .map(|version| json!({"type":kind,"id":id,"version":version})),
+                );
+            }
+            Ok(Outcome::Succeeded(json!({ "unpublished": unpublished })))
+        })
+        .await
+    }
+
+    /// `gc`: deletes the payloads of unpublished snapshots past their grace. A snapshot its
+    /// catalogue lists again (a reset republished it) is kept.
+    async fn gc(
+        &self,
+        job: &LeasedJob,
+        log: &Log,
+        cancel: &Cancellation,
+    ) -> Result<Outcome, StepError> {
+        let invalid = |what: &str| StepError {
+            code: "invalid_lease",
+            message: format!("a gc job needs {what}"),
+        };
         let publication = job
             .publication
             .as_ref()
             .ok_or_else(|| invalid("a publication"))?;
         job.project.as_ref().ok_or_else(|| invalid("a project"))?;
         let token = SecretString::from(job.token.clone().ok_or_else(|| invalid("a token"))?);
+        // Only this branch's artifact and the default alias.
+        let allowed = [
+            Some(publication.artifact_id.as_str()),
+            publication.alias.as_deref(),
+        ];
+        let mut groups: std::collections::BTreeMap<(&str, &str), Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for snapshot in &job.purge {
+            if !["knowledge", "ast"].contains(&snapshot.artifact_type.as_str())
+                || !allowed.contains(&Some(snapshot.id.as_str()))
+            {
+                return Err(invalid("snapshots of its own branch"));
+            }
+            groups
+                .entry((snapshot.artifact_type.as_str(), snapshot.id.as_str()))
+                .or_default()
+                .push(&snapshot.version);
+        }
+        if groups.is_empty() {
+            return Ok(Outcome::Succeeded(json!(GcResult::default())));
+        }
         let job_dir = self.settings.work_dir.join("jobs").join(&job.job.id);
-        let src = job_dir.join("src");
-        let state = job_dir.join("state");
         let _ = std::fs::remove_dir_all(&job_dir);
-        std::fs::create_dir_all(&src).map_err(|e| StepError {
+        private_dir(&job_dir)?;
+        std::fs::create_dir_all(job_dir.join("src")).map_err(|e| StepError {
             code: "job_setup_failed",
             message: e.to_string(),
         })?;
+        self.with_catalog_daemon(job, &token, &job_dir, cancel, async |daemon| {
+            let mut result = GcResult::default();
+            for ((kind, id), versions) in &groups {
+                let (purged, kept) = self
+                    .purge(daemon, job, (kind, id), versions, cancel)
+                    .await?;
+                log.line(format!("{kind} {id}: purged {purged:?}, kept {kept:?}"));
+                let snapshot = |version: String| Snapshot {
+                    artifact_type: (*kind).to_owned(),
+                    id: (*id).to_owned(),
+                    version,
+                };
+                result.purged.extend(purged.into_iter().map(snapshot));
+                result.kept.extend(kept.into_iter().map(snapshot));
+            }
+            Ok(Outcome::Succeeded(json!(result)))
+        })
+        .await
+    }
+
+    /// Runs `work` against a job daemon on an empty checkout (catalogue edits need no
+    /// source), then removes the job directory.
+    async fn with_catalog_daemon(
+        &self,
+        job: &LeasedJob,
+        token: &SecretString,
+        job_dir: &std::path::Path,
+        cancel: &Cancellation,
+        work: impl AsyncFnOnce(&super::index_run::JobDaemon) -> Result<Outcome, StepError>,
+    ) -> Result<Outcome, StepError> {
+        let src = job_dir.join("src");
+        let state = job_dir.join("state");
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
         let result = async {
-            self.prepare_installation(&state, job, &token, allow_loopback)?;
-            let daemon = self.start_daemon(&job_dir, &state, &src)?;
+            self.prepare_installation(&state, job, token, allow_loopback, None)?;
+            let daemon = self.start_daemon(job_dir, &state, &src, false)?;
             let outcome = async {
                 let deadline = Instant::now() + self.settings.job_timeout;
                 self.wait_ready(&daemon, deadline, cancel).await?;
-                let mut unpublished = Vec::new();
-                for kind in ["knowledge", "ast"] {
-                    let versions = self.unpublish(&daemon, job, kind, keep, cancel).await?;
-                    log.line(format!(
-                        "{kind} {}: unpublished {versions:?}",
-                        publication.artifact_id
-                    ));
-                    unpublished.extend(
-                        versions
-                            .into_iter()
-                            .map(|version| json!({"type":kind,"version":version})),
-                    );
-                }
-                Ok(Outcome::Succeeded(json!({ "unpublished": unpublished })))
+                work(&daemon).await
             }
             .await;
             daemon.stop().await;
             outcome
         }
         .await;
-        let _ = std::fs::remove_dir_all(&job_dir);
+        let _ = std::fs::remove_dir_all(job_dir);
         result
     }
+}
+
+/// The branch's artifact of both types, and the default alias's when the job has one.
+fn artifacts(job: &LeasedJob) -> Vec<(&'static str, String)> {
+    let mut ids = Vec::new();
+    if let Some(publication) = &job.publication {
+        ids.push(publication.artifact_id.clone());
+        ids.extend(publication.alias.clone());
+    }
+    ids.into_iter()
+        .flat_map(|id| [("knowledge", id.clone()), ("ast", id)])
+        .collect()
+}
+
+/// A job directory only the worker's user can enter.
+fn private_dir(path: &std::path::Path) -> Result<(), StepError> {
+    let setup = |e: std::io::Error| StepError {
+        code: "job_setup_failed",
+        message: e.to_string(),
+    };
+    std::fs::create_dir_all(path).map_err(setup)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(setup)?;
+    }
+    Ok(())
+}
+
+/// The job daemon's SCIP lines (which images ran, and why one did not), redacted.
+fn scip_lines(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("AST SCIP"))
+        .take(40)
+        .map(|line| super::git::redact(line.get(..line.len().min(400)).unwrap_or(line)))
+        .collect()
 }

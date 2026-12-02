@@ -316,6 +316,8 @@ mod tests {
             targeted_versions: vec!["release/one".into(), "release/two".into()],
             desired_latest: None,
             catalog: "removed",
+            purge: None,
+            alias: None,
         }
     }
     #[tokio::test]

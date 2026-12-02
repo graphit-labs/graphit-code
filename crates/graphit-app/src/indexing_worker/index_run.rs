@@ -7,10 +7,11 @@
 //! daemon (`graphit daemon foreground` on a checkout with the branch checked out, so the branch
 //! is the project version) indexes AST
 //! and Knowledge, embeds through the Broker when it serves embeddings, and publishes with
-//! the daemon's own native publication. SCIP is off by configuration
-//! (`ast.scip.enabled: false`), the checkout's project settings are cut down to a safe list
-//! ([`sanitize_project`]), and its `PATH` holds only `git` and `graphit`, so it never runs
-//! Docker or other repository tooling.
+//! the daemon's own native publication. The checkout's project settings are cut down to a
+//! safe list ([`sanitize_project`]) and its `PATH` holds only `git` and `graphit`. SCIP is
+//! off by configuration (`ast.scip.enabled: false`) unless the repository asks for it and the
+//! worker has a sandbox: then `docker` joins the `PATH` and the job installation runs the
+//! Graphit SCIP images confined (`ast.scip.sandbox.*`), never an image a repository names.
 use super::{Worker, wire::LeasedJob};
 use graphit_core::{
     config::{ConfigKey, ConfigSnapshot, ConfigStore},
@@ -99,6 +100,7 @@ impl Worker {
         job: &LeasedJob,
         token: &SecretString,
         allow_loopback_http: bool,
+        sandbox: Option<&str>,
     ) -> Result<InstallationPaths, StepError> {
         let publication = job.publication.as_ref().ok_or(StepError {
             code: "invalid_lease",
@@ -122,9 +124,13 @@ impl Worker {
             ("modules.dream", json!(false)),
             // Index for the Broker without appearing in its inventory or Now.
             ("broker.presence", json!(false)),
-            // Repository code is parsed, never compiled: SCIP stays off whatever is on PATH.
-            ("ast.scip.enabled", json!(false)),
         ];
+        match sandbox {
+            // Repository code is compiled only inside the worker's sandbox.
+            Some(sandbox) => settings.extend(self.settings.scip.job_settings(sandbox)),
+            // Otherwise it is parsed, never compiled: SCIP stays off whatever is on PATH.
+            None => settings.push(("ast.scip.enabled", json!(false))),
+        }
         if allow_loopback_http {
             settings.push(("broker.allow_loopback_http", json!(true)));
         }
@@ -211,8 +217,9 @@ impl Worker {
         Ok(installation)
     }
 
-    /// A `PATH` directory with only `git` and `graphit` (and the model server beside it).
-    fn job_path(&self, job_dir: &Path) -> io::Result<PathBuf> {
+    /// A `PATH` directory with only `git` and `graphit` (and the model server beside it), and
+    /// `docker` for a SCIP job.
+    fn job_path(&self, job_dir: &Path, scip: bool) -> io::Result<PathBuf> {
         let bin = job_dir.join("bin");
         std::fs::create_dir_all(&bin)?;
         let link = |target: &Path, name: &str| -> io::Result<()> {
@@ -224,6 +231,9 @@ impl Worker {
         };
         link(&self.cache.git().git, "git")?;
         link(&self.graphit, "graphit")?;
+        if scip && let Some(docker) = &self.docker {
+            link(docker, "docker")?;
+        }
         if let Some(dir) = self.graphit.parent() {
             let server = dir.join("graphit-model-server");
             if server.is_file() {
@@ -233,7 +243,7 @@ impl Worker {
         Ok(bin)
     }
 
-    fn job_environment(&self, state: &Path, bin: &Path) -> Vec<(OsString, OsString)> {
+    fn job_environment(&self, state: &Path, bin: &Path, scip: bool) -> Vec<(OsString, OsString)> {
         let mut env: Vec<(OsString, OsString)> = vec![
             ("HOME".into(), state.join("home").into_os_string()),
             ("PATH".into(), bin.as_os_str().to_owned()),
@@ -247,6 +257,25 @@ impl Worker {
             if let Some((_, value)) = self.environment.iter().find(|(k, _)| k == name) {
                 env.push((name.into(), value.clone()));
             }
+        }
+        if scip {
+            // The sandbox's daemon, and the operator's pull policy for the Graphit images.
+            let inherited = self
+                .environment
+                .iter()
+                .find(|(k, _)| k == "DOCKER_HOST")
+                .map(|(_, v)| v.clone());
+            env.extend(
+                self.settings
+                    .scip
+                    .docker_environment(&OsString::new(), &PathBuf::new(), inherited.as_ref())
+                    .into_iter()
+                    .filter(|(k, _)| k == "DOCKER_HOST"),
+            );
+            env.push((
+                "GRAPHIT_AST_SCIP_PULL_POLICY".into(),
+                self.settings.scip.pull.clone().into(),
+            ));
         }
         env
     }
@@ -271,7 +300,7 @@ impl Worker {
             program: self.graphit.clone(),
             args: argv,
             cwd: daemon.src.clone(),
-            environment: self.job_environment(&daemon.state, &bin),
+            environment: self.job_environment(&daemon.state, &bin, false),
             stdin: None,
             limits: graphit_process::Limits {
                 stdin_bytes: 0,
@@ -315,8 +344,11 @@ impl Worker {
         job_dir: &Path,
         state: &Path,
         src: &Path,
+        scip: bool,
     ) -> Result<JobDaemon, StepError> {
-        let bin = self.job_path(job_dir).map_err(step("job_setup_failed"))?;
+        let bin = self
+            .job_path(job_dir, scip)
+            .map_err(step("job_setup_failed"))?;
         let log =
             std::fs::File::create(job_dir.join("daemon.log")).map_err(step("job_setup_failed"))?;
         let request = graphit_process::Request {
@@ -332,7 +364,7 @@ impl Worker {
             .map(OsString::from)
             .collect(),
             cwd: src.to_owned(),
-            environment: self.job_environment(state, &bin),
+            environment: self.job_environment(state, &bin, scip),
             stdin: None,
             limits: DAEMON_LIMITS,
         };
@@ -449,12 +481,13 @@ impl Worker {
         })
     }
 
-    /// The `--provider/--producer/--kind/--id` arguments of a catalog edit of `kind`.
-    fn catalog_args<'a>(job: &'a LeasedJob, kind: &'a str) -> Result<Vec<&'a str>, StepError> {
-        let publication = job.publication.as_ref().ok_or(StepError {
-            code: "invalid_lease",
-            message: "the job needs a publication".into(),
-        })?;
+    /// The `--provider/--producer/--kind/--id` arguments of a catalog edit of `kind` on
+    /// artifact `id`.
+    fn catalog_args<'a>(
+        job: &'a LeasedJob,
+        kind: &'a str,
+        id: &'a str,
+    ) -> Result<Vec<&'a str>, StepError> {
         let project = job.project.as_ref().ok_or(StepError {
             code: "invalid_lease",
             message: "the job needs a project".into(),
@@ -467,7 +500,7 @@ impl Worker {
             "--kind",
             kind,
             "--id",
-            &publication.artifact_id,
+            id,
         ])
     }
 
@@ -485,8 +518,13 @@ impl Worker {
             .as_ref()
             .map(|p| p.version.as_str())
             .unwrap_or_default();
+        let id = job
+            .publication
+            .as_ref()
+            .map(|p| p.artifact_id.as_str())
+            .unwrap_or_default();
         let mut args = vec!["hub", "set-latest"];
-        args.extend(Self::catalog_args(job, kind)?);
+        args.extend(Self::catalog_args(job, kind, id)?);
         args.extend(["--version", version]);
         match self
             .graphit(daemon, &args, Duration::from_secs(300), cancel)
@@ -501,19 +539,20 @@ impl Worker {
         }
     }
 
-    /// Unpublishes every version of `kind` (`keep` is `None`) or all but the newest `keep`
-    /// and `latest`; returns the versions taken out. A missing catalog has nothing to take.
+    /// Unpublishes every version of `kind` of artifact `id` (`keep` is `None`) or all but
+    /// the newest `keep` and `latest`; returns the versions taken out. A missing catalog has
+    /// nothing to take.
     pub(crate) async fn unpublish(
         &self,
         daemon: &JobDaemon,
         job: &LeasedJob,
-        kind: &str,
+        (kind, id): (&str, &str),
         keep: Option<u32>,
         cancel: &Cancellation,
     ) -> Result<Vec<String>, StepError> {
         let keep = keep.map(|keep| keep.to_string());
         let mut args = vec!["hub", "unpublish"];
-        args.extend(Self::catalog_args(job, kind)?);
+        args.extend(Self::catalog_args(job, kind, id)?);
         match &keep {
             Some(keep) => args.extend(["--retain", keep.as_str()]),
             None => args.push("--all-versions"),
@@ -534,6 +573,64 @@ impl Worker {
                 message: error.message,
             }),
         }
+    }
+
+    /// Points `alias` (`branch/default`) of `kind` at the branch's snapshot `version`: the
+    /// snapshot's objects are copied there inside the Hub's storage, and `latest` moves.
+    pub(crate) async fn alias(
+        &self,
+        daemon: &JobDaemon,
+        job: &LeasedJob,
+        kind: &str,
+        alias: &str,
+        cancel: &Cancellation,
+    ) -> Result<Value, StepError> {
+        let publication = job.publication.as_ref().ok_or(StepError {
+            code: "invalid_lease",
+            message: "the job needs a publication".into(),
+        })?;
+        let mut args = vec!["hub", "alias"];
+        args.extend(Self::catalog_args(job, kind, &publication.artifact_id)?);
+        args.extend(["--version", &publication.version, "--alias", alias]);
+        self.graphit(daemon, &args, Duration::from_secs(900), cancel)
+            .await
+            .map_err(|e| StepError {
+                code: "publish_failed",
+                message: e.message,
+            })
+    }
+
+    /// Deletes the payloads of `versions` of `kind` of artifact `id`, except those its
+    /// catalogue lists; returns the purged and the kept versions.
+    pub(crate) async fn purge(
+        &self,
+        daemon: &JobDaemon,
+        job: &LeasedJob,
+        (kind, id): (&str, &str),
+        versions: &[&str],
+        cancel: &Cancellation,
+    ) -> Result<(Vec<String>, Vec<String>), StepError> {
+        let mut args = vec!["hub", "purge"];
+        args.extend(Self::catalog_args(job, kind, id)?);
+        for version in versions {
+            args.extend(["--version", version]);
+        }
+        let receipt = self
+            .graphit(daemon, &args, Duration::from_secs(900), cancel)
+            .await
+            .map_err(|e| StepError {
+                code: "purge_failed",
+                message: e.message,
+            })?;
+        let list = |key: &str| -> Vec<String> {
+            receipt["purge"][key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        };
+        Ok((list("purged_versions"), list("kept_versions")))
     }
 
     /// Publishes `kinds` (Knowledge before AST) as `artifact_id` at `version`; returns each

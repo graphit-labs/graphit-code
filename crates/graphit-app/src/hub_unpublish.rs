@@ -1,6 +1,8 @@
 //! Edit a native artifact's catalog without changing payloads, sources or installations:
 //! retract versions (one, all, or all but the newest `keep`) or move `latest` to a version
-//! the catalog already holds (rollback).
+//! the catalog already holds (rollback). Two edits reach payloads, see
+//! [`crate::hub_snapshots`]: purging unpublished versions' payloads and copying a snapshot to
+//! an alias.
 use crate::native_publication::{self, Catalog, CatalogIdentity};
 use crate::native_storage_credentials::BrokerStorage;
 use graphit_core::project_identity::ProjectId;
@@ -51,11 +53,25 @@ pub(crate) enum Target {
     Latest {
         version: String,
     },
+    /// Delete the payloads of these versions, unless the catalog lists them.
+    Purge {
+        versions: Vec<String>,
+    },
+    /// Copy `version` to the artifact `alias` and point its `latest` there.
+    Alias {
+        version: String,
+        alias: String,
+    },
 }
 impl Target {
-    /// Whether this edit only moves `latest` (the set-latest tool) or retracts versions.
-    pub(crate) fn sets_latest(&self) -> bool {
-        matches!(self, Self::Latest { .. })
+    /// The tool's success status: `latest_set`, `purged`, `aliased` or `unpublished`.
+    pub(crate) fn status(&self) -> &'static str {
+        match self {
+            Self::Latest { .. } => "latest_set",
+            Self::Purge { .. } => "purged",
+            Self::Alias { .. } => "aliased",
+            _ => "unpublished",
+        }
     }
 }
 
@@ -76,9 +92,33 @@ impl Arguments {
         }
         let id = ArtifactId::new(&self.id, policy.projection())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let concrete = |version: &str| -> io::Result<()> {
+            if version.eq_ignore_ascii_case("latest") {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            ConcreteVersion::new(version, policy.projection())
+                .map(drop)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+        };
         match &self.target {
             Target::Retain { keep } if !(1..=1000).contains(keep) => {
                 return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Target::Purge { versions } => {
+                if versions.is_empty() || versions.len() > 1000 {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                for version in versions {
+                    concrete(version)?;
+                }
+            }
+            Target::Alias { version, alias } => {
+                concrete(version)?;
+                let alias = ArtifactId::new(alias, policy.projection())
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+                if alias == id {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
             }
             Target::Latest { version } => {
                 if version.eq_ignore_ascii_case("latest") {
@@ -120,6 +160,10 @@ pub(crate) struct Receipt {
     pub(crate) targeted_versions: Vec<String>,
     pub(crate) desired_latest: Option<String>,
     pub(crate) catalog: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) purge: Option<crate::hub_snapshots::PurgeReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) alias: Option<crate::hub_snapshots::AliasReceipt>,
 }
 
 #[derive(Debug)]
@@ -234,6 +278,9 @@ fn remaining_catalog(
                 retained.into_iter().map(|(_, item)| item).collect(),
                 current_latest.map(str::to_owned),
             )
+        }
+        Target::Purge { .. } | Target::Alias { .. } => {
+            return Err(io::ErrorKind::Unsupported.into());
         }
         Target::Latest { version } => {
             if !current
@@ -435,6 +482,28 @@ pub(crate) async fn execute(
 ) -> io::Result<Receipt> {
     let id = input.arguments.validate(input.policy)?;
     check()?;
+    match &input.arguments.target {
+        Target::Purge { versions } => {
+            let purge = crate::hub_snapshots::purge(&input, &id, versions, original, check).await?;
+            let mut receipt = crate::hub_snapshots::receipt(&input, &id);
+            receipt.catalog = "unchanged";
+            receipt.purge = Some(purge);
+            return Ok(receipt);
+        }
+        Target::Alias { version, alias } => {
+            let copied =
+                crate::hub_snapshots::alias(&input, &id, version, alias, original, check).await?;
+            let mut receipt = crate::hub_snapshots::receipt(&input, &id);
+            receipt.catalog = if copied.status == "unchanged" {
+                "unchanged"
+            } else {
+                "updated"
+            };
+            receipt.alias = Some(copied);
+            return Ok(receipt);
+        }
+        _ => {}
+    }
     let limits =
         native_publication::metadata_limits(input.policy.content(), input.policy.projection());
     let mut catalog = native_publication::read_catalog(
@@ -464,6 +533,8 @@ pub(crate) async fn execute(
         targeted_versions,
         desired_latest,
         catalog: "not_attempted",
+        purge: None,
+        alias: None,
     };
     if unchanged {
         receipt.catalog = "unchanged";

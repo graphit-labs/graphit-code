@@ -1,12 +1,17 @@
 //! Remote catalog edits through the Native management ingress: retraction
-//! (`graphit_hub_unpublish`) and moving `latest` to an existing version
-//! (`graphit_hub_set_latest`).
+//! (`graphit_hub_unpublish`), moving `latest` to an existing version
+//! (`graphit_hub_set_latest`), purging unpublished versions' payloads (`graphit_hub_purge`)
+//! and copying a snapshot to an alias (`graphit_hub_alias`).
 use super::*;
 use crate::hub_unpublish::{self as kernel, Arguments};
 use graphit_auth::{ServiceMode, ServicePurpose};
 
 pub(super) const TOOL: &str = "graphit_hub_unpublish";
 pub(super) const SET_LATEST_TOOL: &str = "graphit_hub_set_latest";
+pub(super) const PURGE_TOOL: &str = "graphit_hub_purge";
+pub(super) const ALIAS_TOOL: &str = "graphit_hub_alias";
+/// Every tool this module serves.
+pub(super) const TOOLS: [&str; 4] = [TOOL, SET_LATEST_TOOL, PURGE_TOOL, ALIAS_TOOL];
 
 fn failure(code: &str, limit: usize) -> CallToolResult {
     delivery(
@@ -117,12 +122,14 @@ async fn execute(
             },
         ));
     }
-    let status = if input.target.sets_latest() {
-        "latest_set"
-    } else {
-        "unpublished"
-    };
-    Ok(json!({"status":status,"retraction":receipt}))
+    let status = input.target.status();
+    let mut body = json!({"status":status,"retraction":receipt});
+    for detail in ["purge", "alias"] {
+        if let Some(value) = body["retraction"].get(detail).cloned() {
+            body[detail] = value;
+        }
+    }
+    Ok(body)
 }
 
 fn completed(result: Result<io::Result<Value>, oneshot::error::RecvError>) -> CallToolResult {
@@ -173,10 +180,9 @@ pub(super) async fn call(
     context: McpRequestContext<RoleServer>,
 ) -> CallToolResult {
     let limit = server.0.policy.content.max_output_bytes;
-    if call.name != TOOL && call.name != SET_LATEST_TOOL {
+    let Some(tool) = TOOLS.iter().copied().find(|tool| call.name == *tool) else {
         return failure("invalid_arguments", limit);
-    }
-    let sets_latest = call.name == SET_LATEST_TOOL;
+    };
     let body = Value::Object(call.arguments.unwrap_or_default());
     if serde_json::to_vec(&body).map_or(true, |v| v.len() > server.0.policy.content.max_input_bytes)
     {
@@ -186,9 +192,14 @@ pub(super) async fn call(
         Ok(input) => input,
         Err(_) => return failure("invalid_arguments", limit),
     };
-    if input.validate(&server.0.policy.native_install.hub).is_err()
-        || input.target.sets_latest() != sets_latest
-    {
+    // Each tool takes only its own edits.
+    let matches_tool = match &input.target {
+        kernel::Target::Latest { .. } => tool == SET_LATEST_TOOL,
+        kernel::Target::Purge { .. } => tool == PURGE_TOOL,
+        kernel::Target::Alias { .. } => tool == ALIAS_TOOL,
+        _ => tool == TOOL,
+    };
+    if input.validate(&server.0.policy.native_install.hub).is_err() || !matches_tool {
         return failure("invalid_arguments", limit);
     }
     let Some(parts) = context.extensions.get::<Parts>() else {
@@ -308,6 +319,8 @@ mod tests {
                     targeted_versions: vec!["release/1".into()],
                     desired_latest: None,
                     catalog: "uncertain",
+                    purge: None,
+                    alias: None,
                 },
                 stage: "catalog_delete",
                 cause: io::Error::new(io::ErrorKind::TimedOut, "private transport diagnostic"),
@@ -383,6 +396,8 @@ mod tests {
                             targeted_versions: vec!["release/1".into()],
                             desired_latest: None,
                             catalog: "rejected",
+                            purge: None,
+                            alias: None,
                         },
                         stage: "catalog_update",
                         cause: error,

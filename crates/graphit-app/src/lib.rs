@@ -103,6 +103,7 @@ pub(crate) mod authored_resources;
 pub(crate) mod file_publication;
 mod hub_project_metadata;
 pub mod hub_publish;
+pub(crate) mod hub_snapshots;
 pub(crate) mod hub_unpublish;
 pub mod native_hub_install;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]

@@ -2,13 +2,18 @@
 # End-to-end check of Broker-coordinated repository indexing, on one machine:
 #
 # - containers built from the repositories' pinned debian:trixie-slim base: an OpenSSH Git
-#   server (gt-idx-sshd) and MinIO (gt-idx-minio, built from source: the official image cannot
-#   be pulled anonymously anymore);
+#   server (gt-idx-sshd), an HTTPS Git server (gt-idx-https: Apache and git-http-backend, with
+#   Basic auth and a scratch CA) and MinIO (gt-idx-minio, built from source: the official image
+#   cannot be pulled anonymously anymore);
 # - a Graphit Broker and a Graphit Code worker as local processes;
 # - a fake GitLab API on loopback, so the Broker manages the webhook itself;
 # - the walk: register (webhook created through the API), probe, confirm, index two branches,
-#   GitLab-signed pushes, retention, a reset that only moves `latest`, a deleted branch that is
-#   retired, secret rotation with its grace window, worker health and host routing.
+#   branch/default, GitLab-signed pushes, retention, a reset that only moves `latest`, a deleted
+#   branch that is retired, secret rotation with its grace window, payload collection after the
+#   grace, worker health and host routing; an HTTPS repository with a same-host submodule (and
+#   one on another host, skipped) as a partial clone; optionally a SCIP repository that waits
+#   for a sandboxed worker and is then indexed in a rootless Docker daemon; and a deletion that
+#   retires every branch before the repository goes.
 #
 # Usage:
 #   BROKER_BIN=/path/to/graphit-broker GRAPHIT_BIN=/path/to/graphit \
@@ -19,17 +24,20 @@
 #                      them the image builds both with the pinned Go toolchain image
 #   EMBEDDINGS_BUNDLE  a gguf-embeddinggemma2 bundle directory (with model.json): the Broker then
 #                      serves embeddings, as index jobs embed Knowledge and AST through it
+#   SCIP_DOCKER_HOST   a rootless Docker daemon (DOCKER_HOST form) holding the image
+#   SCIP_IMAGES        `<SCIP_IMAGES>-go:<SCIP_VERSION>`, a Graphit SCIP Go image built from
+#   SCIP_VERSION       graphit-scip (with GRAPHIT_SCIP_WORKSPACE=copy); all three run the SCIP part
 #   KEEP=1             keep the containers, images, processes and WORK for inspection
 #
 # Only containers and images named gt-idx-* are created and removed. Ports (loopback only):
-# sshd 29422, MinIO 9795, Broker 8795, fake provider API 8797.
+# sshd 29422, HTTPS Git 29443, MinIO 9795, Broker 8795, fake provider API 8797.
 set -euo pipefail
 
 BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 GO=golang:1.25-trixie@sha256:2c4c60ef415fbfa5e90300722293bef36c5e63fae17570ce18f580af933dbd73
 MINIO_PKG=github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
 MC_PKG=github.com/minio/mc@v0.0.0-20250313080218-cf909e1063a9
-SSH_PORT=29422 MINIO_PORT=9795 BROKER_PORT=8795 API_PORT=8797
+SSH_PORT=29422 HTTPS_PORT=29443 MINIO_PORT=9795 BROKER_PORT=8795 API_PORT=8797
 BROKER=http://127.0.0.1:$BROKER_PORT
 : "${BROKER_BIN:?set BROKER_BIN to a graphit-broker binary}"
 : "${GRAPHIT_BIN:?set GRAPHIT_BIN to a graphit binary}"
@@ -68,8 +76,8 @@ cleanup() {
   stop_ours TERM
   sleep 3
   stop_ours KILL
-  docker rm -f gt-idx-sshd gt-idx-minio >/dev/null 2>&1 || true
-  docker rmi gt-idx-sshd:check gt-idx-minio:check >/dev/null 2>&1 || true
+  docker rm -f gt-idx-sshd gt-idx-https gt-idx-minio >/dev/null 2>&1 || true
+  docker rmi gt-idx-sshd:check gt-idx-https:check gt-idx-minio:check >/dev/null 2>&1 || true
   if [ "$status" = 0 ]; then rm -rf "$WORK"; else echo "logs kept in $WORK"; fi
 }
 trap cleanup EXIT
@@ -78,10 +86,11 @@ trap 'exit 143' TERM INT
 # Every process this script starts gets a scratch HOME, no session bus and the run marker.
 export HOME=$WORK/home DBUS_SESSION_BUS_ADDRESS=unix:path=$WORK/no-bus GT_IDX_RUN=$RUN_ID
 unset GRAPHIT_GLOBAL_DIR XDG_RUNTIME_DIR SSH_AUTH_SOCK
-mkdir -p "$HOME" "$WORK/srv/git" "$WORK/keys" "$WORK/build/sshd" "$WORK/build/minio"
+mkdir -p "$HOME" "$WORK/srv/git" "$WORK/srv/https" "$WORK/keys" "$WORK/build/sshd" \
+  "$WORK/build/https" "$WORK/build/minio"
 
 # ---- images ----
-say "build gt-idx-sshd and gt-idx-minio from $BASE"
+say "build gt-idx-sshd, gt-idx-https and gt-idx-minio from $BASE"
 cat > "$WORK/build/sshd/Dockerfile" <<EOF
 FROM $BASE
 ARG GIT_UID=1000
@@ -95,6 +104,37 @@ RUN printf '%s\n' 'Port 22' 'HostKey /etc/ssh/keys/host' 'PermitRootLogin no' \\
 CMD ["/usr/sbin/sshd", "-D", "-e"]
 EOF
 docker build -q -t gt-idx-sshd:check --build-arg GIT_UID="$(id -u)" "$WORK/build/sshd" >/dev/null
+# HTTPS: git-http-backend behind Apache with TLS and Basic auth; repositories allow partial
+# fetches. The certificate, its key and the password file are mounted at run time.
+cat > "$WORK/build/https/Dockerfile" <<EOF
+FROM $BASE
+RUN apt-get update && apt-get install -y --no-install-recommends apache2 git \\
+ && rm -rf /var/lib/apt/lists/* && a2enmod -q cgi ssl auth_basic authn_file alias env \\
+ && a2dissite -q 000-default && sed -i 's/^Listen 80\$//' /etc/apache2/ports.conf \\
+ && printf '%s\\n' '[safe]' '	directory = *' '[uploadpack]' '	allowFilter = true' \\
+   '	allowAnySHA1InWant = true' > /etc/gitconfig
+COPY git.conf /etc/apache2/sites-enabled/git.conf
+CMD ["apache2ctl", "-D", "FOREGROUND"]
+EOF
+cat > "$WORK/build/https/git.conf" <<'EOF'
+ServerName 127.0.0.1
+Listen 8443
+<VirtualHost *:8443>
+  SSLEngine on
+  SSLCertificateFile /etc/gt/server.pem
+  SSLCertificateKeyFile /etc/gt/server.key
+  SetEnv GIT_PROJECT_ROOT /srv/git
+  SetEnv GIT_HTTP_EXPORT_ALL 1
+  ScriptAlias /git/ /usr/lib/git-core/git-http-backend/
+  <Location /git/>
+    AuthType Basic
+    AuthName git
+    AuthUserFile /etc/gt/htpasswd
+    Require valid-user
+  </Location>
+</VirtualHost>
+EOF
+docker build -q -t gt-idx-https:check "$WORK/build/https" >/dev/null
 if [ -n "${MINIO_BIN:-}" ] && [ -n "${MC_BIN:-}" ]; then
   cp "$MINIO_BIN" "$MC_BIN" "$WORK/build/minio/"
   cat > "$WORK/build/minio/Dockerfile" <<EOF
@@ -148,6 +188,7 @@ g -C "$SRC" checkout -qb feature/x
 sed -i 's/"name":"demo"/"name":"renamed-by-feature"/' "$SRC/.graphit/project.json"
 printf 'pub fn feature() {}\n' > "$SRC/src/feature.rs"
 g -C "$SRC" add -A && g -C "$SRC" commit -qm feature
+X=$(git -C "$SRC" rev-parse HEAD)
 g -C "$SRC" checkout -q main
 git clone -q --bare "$SRC" "$WORK/srv/git/demo.git"
 g -C "$SRC" remote add origin "$WORK/srv/git/demo.git"
@@ -155,6 +196,42 @@ g -C "$SRC" remote add origin "$WORK/srv/git/demo.git"
 docker run -d --name gt-idx-sshd -p 127.0.0.1:$SSH_PORT:22 \
   -v "$WORK/keys/host:/etc/ssh/keys/host:ro" -v "$WORK/authorized:/etc/ssh/authorized:ro" \
   -v "$WORK/srv/git:/srv/git" gt-idx-sshd:check >/dev/null
+
+say "an HTTPS Git server with a scratch CA: an app with a same-host submodule and a foreign one"
+TLS=$WORK/tls && mkdir -p "$TLS"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=gt-idx-ca -keyout "$TLS/ca.key" \
+  -out "$TLS/ca.pem" 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -keyout "$TLS/server.key" \
+  -out "$TLS/server.csr" 2>/dev/null
+printf 'subjectAltName=IP:127.0.0.1\n' > "$TLS/san"
+openssl x509 -req -in "$TLS/server.csr" -CA "$TLS/ca.pem" -CAkey "$TLS/ca.key" -CAcreateserial \
+  -days 2 -extfile "$TLS/san" -out "$TLS/server.pem" 2>/dev/null
+GIT_TOKEN=$(od -An -N20 -tx1 /dev/urandom | tr -d ' \n')
+printf 'x-access-token:%s\n' "$(openssl passwd -apr1 "$GIT_TOKEN")" > "$TLS/htpasswd"
+chmod 0644 "$TLS/server.key" "$TLS/htpasswd"   # read by Apache inside the container
+LIB=$WORK/lib && g init -q "$LIB"
+printf 'pub fn gt_submodule_marker() -> u32 {\n    7\n}\n' > "$LIB/lib.rs"
+printf '# Lib\n\nThe vendored library.\n' > "$LIB/README.md"
+g -C "$LIB" add -A && g -C "$LIB" commit -qm lib
+LIB_SHA=$(git -C "$LIB" rev-parse HEAD)
+APP=$WORK/app && g init -q "$APP" && mkdir -p "$APP/.graphit" "$APP/docs"
+APP_PROJECT=01KCHECK0000000000000000P2
+printf '{"id":"%s","name":"app","ephemeral":false,"settings":{"knowledge.docs_dir":"docs"}}\n' \
+  "$APP_PROJECT" > "$APP/.graphit/project.json"
+printf '# App\n' > "$APP/README.md"; printf '# Use\n\nHow to use the app.\n' > "$APP/docs/use.md"
+printf 'pub fn app() {}\n' > "$APP/app.rs"
+g -C "$APP" update-index --add --cacheinfo "160000,$LIB_SHA,vendor/lib"
+g -C "$APP" update-index --add --cacheinfo "160000,$LIB_SHA,ext"
+printf '[submodule "lib"]\n\tpath = vendor/lib\n\turl = ../lib.git\n[submodule "ext"]\n\tpath = ext\n\turl = https://elsewhere.invalid/x.git\n' \
+  > "$APP/.gitmodules"
+g -C "$APP" add -A && g -C "$APP" commit -qm app
+APP_SHA=$(git -C "$APP" rev-parse HEAD)
+git clone -q --bare "$LIB" "$WORK/srv/https/lib.git"
+git clone -q --bare "$APP" "$WORK/srv/https/app.git"
+chmod -R a+rX "$WORK/srv/https"
+docker run -d --name gt-idx-https -p 127.0.0.1:$HTTPS_PORT:8443 \
+  -v "$TLS/server.pem:/etc/gt/server.pem:ro" -v "$TLS/server.key:/etc/gt/server.key:ro" \
+  -v "$TLS/htpasswd:/etc/gt/htpasswd:ro" -v "$WORK/srv/https:/srv/git:ro" gt-idx-https:check >/dev/null
 
 # ---- MinIO ----
 say "MinIO with the Hub bucket and an STS caller"
@@ -230,6 +307,7 @@ indexing:
   allowed_hosts: [127.0.0.1]
   lease_ttl: 30s
   retain_snapshots: 2
+  payload_grace: 20s
   webhook: {debounce: 1s, min_scan_interval: 2s, rotation_grace: 10m}
 $(if [ -n "${EMBEDDINGS_BUNDLE:-}" ]; then cat <<EMB
 services:
@@ -338,8 +416,25 @@ graphit config set --global indexing.worker_credential_file "$WORK/worker/creden
 graphit config set --global indexing.ssh.key_file "$WORK/worker/worker" >/dev/null
 graphit config set --global indexing.ssh.known_hosts_file "$WORK/worker/known_hosts" >/dev/null
 graphit config set --global indexing.allowed_hosts '["127.0.0.1"]' >/dev/null
+# HTTPS: the token goes only to the HTTPS Git server, which the scratch CA signs.
+printf %s "$GIT_TOKEN" > "$WORK/worker/git-token" && chmod 0600 "$WORK/worker/git-token"
+graphit config set --global indexing.https.token_file "$WORK/worker/git-token" >/dev/null
+graphit config set --global indexing.https.hosts "[\"127.0.0.1:$HTTPS_PORT\"]" >/dev/null
+graphit config set --global indexing.https.ca_file "$TLS/ca.pem" >/dev/null
 graphit config set --global daemon.mode worker >/dev/null
-graphit daemon --worker > "$WORK/worker.log" 2>&1 &
+# The worker's `docker` records every call, so the walk can check the sandbox's options.
+mkdir -p "$WORK/bin"
+REAL_DOCKER=$(command -v docker)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\nexec %s "$@"\n' "$WORK/docker-calls.log" "$REAL_DOCKER" \
+  > "$WORK/bin/docker"
+chmod 0755 "$WORK/bin/docker"
+start_worker() {
+  PATH="$WORK/bin:$PATH" "$GRAPHIT_BIN" --non-interactive daemon --worker >> "$WORK/worker.log" 2>&1 &
+  WORKER_PID=$!
+}
+# First without a sandbox: Docker here is the default (rootful) daemon.
+graphit config set --global indexing.scip.sandbox auto >/dev/null
+start_worker
 for _ in $(seq 60); do
   admin GET /admin/api/v1/indexing/workers > "$WORK/out"
   [ "$(field body.workers.0.online < "$WORK/out")" = True ] && break; sleep 1
@@ -383,8 +478,8 @@ sys.exit(1 if any(x["state"] in ("queued","leased") for x in j) else 0)' "$WORK/
 }
 # Each branch artifact's catalogue: `<type> latest=<v> versions=[...]`, or `missing`.
 catalog() {
-  local type=$1 id=$2 out
-  out=$(mc find "gt/graphit-hub/graphit/v1/projects/$PROJECT/registry/$type/" 2>/dev/null | while read -r f; do
+  local type=$1 id=$2 project=${3:-$PROJECT} out
+  out=$(mc find "gt/graphit-hub/graphit/v1/projects/$project/registry/$type/" 2>/dev/null | while read -r f; do
     mc cat "$f" | python3 -I -c 'import json,sys
 d=json.load(sys.stdin)
 if d["id"]==sys.argv[1]: print("latest=%s versions=%s" % (d.get("latest"), ",".join(v["version"] for v in d["versions"])))' "$id"
@@ -403,6 +498,13 @@ expect "$(branch main)" "{\"status\": \"indexed\", \"knowledge_version\": \"${A:
 expect "$(python3 -I -c 'import json,sys;print(json.loads(sys.argv[1])["status"])' "$(branch feature/x)")" indexed "feature/x indexed"
 expect "$(catalog ast branch/main)" "latest=${A:0:12} versions=${A:0:12}" "main's AST catalogue"
 expect "$(catalog knowledge branch/main)" "latest=${A:0:12} versions=${A:0:12}" "main's Knowledge catalogue"
+expect "$(catalog ast branch/default)" "latest=${A:0:12} versions=${A:0:12}" "branch/default follows main (AST)"
+expect "$(catalog knowledge branch/default)" "latest=${A:0:12} versions=${A:0:12}" "branch/default follows main (Knowledge)"
+# The alias is a copy with its own root: the descriptor names branch/default.
+ALIAS_ROOT=$(mc find "gt/graphit-hub/graphit/v1/projects/$PROJECT/artifacts/ast/$(printf %s branch/default | base64 | tr '+/' '-_' | tr -d '=')/" --name native.json | head -1)
+mc cat "$ALIAS_ROOT" | python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+sys.exit(0 if d["id"]=="branch/default" and d["components"] else "bad alias root: %s" % d)'
 NAME=$(mc cat "gt/graphit-hub/graphit/v1/projects/$PROJECT/hub/metadata/project.json" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["project"]["name"])')
 expect "$NAME" demo "only the default branch names the project"
 [ ! -e /tmp/gt-idx-hook-ran ] || fail "a repository hook ran"
@@ -437,6 +539,7 @@ sleep 3; settle
 jobs
 expect "$(catalog ast branch/main)" "latest=${C:0:12} versions=${B:0:12},${C:0:12}" "retention dropped A"
 expect "$(catalog knowledge branch/main)" "latest=${C:0:12} versions=${B:0:12},${C:0:12}" "retention dropped A (Knowledge)"
+expect "$(catalog ast branch/default)" "latest=${C:0:12} versions=${B:0:12},${C:0:12}" "retention on branch/default"
 
 say "reset main to B: only latest moves"
 g -C "$SRC" reset -q --hard "$B"; g -C "$SRC" push -qf origin main
@@ -444,6 +547,7 @@ expect "$(push_hook "$SECRET" reset-b refs/heads/main)" 202 "the reset queues a 
 sleep 3; settle
 jobs
 expect "$(catalog ast branch/main)" "latest=${B:0:12} versions=${B:0:12},${C:0:12}" "latest moved back to B"
+expect "$(catalog ast branch/default)" "latest=${B:0:12} versions=${B:0:12},${C:0:12}" "branch/default moved back to B"
 python3 -I -c 'import json,sys
 jobs=json.load(open(sys.argv[1]))["body"]["jobs"]
 j=[j for j in jobs if j["kind"]=="index" and j["branch"]=="main" and j["state"]=="succeeded"][0]
@@ -467,12 +571,222 @@ expect "$(catalog knowledge branch/feature/x)" missing "feature/x's Knowledge ca
 expect "$(push_hook "$NEW_SECRET" after-rotation refs/heads/main)" 202 "the new secret verifies"
 sleep 3; settle
 
-say "workers panel and removal"
+say "payload collection: unpublished snapshots' files go after payload_grace (20s)"
+b64() { printf %s "$1" | base64 | tr '+/' '-_' | tr -d '='; }
+payloads() {  # objects under one version of one artifact
+  mc find "gt/graphit-hub/graphit/v1/projects/$PROJECT/artifacts/$1/$(b64 "$2")/$(b64 "$3")/" 2>/dev/null | wc -l
+}
+[ "$(payloads ast branch/main "${B:0:12}")" -gt 0 ] || fail "B's payload is missing"
+for _ in $(seq 90); do
+  repo
+  [ "$(payloads ast branch/main "${A:0:12}")" = 0 ] && [ "$(payloads knowledge branch/feature/x "${X:0:12}")" = 0 ] \
+    && [ "$(payloads ast branch/default "${A:0:12}")" = 0 ] && break
+  sleep 2
+done
+jobs
+expect "$(payloads ast branch/main "${A:0:12}")" 0 "A's AST payload (unpublished by retention) was purged"
+expect "$(payloads knowledge branch/main "${A:0:12}")" 0 "A's Knowledge payload was purged"
+expect "$(payloads ast branch/default "${A:0:12}")" 0 "the alias's A payload was purged"
+expect "$(payloads ast branch/feature/x "${X:0:12}")" 0 "the retired branch's payload was purged"
+[ "$(payloads ast branch/main "${B:0:12}")" -gt 0 ] && [ "$(payloads ast branch/main "${C:0:12}")" -gt 0 ] \
+  || fail "a kept snapshot's payload was purged"
+python3 -I -c 'import json,sys
+jobs=json.load(open(sys.argv[1]))["body"]["jobs"]
+gc=[j for j in jobs if j["kind"]=="gc" and j["state"]=="succeeded"]
+sys.exit(0 if gc and all(j["result"]["purged"] for j in gc) else "no gc job: %s" % [(j["kind"], j["state"]) for j in jobs])' "$WORK/repo.json"
+
+say "an HTTPS repository with a submodule, as a partial clone"
+HTTPS_URL="https://127.0.0.1:$HTTPS_PORT/git/app.git"
+admin POST /admin/api/v1/repositories "{\"name\":\"app\",\"url\":\"$HTTPS_URL\",\"options\":{\"scip\":false,\"submodules\":true,\"partial_clone\":true}}" > "$WORK/out"
+expect "$(field status < "$WORK/out")" 201 "register the HTTPS repository"
+APP_REPO=$(field body.repository.id < "$WORK/out")
+for _ in $(seq 120); do
+  admin GET "/admin/api/v1/repositories/$APP_REPO" > "$WORK/app.json"
+  [ "$(field body.repository.status < "$WORK/app.json")" = awaiting_confirmation ] && break; sleep 1
+done
+expect "$(field body.repository.probe.state < "$WORK/app.json")" succeeded "the HTTPS probe"
+expect "$(field body.repository.probe.result.marker.id < "$WORK/app.json")" "$APP_PROJECT" "the HTTPS probe read the marker"
+admin PUT "/admin/api/v1/repositories/$APP_REPO/project" "{\"id\":\"$APP_PROJECT\",\"name\":\"app\"}" > "$WORK/out"
+expect "$(field status < "$WORK/out")" 200 "confirm the HTTPS repository's project"
+for _ in $(seq 150); do
+  admin GET "/admin/api/v1/repositories/$APP_REPO" > "$WORK/app.json"
+  python3 -I -c 'import json,sys
+d=json.load(open(sys.argv[1]))["body"]
+sys.exit(0 if not any(j["state"] in ("queued","leased") for j in d["jobs"]) and d["branches"] else 1)' "$WORK/app.json" && break
+  sleep 2
+done
+python3 -I - "$WORK/app.json" "$APP_SHA" "$LIB_SHA" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["body"]
+main = [b for b in d["branches"] if b["name"] == "main"][0]
+assert main["status"] == "indexed" and main["indexed_sha"] == sys.argv[2], main
+index = [j for j in d["jobs"] if j["kind"] == "index" and j["state"] == "succeeded"][0]
+log = index["log_tail"] or ""
+assert f"submodule vendor/lib at {sys.argv[3]}" in log, log
+assert "submodule skipped: ext: not on the repository's host" in log, log
+print("HTTPS main indexed with vendor/lib; ext skipped")
+PY
+CACHE=$WORK/worker/install/indexing/cache
+expect "$(git --git-dir "$CACHE/$APP_REPO.git" config --get extensions.partialClone)" origin "the HTTPS cache is a partial clone"
+expect "$(git --git-dir "$CACHE/$APP_REPO.git" config --get remote.origin.partialclonefilter)" blob:none "blob-less"
+ls -d "$CACHE/${APP_REPO}s"*.git >/dev/null || fail "no clone of the submodule"
+grep -q "$GIT_TOKEN" "$WORK/worker.log" "$WORK/broker.log" && fail "the HTTPS token reached a log"
+expect "$(catalog ast branch/main "$APP_PROJECT")" "latest=${APP_SHA:0:12} versions=${APP_SHA:0:12}" "the HTTPS repository's AST"
+# The submodule's code was indexed: its function is in the published code graph.
+mc find "gt/graphit-hub/graphit/v1/projects/$APP_PROJECT/artifacts/ast/" 2>/dev/null \
+  | while read -r f; do mc cat "$f"; done | grep -aq gt_submodule_marker \
+  || fail "the submodule's code is not in the snapshot"
+
+if [ -n "${SCIP_DOCKER_HOST:-}" ] && [ -n "${SCIP_IMAGES:-}" ] && [ -n "${SCIP_VERSION:-}" ]; then
+  say "SCIP: a repository with SCIP on waits for a sandboxed worker"
+  DOCKER_HOST=$SCIP_DOCKER_HOST docker info --format '{{json .SecurityOptions}}' | grep -q name=rootless \
+    || fail "SCIP_DOCKER_HOST is not a rootless Docker daemon"
+  DOCKER_HOST=$SCIP_DOCKER_HOST docker image inspect "$SCIP_IMAGES-go:$SCIP_VERSION" >/dev/null \
+    || fail "no image $SCIP_IMAGES-go:$SCIP_VERSION in the rootless daemon"
+  admin GET /admin/api/v1/indexing/workers > "$WORK/out"
+  expect "$(field body.workers.0.scip_sandbox < "$WORK/out")" None "the rootful default daemon is no sandbox"
+  GO=$WORK/scipdemo && g init -q "$GO" && mkdir -p "$GO/.graphit"
+  SCIP_PROJECT=01KCHECK0000000000000000P3
+  printf '{"id":"%s","name":"scipdemo","ephemeral":false}\n' "$SCIP_PROJECT" > "$GO/.graphit/project.json"
+  printf 'module example.com/scipdemo\n\ngo 1.22\n' > "$GO/go.mod"
+  printf 'package scipdemo\n\n// GtScipMarker is indexed by scip-go.\nfunc GtScipMarker() int { return helper() + 1 }\n\nfunc helper() int { return 41 }\n' > "$GO/demo.go"
+  g -C "$GO" add -A && g -C "$GO" commit -qm go
+  GO_SHA=$(git -C "$GO" rev-parse HEAD)
+  git clone -q --bare "$GO" "$WORK/srv/git/scipdemo.git"
+  admin POST /admin/api/v1/repositories "{\"name\":\"scipdemo\",\"url\":\"ssh://git@127.0.0.1:$SSH_PORT/srv/git/scipdemo.git\",\"options\":{\"scip\":true,\"submodules\":false,\"partial_clone\":false}}" > "$WORK/out"
+  expect "$(field status < "$WORK/out")" 201 "register the SCIP repository"
+  SCIP_REPO=$(field body.repository.id < "$WORK/out")
+  for _ in $(seq 120); do
+    admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
+    [ "$(field body.repository.status < "$WORK/scip.json")" = awaiting_confirmation ] && break; sleep 1
+  done
+  admin PUT "/admin/api/v1/repositories/$SCIP_REPO/project" "{\"id\":\"$SCIP_PROJECT\",\"name\":\"scipdemo\"}" > /dev/null
+  # The scan runs; the index job waits, never leased by a worker without a sandbox.
+  for _ in $(seq 60); do
+    admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
+    python3 -I -c 'import json,sys
+j=json.load(open(sys.argv[1]))["body"]["jobs"]
+sys.exit(0 if any(x["kind"]=="index" and x["state"]=="queued" for x in j) and not any(x["kind"]=="scan" and x["state"]!="succeeded" for x in j) else 1)' "$WORK/scip.json" && break
+    sleep 2
+  done
+  sleep 25
+  admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
+  python3 -I -c 'import json,sys
+j=json.load(open(sys.argv[1]))["body"]["jobs"]
+idx=[x for x in j if x["kind"]=="index"]
+sys.exit(0 if idx and all(x["state"]=="queued" and x["attempts"]==0 for x in idx) else "the SCIP job was leased: %s" % idx)' "$WORK/scip.json"
+  [ ! -s "$WORK/docker-calls.log" ] || ! grep -q '^run ' "$WORK/docker-calls.log" || fail "a container ran without a sandbox"
+
+  say "SCIP: the worker restarts with the rootless daemon"
+  kill -TERM "$WORKER_PID"; wait "$WORKER_PID" 2>/dev/null || true
+  graphit config set --global indexing.scip.docker_host "$SCIP_DOCKER_HOST" >/dev/null
+  graphit config set --global indexing.scip.image_repository "$SCIP_IMAGES" >/dev/null
+  graphit config set --global indexing.scip.version "$SCIP_VERSION" >/dev/null
+  graphit config set --global indexing.scip.pull never >/dev/null
+  graphit config set --global indexing.scip.memory 2GiB >/dev/null
+  graphit config set --global indexing.scip.timeout 10m >/dev/null
+  : > "$WORK/worker.started"
+  start_worker
+  LIMITS=$(DOCKER_HOST=$SCIP_DOCKER_HOST docker info --format '{{.MemoryLimit}} {{.PidsLimit}} {{.CPUCfsQuota}}')
+  if [ "$LIMITS" = "true true true" ]; then
+  say "SCIP: the rootless daemon enforces limits; the worker indexes in the sandbox"
+  for _ in $(seq 60); do
+    admin GET /admin/api/v1/indexing/workers > "$WORK/out"
+    [ "$(field body.workers.0.scip_sandbox < "$WORK/out")" = rootless ] && break; sleep 1
+  done
+  expect "$(field body.workers.0.scip_sandbox < "$WORK/out")" rootless "the worker declares its rootless sandbox"
+  for _ in $(seq 300); do
+    admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
+    python3 -I -c 'import json,sys
+j=json.load(open(sys.argv[1]))["body"]["jobs"]
+sys.exit(0 if not any(x["state"] in ("queued","leased") for x in j) else 1)' "$WORK/scip.json" && break
+    sleep 2
+  done
+  python3 -I - "$WORK/scip.json" "$GO_SHA" "$SCIP_IMAGES-go:$SCIP_VERSION" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))["body"]
+main = [b for b in d["branches"] if b["name"] == "main"][0]
+assert main["status"] == "indexed" and main["indexed_sha"] == sys.argv[2], main
+index = [j for j in d["jobs"] if j["kind"] == "index" and j["state"] == "succeeded"][0]
+log = index["log_tail"] or ""
+assert "SCIP in the rootless sandbox" in log, log
+assert f"AST SCIP go: Docker" in log and sys.argv[3] in log, log
+assert "AST SCIP go: compiler produced an index" in log and "in the sandbox" in log, log
+assert "unavailable" not in log and "produced no index" not in log, log
+print("SCIP job log:
+" + "
+".join(l for l in log.splitlines() if "SCIP" in l))
+PY
+  run=$(grep '^run ' "$WORK/docker-calls.log" | head -1)
+  printf 'sandboxed docker run: %s\n' "$run"
+  for wanted in --network=none --cap-drop=ALL --security-opt=no-new-privileges --read-only \
+      "--user 65534:65534" --memory=2147483648 --pids-limit=1024 GRAPHIT_SCIP_WORKSPACE=copy \
+      "--pull=never" "$SCIP_IMAGES-go:$SCIP_VERSION"; do
+    case "$run" in *"$wanted"*) ;; *) fail "the SCIP run lacks $wanted" ;; esac
+  done
+  for unwanted in SYS_ADMIN apparmor=unconfined GRAPHIT_SCIP_OVERLAY target=/cache; do
+    case "$run" in *"$unwanted"*) fail "the SCIP run has $unwanted" ;; esac
+  done
+  expect "$(printf %s "$run" | grep -o 'type=bind' | wc -l)" 2 "two host mounts: the checkout and the output"
+  case "$run" in *'target=/source,readonly'*) ;; *) fail "the checkout is not read-only" ;; esac
+  expect "$(DOCKER_HOST=$SCIP_DOCKER_HOST docker ps -a --filter name=graphit-scip --format '{{.Names}}' | wc -l)" 0 "no SCIP container is left"
+  expect "$(catalog ast branch/main "$SCIP_PROJECT")" "latest=${GO_SHA:0:12} versions=${GO_SHA:0:12}" "the SCIP repository's AST"
+  else
+    # Without systemd a rootless daemon has no cgroups: it would drop --memory, --cpus and
+    # --pids-limit with a warning. That is no sandbox, so the job keeps waiting.
+    say "SCIP: the rootless daemon cannot enforce limits ($LIMITS): still no sandbox, the job waits"
+    for _ in $(seq 60); do
+      grep -q "^info " "$WORK/docker-calls.log" 2>/dev/null && [ "$WORK/docker-calls.log" -nt "$WORK/worker.started" ] && break
+      sleep 1
+    done
+    sleep 5
+    admin GET /admin/api/v1/indexing/workers > "$WORK/out"
+    expect "$(field body.workers.0.scip_sandbox < "$WORK/out")" None "a rootless daemon without cgroup limits is no sandbox"
+    sleep 20
+    admin GET "/admin/api/v1/repositories/$SCIP_REPO" > "$WORK/scip.json"
+    python3 -I -c 'import json,sys
+j=json.load(open(sys.argv[1]))["body"]["jobs"]
+idx=[x for x in j if x["kind"]=="index"]
+sys.exit(0 if idx and all(x["state"]=="queued" and x["attempts"]==0 for x in idx) else "the SCIP job was leased: %s" % idx)' "$WORK/scip.json"
+    grep -q '^run ' "$WORK/docker-calls.log" && fail "a SCIP container ran without a sandbox"
+    say "SCIP: the image itself indexes confined in the rootless daemon (no network, no capabilities, read-only, unprivileged)"
+    SBX=$WORK/sbx && mkdir -p "$SBX/out" && chmod 0777 "$SBX/out" && cp -r "$GO" "$SBX/src" && chmod -R a+rX "$SBX/src"
+    DOCKER_HOST=$SCIP_DOCKER_HOST docker run --rm --pull=never --network=none --cap-drop=ALL \
+      --security-opt=no-new-privileges --read-only --user 65534:65534 \
+      --mount "type=bind,source=$SBX/src,target=/source,readonly" \
+      --mount "type=bind,source=$SBX/out,target=/output" \
+      --tmpfs /workspace:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
+      --tmpfs /cache:rw,exec,nosuid,nodev,size=1073741824,mode=1777 \
+      --tmpfs /tmp:rw,exec,nosuid,nodev,size=268435456,mode=1777 \
+      -e GRAPHIT_SCIP_WORKSPACE=copy -e GRAPHIT_SCIP_TIMEOUT_MS=300000 \
+      "$SCIP_IMAGES-go:$SCIP_VERSION" > "$WORK/scip-run.log" 2>&1 || fail "the confined SCIP run failed: $(tail -5 "$WORK/scip-run.log")"
+    [ -s "$SBX/out/index.scip" ] && [ -r "$SBX/out/index.scip" ] || fail "no readable index from the confined run"
+    grep -aq GtScipMarker "$SBX/out/index.scip" || fail "the index lacks GtScipMarker"
+    printf 'confined scip-go index: %s bytes, mode %s\n' "$(stat -c %s "$SBX/out/index.scip")" "$(stat -c %a "$SBX/out/index.scip")"
+  fi
+  admin DELETE "/admin/api/v1/repositories/$SCIP_REPO" > /dev/null
+fi
+
+say "workers panel, and a deletion that retires every branch first"
 admin GET /admin/api/v1/indexing/workers > "$WORK/out"
 expect "$(field body.queue.queued < "$WORK/out")" 0 "the queue is empty"
-admin DELETE "/admin/api/v1/repositories/$REPO" > "$WORK/out"
+admin DELETE "/admin/api/v1/repositories/$REPO?retire=true" > "$WORK/out"
+expect "$(field status < "$WORK/out")" 202 "deletion with retirement is accepted"
+expect "$(field body.state < "$WORK/out")" retiring "branches are retired first"
 expect "$(field body.webhook.state < "$WORK/out")" deleted "removal deletes the managed hook"
 tail -1 "$WORK/api.log" | grep -q '"method": "DELETE", "path": "/api/v4/projects/srv%2Fgit%2Fdemo/hooks/2"' \
   || fail "removal did not delete hook 2"
+repo; expect "$(field body.repository.status < "$WORK/repo.json")" deleting "the repository is deleting"
+for _ in $(seq 120); do
+  admin GET "/admin/api/v1/repositories/$REPO" > "$WORK/out"
+  [ "$(field status < "$WORK/out")" = 404 ] && break; sleep 2
+done
+expect "$(field status < "$WORK/out")" 404 "the repository goes once its payloads are purged"
+expect "$(catalog ast branch/main)" missing "main's AST catalogue is gone"
+expect "$(catalog knowledge branch/default)" missing "branch/default's Knowledge catalogue is gone"
+expect "$(mc find "gt/graphit-hub/graphit/v1/projects/$PROJECT/artifacts/" 2>/dev/null | wc -l)" 0 "every payload was purged"
+admin DELETE "/admin/api/v1/repositories/$APP_REPO" > "$WORK/out"
+expect "$(field body.state < "$WORK/out")" deleted "a plain deletion leaves the snapshots"
+expect "$(catalog ast branch/main "$APP_PROJECT")" "latest=${APP_SHA:0:12} versions=${APP_SHA:0:12}" "the HTTPS repository's snapshots stay"
 
-say "PASS: phase 2 indexing walk (Broker $("$BROKER_BIN" --version 2>/dev/null || echo ?), Code $("$GRAPHIT_BIN" --version 2>/dev/null || echo ?))"
+say "PASS: phase 3 indexing walk (Broker $("$BROKER_BIN" --version 2>/dev/null || echo ?), Code $("$GRAPHIT_BIN" --version 2>/dev/null || echo ?))"

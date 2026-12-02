@@ -39,12 +39,24 @@ pub fn release_prefix(
     version: &ConcreteVersion,
     digest: &[u8; 32],
 ) -> io::Result<String> {
+    let mut key = version_prefix(producer, kind, id, version)?;
+    key.push_str(&hex::encode(digest));
+    key.push('/');
+    checked_key(key)
+}
+
+/// Every release of one version (all its digests), with its trailing separator: what a
+/// payload purge of an unpublished version deletes.
+pub fn version_prefix(
+    producer: ProjectId,
+    kind: ArtifactType,
+    id: &ArtifactId,
+    version: &ConcreteVersion,
+) -> io::Result<String> {
     let mut key = format!("v1/projects/{producer}/artifacts/{}/", kind.as_str());
     URL_SAFE_NO_PAD.encode_string(id.as_str().as_bytes(), &mut key);
     key.push('/');
     URL_SAFE_NO_PAD.encode_string(version.as_str().as_bytes(), &mut key);
-    key.push('/');
-    key.push_str(&hex::encode(digest));
     key.push('/');
     checked_key(key)
 }
