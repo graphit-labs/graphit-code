@@ -28,7 +28,10 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -106,22 +109,89 @@ impl PinnedModel {
             Self::BgeRerankerV2M3 => ModelTask::Rerank,
         }
     }
-    fn manifests(self) -> io::Result<Vec<(String, Vec<u8>)>> {
+    /// The model's download task in configuration and status.
+    pub fn task_name(self) -> &'static str {
         match self {
-            Self::EmbeddingGemma2 => [128, 256, 512, 768]
+            Self::EmbeddingGemma2 => "embedding",
+            Self::BgeRerankerV2M3 => "rerank",
+        }
+    }
+    /// The official pinned source.
+    fn pin(self) -> Pin {
+        Pin {
+            url: self.url().to_owned(),
+            bytes: self.bytes(),
+            digest: self.digest(),
+            loopback: false,
+        }
+    }
+}
+
+/// Where a model's bytes come from and what they must be: the official URL, length and
+/// SHA-256 of [`PinnedModel`]. Tests replace it with a loopback fake (`test_source`).
+#[derive(Clone)]
+struct Pin {
+    url: String,
+    bytes: u64,
+    digest: [u8; 32],
+    loopback: bool,
+}
+impl Pin {
+    fn manifests(&self, model: PinnedModel) -> io::Result<Vec<(String, Vec<u8>)>> {
+        match model {
+            PinnedModel::EmbeddingGemma2 => [128, 256, 512, 768]
                 .into_iter()
                 .map(|dimensions| {
                     Ok((
                         manifest_name(dimensions),
-                        crate::models::pinned_manifest(dimensions)?,
+                        crate::models::embedding_manifest(dimensions, self.digest, self.bytes)?,
                     ))
                 })
                 .collect(),
-            Self::BgeRerankerV2M3 => Ok(vec![(
+            PinnedModel::BgeRerankerV2M3 => Ok(vec![(
                 "model.json".into(),
-                crate::models::pinned_rerank_manifest()?,
+                crate::models::rerank_manifest(self.digest, self.bytes)?,
             )]),
         }
+    }
+}
+
+/// A fake model origin for one installation, so tests exercise the real download, checksum,
+/// publication and selection without the upstream models.
+#[cfg(test)]
+pub(crate) mod test_source {
+    use super::{Pin, PinnedModel};
+    use std::{
+        collections::BTreeMap,
+        path::{Path, PathBuf},
+        sync::Mutex,
+    };
+    static SOURCES: Mutex<BTreeMap<(PathBuf, &'static str), Pin>> = Mutex::new(BTreeMap::new());
+    /// Serve `model` for the installation whose models directory is `models` from a loopback
+    /// `url`, with the given length and SHA-256.
+    pub(crate) fn register(
+        models: &Path,
+        model: PinnedModel,
+        url: String,
+        bytes: u64,
+        digest: [u8; 32],
+    ) {
+        SOURCES.lock().unwrap().insert(
+            (models.to_owned(), model.id()),
+            Pin {
+                url,
+                bytes,
+                digest,
+                loopback: true,
+            },
+        );
+    }
+    pub(super) fn lookup(models: &Path, model: PinnedModel) -> Option<Pin> {
+        SOURCES
+            .lock()
+            .unwrap()
+            .get(&(models.to_owned(), model.id()))
+            .cloned()
     }
 }
 
@@ -334,6 +404,13 @@ impl ModelProvisioner {
     pub fn paths(&self) -> &InstallationPaths {
         &self.paths
     }
+    fn pin(&self, model: PinnedModel) -> Pin {
+        #[cfg(test)]
+        if let Some(pin) = test_source::lookup(&self.paths.models_directory(), model) {
+            return pin;
+        }
+        model.pin()
+    }
     pub fn check<E>(
         &self,
         gate: &mut impl FnMut() -> Result<(), E>,
@@ -374,7 +451,18 @@ impl ModelProvisioner {
         source: InstallSource<'_>,
         gate: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<InstalledModel, ProvisionError<E>> {
+        self.install_observed(model, source, gate, None).await
+    }
+    /// [`Self::install`], counting the bytes received into `progress`.
+    pub async fn install_observed<E>(
+        &self,
+        model: PinnedModel,
+        source: InstallSource<'_>,
+        gate: &mut impl FnMut() -> Result<(), E>,
+        progress: Option<&AtomicU64>,
+    ) -> Result<InstalledModel, ProvisionError<E>> {
         self.check(gate)?;
+        let pin = self.pin(model);
         let bundle =
             self.paths
                 .models_directory()
@@ -385,7 +473,7 @@ impl ModelProvisioner {
                     return Err(ProvisionError::Conflict);
                 }
                 let existing = self.reader(&bundle, gate)?;
-                let manifests = model.manifests()?;
+                let manifests = pin.manifests(model)?;
                 if existing.nodes().any(|node| {
                     let path = node.relative();
                     !path.as_os_str().is_empty()
@@ -431,11 +519,11 @@ impl ModelProvisioner {
         self.check(gate)?;
         let mut output = fs::File::create_new(stage.path().join(model.file()))?;
         match source {
-            InstallSource::Remote => self.fetch(model, &mut output, gate).await?,
+            InstallSource::Remote => self.fetch(&pin, &mut output, gate, progress).await?,
             InstallSource::Captured { reader, relative } => {
                 self.original.check()?;
                 let file = reader.open_file(relative)?;
-                if file.len() != model.bytes() {
+                if file.len() != pin.bytes {
                     return Err(ProvisionError::Integrity);
                 }
                 let mut stream = file.stream(0)?;
@@ -453,14 +541,17 @@ impl ModelProvisioner {
                     bytes = bytes
                         .checked_add(read as u64)
                         .ok_or(ProvisionError::Integrity)?;
-                    if bytes > model.bytes() {
+                    if bytes > pin.bytes {
                         return Err(ProvisionError::Integrity);
                     }
                     output.write_all(&block[..read])?;
                     digest.update(&block[..read]);
+                    if let Some(progress) = progress {
+                        progress.fetch_add(read as u64, Ordering::Relaxed);
+                    }
                     self.check_admission(gate)?;
                 }
-                if bytes != model.bytes() || <[u8; 32]>::from(digest.finalize()) != model.digest() {
+                if bytes != pin.bytes || <[u8; 32]>::from(digest.finalize()) != pin.digest {
                     return Err(ProvisionError::Integrity);
                 }
                 // The exact bytes copied above must match the pinned digest.
@@ -468,7 +559,7 @@ impl ModelProvisioner {
         }
         self.check(gate)?;
         drop(output);
-        for (name, body) in model.manifests()? {
+        for (name, body) in pin.manifests(model)? {
             self.check(gate)?;
             if body.len() > self.limits.manifest.max_manifest_bytes {
                 return Err(ProvisionError::Configuration);
@@ -544,20 +635,26 @@ impl ModelProvisioner {
     }
     async fn fetch<E>(
         &self,
-        model: PinnedModel,
+        pin: &Pin,
         file: &mut File,
         gate: &mut impl FnMut() -> Result<(), E>,
+        progress: Option<&AtomicU64>,
     ) -> Result<(), ProvisionError<E>> {
-        let mut url = Url::parse(model.url()).map_err(|_| ProvisionError::Redirect)?;
+        let mut url = Url::parse(&pin.url).map_err(|_| ProvisionError::Redirect)?;
         let mut clients = BTreeMap::new();
         for hop in 0..=2 {
             self.check(gate)?;
-            let origin = remote_origin(&url).ok_or(ProvisionError::Redirect)?;
-            if let std::collections::btree_map::Entry::Vacant(entry) = clients.entry(origin) {
+            let origin = match remote_origin(&url) {
+                Some(origin) => origin.to_owned(),
+                None if pin.loopback => url.origin().ascii_serialization(),
+                None => return Err(ProvisionError::Redirect),
+            };
+            if let std::collections::btree_map::Entry::Vacant(entry) = clients.entry(origin.clone())
+            {
                 let client = BoundedClient::new(
                     ClientPolicy {
-                        origin,
-                        allow_loopback_http: false,
+                        origin: &origin,
+                        allow_loopback_http: pin.loopback,
                         proxy: None,
                         additional_roots: &[],
                     },
@@ -573,13 +670,14 @@ impl ModelProvisioner {
                 entry.insert(client);
             }
             let mut admitting = || self.check_admission(gate);
-            let result = receive_pinned(
-                model,
-                &clients[origin],
+            let result = receive(
+                (pin.bytes, pin.digest),
+                &clients[&origin],
                 url.as_str(),
                 file,
                 &self.original,
                 &mut admitting,
+                progress,
             )
             .await
             .map_err(flatten)?;
@@ -653,7 +751,8 @@ pub enum DownloadHop {
     Redirect(Url),
 }
 struct FileSink<'a> {
-    model: PinnedModel,
+    expected: (u64, [u8; 32]),
+    progress: Option<&'a AtomicU64>,
     file: &'a mut File,
     original: &'a SnapshotContext,
     url: Url,
@@ -689,7 +788,7 @@ impl NetworkResponseSink for FileSink<'_> {
             return Err(StageError::Status(status.as_u16()));
         }
         if let Some(length) = headers.get(reqwest::header::CONTENT_LENGTH)
-            && length.to_str().ok().and_then(|v| v.parse::<u64>().ok()) != Some(self.model.bytes())
+            && length.to_str().ok().and_then(|v| v.parse::<u64>().ok()) != Some(self.expected.0)
         {
             return Err(StageError::Integrity);
         }
@@ -701,12 +800,15 @@ impl NetworkResponseSink for FileSink<'_> {
             .bytes
             .checked_add(bytes.len() as u64)
             .ok_or(StageError::Integrity)?;
-        if next > self.model.bytes() {
+        if next > self.expected.0 {
             return Err(StageError::Integrity);
         }
         self.file.write_all(bytes)?;
         self.digest.update(bytes);
         self.bytes = next;
+        if let Some(progress) = self.progress {
+            progress.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        }
         self.original.check().map_err(StageError::from)
     }
 }
@@ -720,9 +822,30 @@ pub async fn receive_pinned<E>(
     original: &SnapshotContext,
     gate: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<DownloadHop, ProvisionError<E>> {
+    receive(
+        (model.bytes(), model.digest()),
+        client,
+        url,
+        file,
+        original,
+        gate,
+        None,
+    )
+    .await
+}
+async fn receive<E>(
+    expected: (u64, [u8; 32]),
+    client: &BoundedClient,
+    url: &str,
+    file: &mut File,
+    original: &SnapshotContext,
+    gate: &mut impl FnMut() -> Result<(), E>,
+    progress: Option<&AtomicU64>,
+) -> Result<DownloadHop, ProvisionError<E>> {
     original.check()?;
     let mut sink = FileSink {
-        model,
+        expected,
+        progress,
         file,
         original,
         url: Url::parse(url).map_err(|_| ProvisionError::Redirect)?,
@@ -777,9 +900,7 @@ pub async fn receive_pinned<E>(
     }
     match result {
         Ok(_) => {
-            if sink.bytes != model.bytes()
-                || <[u8; 32]>::from(sink.digest.finalize()) != model.digest()
-            {
+            if sink.bytes != expected.0 || <[u8; 32]>::from(sink.digest.finalize()) != expected.1 {
                 return Err(ProvisionError::Integrity);
             }
             Ok(DownloadHop::Complete)

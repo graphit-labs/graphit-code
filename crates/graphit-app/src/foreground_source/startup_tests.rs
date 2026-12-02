@@ -673,6 +673,108 @@ async fn inventory_deadline_at_bootstrap_keeps_serving_and_reports_in_status() -
     Ok(())
 }
 
+/// The daemon's own activation at start: a fresh installation has no provider, the daemon makes
+/// the local one active and downloads its models in the background (from a fake source).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_daemon_activates_local_and_downloads_its_models() -> Result {
+    use crate::local_model_downloads::tests::FakeSource;
+    let directory = tempfile::tempdir()?;
+    let brand = Brand::default();
+    let installation = InstallationPaths::resolve(
+        brand.clone(),
+        directory.path(),
+        None,
+        Some(&directory.path().join("installation")),
+    )?;
+    let config = ConfigSnapshot::new(
+        &brand,
+        [ConfigDocument::new(
+            &brand,
+            ConfigSource::Command,
+            [
+                (ConfigKey::new("modules.ast")?, json!(false)),
+                (ConfigKey::new("modules.knowledge")?, json!(false)),
+                (ConfigKey::new("modules.memory")?, json!(false)),
+                (
+                    ConfigKey::new(crate::local_model_downloads::AUTO_DOWNLOAD)?,
+                    json!(true),
+                ),
+            ],
+        )?],
+    )?;
+    let policy = HubResourcePolicy::resolve(&config)?;
+    let cancellation = Cancellation::default();
+    let original = policy.request_context(Instant::now(), &cancellation)?;
+    drop(graphit_fs::create_private_directory(installation.root())?);
+    graphit_core::installation_identity::InstallationIdentityStore::new(&installation)?
+        .ensure(Duration::from_secs(5), &cancellation)?;
+    assert!(!installation.root().join("auth.json").exists());
+    let source = FakeSource::start(&installation).await?;
+    let project_root = directory.path().join("project");
+    std::fs::create_dir(&project_root)?;
+    let project = ProjectPaths::at(&project_root, &installation)?;
+    ProjectIdentityStore::at(&project)
+        .writer(Duration::from_secs(5), &cancellation)?
+        .ensure(&ProjectMetadata::new("startup")?)?;
+    let inputs = [ProjectBootstrapInput {
+        project: &project,
+        explicit_version: "main",
+        pin: None,
+        detached_base: "",
+    }];
+    let owner = ForegroundSource::start_with_inventory(
+        &installation,
+        &inputs,
+        0,
+        &config,
+        NativeBinding::Codex,
+        &original,
+        None,
+    )?;
+    let status = owner
+        .server
+        .as_ref()
+        .expect("serving daemon")
+        .index_control();
+    let stop = Cancellation::default();
+    let mut running = tokio::task::JoinSet::new();
+    {
+        let stop = stop.clone();
+        running.spawn(async move { owner.run(&stop).await });
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ready = loop {
+        let report = status.local_models.report();
+        if report
+            .as_ref()
+            .is_some_and(|report| report["state"] == "ready")
+        {
+            break report.unwrap();
+        }
+        assert!(Instant::now() < deadline, "no download: {report:?}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(ready["models"].as_array().unwrap().len(), 2);
+    assert_eq!(source.requests(), 2);
+    // The local provider is the active one.
+    let snapshot =
+        AuthStore::new(installation.root().to_owned(), ProfileLimits::default())?.load()?;
+    let (provider, _) = snapshot.document().active()?;
+    assert!(matches!(provider.config().kind, ProviderKind::Local { .. }));
+    let selected: serde_json::Value = graphit_core::config::ConfigStore::global(&installation)?
+        .load()?
+        .get(&ConfigKey::new("daemon.models")?)?
+        .unwrap();
+    assert_eq!(selected["slots"].as_array().unwrap().len(), 2);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(20), running.join_next())
+        .await?
+        .unwrap()?
+        .map_err(|failure| failure.error)?;
+    Ok(())
+}
+
 #[test]
 fn cleanup_failure_debug_keeps_the_prior_service_cause() {
     let failure = ForegroundFailure {

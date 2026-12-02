@@ -72,11 +72,17 @@ graphit knowledge search "install"
 
 Each file is searchable as soon as it is processed. Lexical search (`--mode fts`) needs no model.
 
-## 5. Optional: semantic search and the web UI
+## 5. Semantic search and the web UI
+
+Without `--broker`, the local provider is active and the daemon downloads its models in the
+background as soon as it starts: EmbeddingGemma (about 560 MB) for semantic search and the BGE
+reranker (about 1.2 GB), from pinned sources with verified checksums. `init` does not wait; it
+says the download started. Search answers with text matching until the models are ready, then
+the indexes are embedded and semantic search fills in.
 
 ```bash
-graphit models install embeddinggemma2   # ~560 MB, the local provider embeds with it (not with --broker)
-graphit ui                               # open the web UI in your browser
+graphit models          # download progress, then the selected models
+graphit ui              # open the web UI in your browser (Status shows the download too)
 ```
 
 See [AI models](ai-models.md) and [Daemon and web UI](daemon-and-ui.md).

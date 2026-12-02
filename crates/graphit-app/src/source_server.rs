@@ -305,6 +305,7 @@ impl SourceServer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        reply.local_models = self.0.indices.local_models.report().map(Box::new);
         reply
     }
 

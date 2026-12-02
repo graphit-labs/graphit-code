@@ -51,6 +51,9 @@ pub struct Reply {
     /// Problems the daemon keeps serving through, such as a rejected Broker inventory publish.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
+    /// The automatic download of the local provider's models, while that provider is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_models: Option<Box<serde_json::Value>>,
 }
 
 impl Reply {
@@ -64,6 +67,7 @@ impl Reply {
             },
             ui_url: None,
             problems: Vec::new(),
+            local_models: None,
         }
     }
 }

@@ -55,6 +55,19 @@ export const statusHandlers = [
       daemon: { pid: 41233, state: 'running', version: '2.0.0-dev' },
       models: {
         configured: !noModel,
+        // The local provider's models downloading by themselves.
+        download: noModel
+          ? {
+              state: 'downloading',
+              models: [
+                { model: 'embeddinggemma2', task: 'embedding', state: 'downloading', received_bytes: 312_000_000, total_bytes: 557_950_176 },
+                { model: 'bge-reranker-v2-m3', task: 'rerank', state: 'pending', received_bytes: 0, total_bytes: 1_159_774_912 },
+              ],
+              received_bytes: 312_000_000,
+              total_bytes: 1_717_725_088,
+              attempts: 0,
+            }
+          : { state: 'ready', models: [], received_bytes: 0, total_bytes: 0, attempts: 0 },
         slots: noModel
           ? []
           : [

@@ -95,9 +95,28 @@ export const modelSlot = z.object({
     .nullable(),
 })
 export type ModelSlot = z.infer<typeof modelSlot>
+// The automatic download of the local provider's models (local_model_downloads.rs).
+export const modelDownload = z.object({
+  state: z.enum(['downloading', 'ready', 'failed', 'disabled']),
+  models: z.array(
+    z.object({
+      model: z.string(),
+      task: z.enum(['embedding', 'rerank']),
+      state: z.enum(['present', 'pending', 'downloading', 'failed']),
+      received_bytes: z.number(),
+      total_bytes: z.number(),
+    }),
+  ),
+  received_bytes: z.number(),
+  total_bytes: z.number(),
+  attempts: z.number(),
+  error: z.object({ code: z.string(), message: z.string() }).optional(),
+  retry_in_seconds: z.number().optional(),
+})
+export type ModelDownload = z.infer<typeof modelDownload>
 export const status = z.object({
   daemon: z.object({ pid: z.number(), state: z.enum(['running', 'stopping']), version: z.string() }),
-  models: z.object({ configured: z.boolean(), slots: z.array(modelSlot) }),
+  models: z.object({ configured: z.boolean(), slots: z.array(modelSlot), download: modelDownload.nullish() }),
 })
 export type Status = z.infer<typeof status>
 

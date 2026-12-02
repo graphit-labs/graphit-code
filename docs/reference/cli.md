@@ -32,7 +32,8 @@ context `id@version` (default: the current checkout). Errors go to stderr, as
 | `uninstall` | stop and remove the user installation and its local data |
 | `self-update` | install the latest release and resume the daemon |
 | `config set\|get\|list\|unset [--global]` | read and write settings ([Configuration](../guides/configuration.md)) |
-| `models install embeddinggemma2\|bge-reranker-v2-m3 [--file F]`, `models select <manifest>` | local models |
+| `models [status]` | the selected local models and the daemon's automatic download of them (progress, last error, next retry) |
+| `models install embeddinggemma2\|bge-reranker-v2-m3 [--file F]`, `models select <manifest>` | install a local model by hand (the daemon downloads them by itself while the local provider is active), or select another manifest |
 
 Agents: `codex`, `claude`, `cursor`, `kiro-v3`, `opencode`, `antigravity`, `qwen`, `kimi`.
 

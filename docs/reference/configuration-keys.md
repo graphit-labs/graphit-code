@@ -21,7 +21,8 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 | `mcp.port` | `0` (random free port) | Daemon listener port |
 | `search.rerank` | `false` | Rerank AST and Knowledge search results |
 | `models.idle_timeout_seconds` | `300` | Unload idle local models after this many seconds (global) |
-| `daemon.models` | — | Selected local models; managed by `graphit models install/select` |
+| `models.auto_download` | `true` (`false` in development builds) | While the local provider is active, the daemon downloads its models in the background (global; restart the daemon) |
+| `daemon.models` | — | Selected local models; set by the automatic download and `graphit models install/select`. An empty `{"slots":[]}` means no local models, and nothing is downloaded |
 | `githooks` | — | Git event → list of commands ([Git hooks](../guides/configuration.md#git-hooks)); top-level field, not under `settings` |
 | `unit.id`, `client.secret` | generated | Installation identity and event salt (global only) |
 

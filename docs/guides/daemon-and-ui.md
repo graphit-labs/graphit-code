@@ -66,7 +66,7 @@ memory or a docs page.
 | **Docs** | The project's documentation as a wiki, grouped by folder and searchable; *Ask the docs* with a Broker account |
 | **Live search** | Ask a question about one or more projects; your default agent reads their code, docs, memories, tasks and sessions, read-only, shows each step and cites what it used as links |
 | **Hub** | With a Broker account: what is installed for this project and machine, and the catalogue to install from |
-| **Status** | Daemon, indexing per project with *Rescan*, local models and the device they run on, Dream, and how to connect an agent |
+| **Status** | Daemon, indexing per project with *Rescan*, local models (their automatic download, then the device they run on), Dream, and how to connect an agent |
 
 Live search runs your default agent (`graphit init --agent`), locally and with a Broker account,
 choosing among the models that agent lists. When that agent has no headless mode or is not
