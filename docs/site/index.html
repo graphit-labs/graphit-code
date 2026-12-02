@@ -1,19 +1,24 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Graphit Code: context for AI coding agents</title>
     <meta
       name="description"
-      content="Graphit brings software engineering discipline to AI development. Shared context, explicit ownership and verifiable work for individual developers, teams and enterprises."
+      content="Graphit Code indexes your code and docs, keeps memory and work between sessions, and serves it to 27 coding agents over MCP. Local-first, with a Broker for teams."
     />
-    <meta name="theme-color" content="#142449" />
-    <title>Graphit — Engineering discipline for AI development</title>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0e1014" media="(prefers-color-scheme: dark)" />
+    <meta property="og:title" content="Graphit Code" />
+    <meta property="og:description" content="Local-first context for AI coding agents: code graph, docs, memory, tasks and a Hub, for 27 agents." />
+    <meta property="og:image" content="https://graphit-labs.github.io/graphit-code/assets/code-live.jpg" />
     <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;650;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="styles.css" />
@@ -21,740 +26,493 @@
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
+
     <header class="site-header">
-      <a class="brand" href="#top" aria-label="Graphit home"
-        ><img src="assets/logo.svg" width="34" height="34" alt="" /><strong
-          >Graphit</strong
-        ></a
-      >
-      <nav id="site-nav" aria-label="Primary navigation">
-        <a href="#approach">The approach</a><a href="#platform">Platform</a
-        ><a href="#teams">For your team</a><a href="#docs">Documentation</a>
-      </nav>
-      <div class="header-actions">
-        <button
-          id="theme-toggle"
-          class="theme-toggle"
-          aria-label="Switch color theme"
-          title="Switch color theme"
-        >
-          ◐</button
-        ><a
-          class="github-link"
-          href="https://github.com/graphit-labs/graphit-code"
-          >GitHub <span aria-hidden="true">↗</span></a
-        ><a class="button compact" href="#install">Get started</a
-        ><button
-          id="menu-toggle"
-          aria-controls="site-nav"
-          aria-expanded="false"
-        >
-          Menu
-        </button>
+      <div class="wrap header-inner">
+        <a class="brand" href="#top">
+          <img src="assets/logo.svg" width="28" height="28" alt="" />
+          <span>Graphit <span class="brand-sub">Code</span></span>
+        </a>
+        <nav id="site-nav" class="site-nav" aria-label="Main">
+          <a href="#modules">Modules</a>
+          <a href="#live">Live search</a>
+          <a href="#ui">Web UI</a>
+          <a href="#agents">Agents</a>
+          <a href="#teams">Teams</a>
+          <a href="#self-host">Self-host</a>
+          <a href="#docs">Docs</a>
+        </nav>
+        <div class="header-actions">
+          <a class="link-quiet" href="https://github.com/graphit-labs/graphit-code">GitHub</a>
+          <a class="btn btn-primary btn-sm" href="#install">Install</a>
+          <button id="menu-toggle" class="menu-toggle" type="button" aria-controls="site-nav" aria-expanded="false">
+            <span class="sr-only">Menu</span>
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
+          </button>
+        </div>
       </div>
     </header>
+
     <main id="main">
-      <section id="top" class="hero wrap">
-        <div class="hero-copy">
-          <p class="intro-label">
-            <span></span> The engineering layer for AI development
-          </p>
-          <h1>AI moves fast.<br />Make the work<br />hold together.</h1>
-          <p class="lede">
-            Give every agent a shared understanding of your software. Preserve
-            the knowledge you have already paid AI to acquire, coordinate the
-            work and inspect the evidence behind each delivery.
-          </p>
-          <div class="hero-actions">
-            <a class="button" href="#install"
-              >Start building with Graphit <span aria-hidden="true">↗</span></a
-            ><a class="text-link" href="#approach"
-              >See how it works <span aria-hidden="true">↓</span></a
-            >
-          </div>
-          <p class="hero-footnote">
-            Local-first. Open source. Built for the tools you already use.
-          </p>
-        </div>
-        <div
-          class="engineering-diagram"
-          aria-label="Conceptual diagram: Graphit connects engineering context, AI execution and evidence"
-        >
-          <div class="diagram-heading">
-            <img src="assets/logo.svg" alt="" width="25" height="25" /><span
-              >One engineering context</span
-            ><span class="diagram-caption">Illustrated workflow</span>
-          </div>
-          <div class="context-sources">
-            <div>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18" /></svg
-              ><strong>Code</strong><span>Structure & impact</span>
-            </div>
-            <div>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 4h7l2 2 2-2h7v16h-7l-2 2-2-2H3zM12 6v16" /></svg
-              ><strong>Knowledge</strong><span>Contracts & sources</span>
-            </div>
-            <div>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M8 3h8l5 5v8l-5 5H8l-5-5V8zM8 9h8m-8 6h8" /></svg
-              ><strong>Memory</strong><span>Decisions & lessons</span>
-            </div>
-          </div>
-          <div class="diagram-connector">
-            <span>Context that survives the conversation</span>
-          </div>
-          <div class="execution-boundary">
-            <div class="boundary-title">
-              <span class="bracket-icon">[ ]</span><strong>Graphit</strong
-              ><span>Explicit engineering state</span>
-            </div>
-            <div class="execution-row">
-              <span>Defined scope</span><span>Owned work</span
-              ><span>Acceptance criteria</span>
-            </div>
-            <div class="agent-row">
-              <span class="agent-symbol" aria-hidden="true">✳</span>
-              <div>
-                <strong>Your AI agents</strong
-                ><small>Reason, implement, verify</small>
-              </div>
-              <span class="agent-interface">CLI / MCP</span>
-            </div>
-          </div>
-          <div class="diagram-connector short"></div>
-          <div class="evidence-output">
-            <span class="check-symbol" aria-hidden="true">✓</span>
-            <div>
-              <strong>Delivery with a trace</strong
-              ><small>Requirements, decisions, checks and evidence</small>
-            </div>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M7 17 17 7M7 7h10v10" />
-            </svg>
-          </div>
-          <p class="diagram-note">
-            The model reasons. The framework keeps the contract.
-          </p>
-        </div>
-      </section>
-      <div class="compatibility wrap">
-        <span>Works where engineering happens</span>
-        <div>Codex</div>
-        <div>Claude Code</div>
-        <div>Cursor</div>
-        <div>AGY</div>
-        <div>Any MCP client</div>
-      </div>
-      <section id="approach" class="approach section wrap">
-        <div class="section-heading">
-          <p class="intro-label">Built around the work</p>
-          <h2>
-            Better prompts are a start.<br />Engineering needs continuity.
-          </h2>
-          <p>
-            Graphit focuses on software engineering, not optimizing token counts.
-            Maintain knowledge, decisions and work across sessions so each
-            delivery builds on what your agents have already learned.
-          </p>
-        </div>
-        <div class="principle-list">
-          <article>
-            <span class="principle-icon">↳</span>
-            <div>
-              <h3>Understand before changing</h3>
-              <p>
-                Find the symbols, relationships and documentation that matter.
-                Read their sources. Make a change with the system in view.
-              </p>
-              <a href="#platform"
-                >Explore code intelligence <span aria-hidden="true">↗</span></a
-              >
-            </div>
-          </article>
-          <article>
-            <span class="principle-icon">⇄</span>
-            <div>
-              <h3>Carry intent across handoffs</h3>
-              <p>
-                Preserve decisions, scope and the next action. A new agent or
-                session continues the work without reconstructing it from a
-                conversation.
-              </p>
-              <a
-                href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/tasks.md"
-                >Understand sessions and tasks
-                <span aria-hidden="true">↗</span></a
-              >
-            </div>
-          </article>
-          <article>
-            <span class="principle-icon">✓</span>
-            <div>
-              <h3>Make completion explicit</h3>
-              <p>
-                Sessions keep the request. Dependencies establish order.
-                Acceptance criteria state what it means for a task to be complete.
-              </p>
-              <a
-                href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/tasks.md"
-                >Read the work contract <span aria-hidden="true">↗</span></a
-              >
-            </div>
-          </article>
-        </div>
-      </section>
-      <section class="discipline">
-        <div class="wrap discipline-inner">
-          <div>
-            <p class="intro-label">Reasoning has room to explore.</p>
-            <h2>The process has<br />a contract.</h2>
-          </div>
-          <div>
-            <p>
-              LLMs remain probabilistic. Graphit adds explicit state,
-              reproducible queries and deterministic lifecycle rules for task
-              ownership and completion.
+      <!-- Hero -->
+      <section id="top" class="hero">
+        <div class="wrap hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="dot" aria-hidden="true"></span> v0.1.0 · open source · MIT</p>
+            <h1>Give your coding agents the whole project.</h1>
+            <p class="lead">
+              Graphit Code indexes your code and docs, keeps memory and work between sessions, and serves all of it
+              to your coding agents over MCP. It runs on your machine. Add a Broker when your team wants to share.
             </p>
-            <p class="discipline-detail">
-              It makes the engineering process inspectable. The quality of a
-              change still depends on the requirements, reviews and checks you
-              define.
-            </p>
-            <div class="contract-chain">
-              <span>Scope</span><i>→</i><span>Claim</span><i>→</i
-              ><span>Implement</span><i>→</i><span>Verify</span>
+            <div class="cta">
+              <a class="btn btn-primary" href="#install">Install Graphit Code</a>
+              <a class="btn" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/getting-started.md">Get started guide</a>
             </div>
+            <div class="cmd" data-copy-root>
+              <code><span class="prompt" aria-hidden="true">$</span> curl -fsSL https://raw.githubusercontent.com/graphit-labs/graphit-code/main/install.sh | sh</code>
+              <button class="copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/graphit-labs/graphit-code/main/install.sh | sh">Copy</button>
+            </div>
+            <p class="fineprint">Linux x86-64, macOS Apple Silicon and Windows x86-64. <a href="#install">Windows and other options</a></p>
           </div>
-        </div>
-      </section>
-      <section id="quality-gates" class="quality-gates section wrap" aria-labelledby="quality-gates-title">
-        <div class="section-heading wide">
-          <p class="intro-label">Checks at the Git boundary</p>
-          <h2 id="quality-gates-title">Checks tell the agent what to fix.</h2>
-          <p>
-            This repository activates native Git registrations with
-            <code>graphit git install</code> (Git 2.54+). The dispatcher reads
-            command arrays from <code>.graphit/project.json</code>. When the agent commits or pushes,
-            failed checks return their output to that agent so it can fix the
-            cause and try again. Events that support rejection stop Git on failure.
-          </p>
-        </div>
-        <ol class="quality-gate-stages">
-          <li>
-            <span class="hook-event">pre-commit</span>
-            <h3>Fix problems before the commit exists.</h3>
-            <p>The agent runs the commit. Formatting, workflow lint and source checks can stop it; the agent reads their output, fixes the cause and retries.</p>
-          </li>
-          <li>
-            <span class="hook-event">pre-push</span>
-            <h3>Finish deeper checks before the remote.</h3>
-            <p>The agent pushes only when the engineer explicitly requests that push. Longer checks can stop it; passing the hook never authorizes a push. CI remains an independent layer.</p>
-          </li>
-        </ol>
-        <p class="quality-gate-note">
-          These are two examples. The same lockfile supports other Git hooks,
-          including <code>commit-msg</code> and <code>post-checkout</code>;
-          events that run after an operation cannot reject it.
-          Git 2.54+ uses configured hooks. On older Git, Graphit writes to
-          <code>.git/hooks</code>; if installation fails, <code>init</code> or
-          <code>sync</code> prints manual steps. An inactive hook cannot enforce
-          these checks.
-        </p>
-        <a class="text-link" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/configuration.md#git-hooks">Configure the Git quality gate <span aria-hidden="true">↗</span></a>
-      </section>
-      <section class="section wrap" id="ast-languages" aria-labelledby="ast-languages-title">
-        <div class="section-heading wide">
-          <h2 id="ast-languages-title">Code intelligence across your stack.</h2>
-          <p>Graphit Code ships 45 AST profiles: 44 language and format entries, plus embedded PL/pgSQL. Each profile defines the structure and relationships it can extract.</p>
-        </div>
-        <dl class="language-support">
-          <div><dt>Application and systems code</dt><dd>C, C++, C#, Clojure, Dart, Elixir, Go, Groovy, Haskell, Java, Julia, Kotlin, Lua, Objective-C, PHP, Python, R, Ruby, Rust, Scala, Swift and Zig.</dd></div>
-          <div><dt>Web</dt><dd>JavaScript and JSX, TypeScript, TSX, HTML, CSS, Svelte and Vue.</dd></div>
-          <div><dt>Data, interfaces and configuration</dt><dd>SQL, GraphQL, Protocol Buffers, JSON, XML, YAML, TOML, HCL, Dockerfile and Bash. COBOL 85 is also included.</dd></div>
-          <div><dt>Explicit SQL dialects</dt><dd>Oracle PL/SQL, PostgreSQL, DB2 and T-SQL require grammar configuration. Plain .sql uses the default SQL profile.</dd></div>
-        </dl>
-        <p class="language-note">Entities and relationship coverage vary by profile; a registered extension does not guarantee every syntax variant. Supported embedded scripts and styles retain their source locations. Markdown documentation belongs to Knowledge.</p>
-        <a class="text-link" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/languages-and-parsers.md#supported-languages">Read the language, extension and parser matrix</a>
-      </section>
-      <section id="platform" class="section wrap">
-        <div class="section-heading wide">
-          <p class="intro-label">One system, clear responsibilities</p>
-          <h2>Context for the agent.<br />Control for the engineering team.</h2>
-        </div>
-        <div class="platform-grid">
-          <article class="platform-code">
-            <div class="product-title">
-              <img src="assets/logo.svg" width="34" height="34" alt="" />
-              <div>
-                <h3>Graphit Code</h3>
-                <span>The engineering workspace</span>
-              </div>
-            </div>
-            <p>
-              Connect what the software is, why it works that way, and what
-              needs to happen next.
-            </p>
-            <dl>
-              <div>
-                <dt>Code intelligence</dt>
-                <dd>
-                  Explore structure, callers and dependencies through the AST.
-                </dd>
-              </div>
-              <div>
-                <dt>Knowledge & memory</dt>
-                <dd>
-                  Retrieve source-backed documentation and preserve decisions.
-                </dd>
-              </div>
-              <div>
-                <dt>Sessions & tasks</dt>
-                <dd>
-                  Coordinate work, dependencies and handoffs.
-                </dd>
-              </div>
-              <div>
-                <dt>Hub</dt>
-                <dd>
-                  Reuse versioned context, skills, rules and agents across
-                  projects.
-                </dd>
-              </div>
-              <div>
-                <dt>Desktop shortcut</dt>
-                <dd>
-                  On supported desktops, use the tray to check daemon and sign-in
-                  status, open the UI, or sign in with a configured Broker.
-                </dd>
-              </div>
-            </dl>
-            <a class="text-link" href="#install"
-              >Set up your workspace <span aria-hidden="true">↗</span></a
-            >
-          </article>
-          <article class="platform-broker">
-            <div class="product-title">
-              <span class="broker-symbol" aria-hidden="true">⌘</span>
-              <div>
-                <h3>Graphit Broker</h3>
-                <span>The governance console</span>
-              </div>
-            </div>
-            <p>
-              Bring shared capabilities to the team with identity and access
-              evaluated on each request.
-            </p>
-            <dl>
-              <div>
-                <dt>Identity</dt>
-                <dd>
-                  Connect organization accounts or managed local identities.
-                </dd>
-              </div>
-              <div>
-                <dt>Authorization</dt>
-                <dd>Separate administration roles from resource grants.</dd>
-              </div>
-              <div>
-                <dt>Shared services</dt>
-                <dd>
-                  Centralize embedding, rerank and signed storage operations.
-                </dd>
-              </div>
-              <div>
-                <dt>Controlled distribution</dt>
-                <dd>
-                  Authorize access to published artifacts without handing cloud
-                  keys to clients.
-                </dd>
-              </div>
-            </dl>
-            <a
-              class="text-link"
-              href="https://github.com/graphit-labs/graphit-broker"
-              >Explore the Broker <span aria-hidden="true">↗</span></a
-            >
-          </article>
-        </div>
-      </section>
-      <section id="workspace-demo" class="section wrap" aria-labelledby="workspace-demo-title">
-        <div class="section-heading">
-          <p class="intro-label">Inside the workspace</p>
-          <h2 id="workspace-demo-title">Follow the evidence.<br />Keep the engineering record.</h2>
-          <p>Real Code and Broker interfaces, shown with Aster Delivery: an invented project, team and set of policies. No customer workspace or production data.</p>
-        </div>
-        <div class="product-gallery">
-          <figure>
-            <a href="assets/code-investigation.jpg" aria-label="Open full-size code screenshot"><img src="assets/code-investigation.jpg" width="1600" height="1100" loading="lazy" alt="Code view with the source of the Checkout function, its callers, the code it calls and its impact" /></a>
-            <figcaption><span>01 · Code intelligence</span><h3>Read a symbol with what surrounds it.</h3><p>Search by name or meaning, open the source, and see what calls it, what it calls and what reaches it within three hops.</p></figcaption>
-          </figure>
-          <figure>
-            <a href="assets/code-knowledge.jpg" aria-label="Open full-size docs screenshot"><img src="assets/code-knowledge.jpg" width="1600" height="1100" loading="lazy" alt="Docs reader showing the order fulfillment contract with its steps, an error table and an example" /></a>
-            <figcaption><span>02 · Maintained knowledge</span><h3>Keep the project's contracts readable.</h3><p>Docs are indexed from the repository and read the same way by people and agents, with tables, code and links intact.</p></figcaption>
-          </figure>
-          <figure>
-            <a href="assets/code-evidence.jpg" aria-label="Open full-size task screenshot"><img src="assets/code-evidence.jpg" width="1600" height="1100" loading="lazy" alt="Task detail with its done-when criteria, the task it waits for and the agent's progress and problem notes" /></a>
-            <figcaption><span>03 · Work and evidence</span><h3>Make completion reviewable.</h3><p>Each task carries what done means, what it waits for and the agent's progress, decisions and problems. Change its status or leave the agent a note.</p></figcaption>
-          </figure>
-          <figure>
-            <a href="assets/broker-access.jpg" aria-label="Open full-size Broker access screenshot"><img src="assets/broker-access.jpg" width="1600" height="1100" loading="lazy" alt="Broker Access page listing grants by project, with the rights of the checkout team on aster-delivery" /></a>
-            <figcaption><span>04 · Broker governance</span><h3>Give each team an explicit scope.</h3><p>Grants are listed by project. Ask the Broker what a person or team can do on a project and which grant gives each right.</p></figcaption>
+          <figure class="shot shot-hero">
+            <img
+              src="assets/code-now.jpg"
+              width="1600"
+              height="1100"
+              alt="The Now page of the Graphit web UI: your agents' active sessions with progress and next step, and a teammate's agents documenting the refund flow."
+              fetchpriority="high"
+            />
           </figure>
         </div>
-      </section>
-      <section id="teams" class="adoption section">
         <div class="wrap">
-          <div class="section-heading">
-            <p class="intro-label">Start at your scale</p>
-            <h2>The same discipline.<br />From one developer to many teams.</h2>
-          </div>
-          <div class="adoption-layout">
-            <div
-              class="audience-tabs"
-              role="tablist"
-              aria-label="Choose your development context"
-            >
-              <button
-                id="audience-solo"
-                role="tab"
-                aria-selected="true"
-                aria-controls="audience-panel-solo"
-                data-audience="solo"
-              >
-                <strong>Independent developers</strong
-                ><span>Keep momentum between sessions</span
-                ><b aria-hidden="true">↗</b></button
-              ><button
-                id="audience-team"
-                role="tab"
-                aria-selected="false"
-                aria-controls="audience-panel-team"
-                tabindex="-1"
-                data-audience="team"
-              >
-                <strong>Engineering teams</strong
-                ><span>Build from shared understanding</span
-                ><b aria-hidden="true">↗</b></button
-              ><button
-                id="audience-enterprise"
-                role="tab"
-                aria-selected="false"
-                aria-controls="audience-panel-enterprise"
-                tabindex="-1"
-                data-audience="enterprise"
-              >
-                <strong>Enterprise ecosystems</strong
-                ><span>Make access and reuse explicit</span
-                ><b aria-hidden="true">↗</b>
-              </button>
-            </div>
-            <div class="audience-panels">
-              <article
-                id="audience-panel-solo"
-                role="tabpanel"
-                aria-labelledby="audience-solo"
-              >
-                <span class="audience-visual" aria-hidden="true"
-                  >[ <b>you + agents</b> ]</span
-                >
-                <h3>Your next session<br />starts with context.</h3>
-                <p>
-                  Index a repository, keep decisions in memory and carry work
-                  forward through durable sessions. Use the agent and model that
-                  fit your workflow.
-                </p>
-                <a class="text-link" href="#install"
-                  >Start locally <span aria-hidden="true">↗</span></a
-                >
-              </article>
-              <article
-                id="audience-panel-team"
-                role="tabpanel"
-                aria-labelledby="audience-team"
-                hidden
-              >
-                <span class="audience-visual" aria-hidden="true"
-                  >[ <b>shared intent</b> ]</span
-                >
-                <h3>Less reconstruction.<br />More continuity.</h3>
-                <p>
-                  Give your team versioned context and reusable artifacts.
-                  Coordinate agents working in a shared project through shared
-                  sessions, tasks and dependencies.
-                </p>
-                <a
-                  class="text-link"
-                  href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md#run-a-shared-server-in-a-container"
-                  >Explore team deployment <span aria-hidden="true">↗</span></a
-                >
-              </article>
-              <article
-                id="audience-panel-enterprise"
-                role="tabpanel"
-                aria-labelledby="audience-enterprise"
-                hidden
-              >
-                <span class="audience-visual" aria-hidden="true"
-                  >[ <b>governed access</b> ]</span
-                >
-                <h3>Connect an ecosystem.<br />Keep its boundaries.</h3>
-                <p>
-                  Use the Broker to verify identities and authorize shared
-                  projects and services. Distribute context through the Hub
-                  while preserving explicit access rules.
-                </p>
-                <a
-                  class="text-link"
-                  href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md#option-2-graphit-broker"
-                  >Read the governance guide
-                  <span aria-hidden="true">↗</span></a
-                >
-              </article>
-            </div>
-          </div>
+          <ul class="facts" aria-label="At a glance">
+            <li><strong>5</strong> modules: code, docs, memory, tasks, Hub</li>
+            <li><strong>40+</strong> languages in the code graph</li>
+            <li><strong>27</strong> agents set up per project</li>
+            <li><strong>2</strong> UI languages: English and Português (Brasil)</li>
+          </ul>
         </div>
       </section>
-      <section id="install" class="section wrap install-section">
-        <div class="section-heading">
-          <p class="intro-label">Put it to work</p>
-          <h2>Your repository.<br />A stronger starting point.</h2>
-          <p>
-            Install Graphit, initialize a project for your agent, and make its
-            engineering context available.
-          </p>
-          <a
-            class="text-link"
-            href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/getting-started.md"
-            >Full getting started guide <span aria-hidden="true">↗</span></a
-          >
-        </div>
-        <div class="install-console reveal">
-          <div
-            class="install-tabs"
-            role="tablist"
-            aria-label="Installation method"
-          >
-            <button
-              class="install-tab is-active"
-              id="tab-unix"
-              type="button"
-              role="tab"
-              aria-selected="true"
-              aria-controls="panel-unix"
-              tabindex="0"
-              data-tab="unix"
-            >
-              macOS / Linux
-            </button>
-            <button
-              class="install-tab"
-              id="tab-windows"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-windows"
-              tabindex="-1"
-              data-tab="windows"
-            >
-              Windows
-            </button>
-            <button
-              class="install-tab"
-              id="tab-docker"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-docker"
-              tabindex="-1"
-              data-tab="docker"
-            >
-              Docker server
-            </button>
-            <button
-              class="install-tab"
-              id="tab-source"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              aria-controls="panel-source"
-              tabindex="-1"
-              data-tab="source"
-            >
-              From source
-            </button>
-          </div>
-          <div
-            class="command-panel is-active"
-            id="panel-unix"
-            role="tabpanel"
-            aria-labelledby="tab-unix"
-            data-panel="unix"
-          >
-            <button class="copy-button" type="button">Copy</button>
-            <pre><code>curl -fsSL https://raw.githubusercontent.com/graphit-labs/graphit-code/main/install.sh | sh
-cd your-project
-graphit init --agent codex --project-dir .
-graphit coordinator install --binding codex
-graphit sync
-# Configure Broker browser access before opening the UI
-graphit ui</code></pre>
-          </div>
-          <div
-            class="command-panel"
-            id="panel-windows"
-            role="tabpanel"
-            aria-labelledby="tab-windows"
-            data-panel="windows"
-            hidden
-          >
-            <button class="copy-button" type="button">Copy</button>
-            <pre><code>irm https://raw.githubusercontent.com/graphit-labs/graphit-code/main/install.ps1 | iex
-cd your-project
-graphit init --agent codex --project-dir .
-graphit coordinator install --binding codex
-graphit sync
-# Configure Broker browser access before opening the UI
-graphit ui</code></pre>
-          </div>
-          <div
-            class="command-panel"
-            id="panel-docker"
-            role="tabpanel"
-            aria-labelledby="tab-docker"
-            data-panel="docker"
-            hidden
-          >
-            <button class="copy-button" type="button">Copy</button>
-            <pre><code>VERSION=latest
-docker pull "ghcr.io/graphit-labs/graphit-code:${VERSION}"
-# Headless service; configure trusted Broker browser access separately
-docker run -d --name graphit \
-  -p 127.0.0.1:8081:8081 \
-  -v graphit-global:/home/graphit/.graphit \
-  "ghcr.io/graphit-labs/graphit-code:${VERSION}"
-docker exec graphit graphit daemon status</code></pre>
-            <p class="setup-note">
-              For external UI access, configure the trusted Broker providers and
-              PROJECT authorization endpoint in <code>task.browser</code>, with
-              the exact HTTPS <code>public_origin</code>. Browser sessions are
-              held by the running daemon; publishing a listener does not grant
-              access to project data. See
-              the
-              <a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md#web-ui-with-broker-sign-in">authentication guide</a>
-              and
-              <a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md#run-a-shared-server-in-a-container">container guide</a>.
+
+      <!-- Modules -->
+      <section id="modules" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="kicker">Modules</p>
+            <h2>One daemon, five modules, every agent.</h2>
+            <p>
+              A per-user daemon watches your projects and keeps each module current. Agents use them through MCP tools,
+              you through the CLI and the web UI. Everything stays on your machine unless you add a Broker or S3.
             </p>
           </div>
-          <div
-            class="command-panel"
-            id="panel-source"
-            role="tabpanel"
-            aria-labelledby="tab-source"
-            data-panel="source"
-            hidden
-          >
-            <button class="copy-button" type="button">Copy</button>
-            <p>Build from matching Code and Broker revisions with the
-              <a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/development/native-runtime-packaging.md#building-a-package">native build prerequisites</a> installed.</p>
-            <pre><code>git clone https://github.com/graphit-labs/graphit-broker.git
-git clone https://github.com/graphit-labs/graphit-code.git
-cd graphit-code
-make install
-graphit init</code></pre>
+          <div class="cards cards-5">
+            <article class="card">
+              <span class="icon" aria-hidden="true">{ }</span>
+              <h3>AST</h3>
+              <p>A code graph of your project: ranked search, exact source reads, callers, calls, impact, and Cypher queries over calls, imports and inheritance.</p>
+              <ul class="ticks">
+                <li>Built-in Tree-sitter and ANTLR parsers for 40+ languages</li>
+                <li>Compiler-grade SCIP indexers in Docker when Docker is available</li>
+              </ul>
+              <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/code-investigation.md">Code investigation</a>
+            </article>
+            <article class="card">
+              <span class="icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5zM13 4h5.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H13z" fill="none" stroke="currentColor" stroke-width="1.8" /></svg>
+              </span>
+              <h3>Knowledge</h3>
+              <p>Your README and <code>docs/</code> as a wiki grouped by folder, searchable by words or meaning, with lint for broken links, orphans and stale pages.</p>
+              <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/knowledge.md">Knowledge</a>
+            </article>
+            <article class="card">
+              <span class="icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M12 8v4l3 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+              </span>
+              <h3>Memory</h3>
+              <p>Decisions, conventions, facts and corrections that outlive the session, per project or per person, with every earlier version kept.</p>
+              <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/memory.md">Memory</a>
+            </article>
+            <article class="card">
+              <span class="icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 7h3M5 12h3M5 17h3M11 7h8M11 12h8M11 17h8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+              </span>
+              <h3>Task</h3>
+              <p>Sessions and tasks that agents plan, update and hand off: done-when criteria, dependencies, progress notes and the next step, following your Git branches.</p>
+              <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/tasks.md">Tasks</a>
+            </article>
+            <article class="card">
+              <span class="icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
+              </span>
+              <h3>Hub</h3>
+              <p>A versioned catalogue to share skills, agents, rules, commands, MCP servers, language profiles, and indexed code or docs that agents can query without the source.</p>
+              <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/hub.md">Hub</a>
+            </article>
           </div>
         </div>
       </section>
-      <section id="docs" class="section wrap docs-section">
-        <div class="section-title">
-          <div>
-            <p class="intro-label">Go deeper</p>
-            <h2>Designed to be understood.</h2>
+
+      <!-- Live search -->
+      <section id="live" class="section section-alt">
+        <div class="wrap split">
+          <div class="split-copy">
+            <p class="kicker">Live search</p>
+            <h2>Ask a question across one or more systems.</h2>
+            <p>
+              Live search starts your default agent CLI in its headless mode and lets it read the systems you pick:
+              their code, docs, memories, tasks and sessions. It shows every step and cites each source as a link
+              that opens in the UI.
+            </p>
+            <ul class="ticks">
+              <li>Read-only: edits and commands are refused, reads and Graphit tools are allowed.</li>
+              <li>Compare projects, or read a published code index or docs set from the Hub without installing it.</li>
+              <li>Works with a local daemon and with a Broker account.</li>
+              <li>
+                Agents already connected over MCP run the same job themselves with the <code>live-search</code>,
+                <code>ask-docs</code> and <code>dream</code> prompts, including web agents such as Claude and ChatGPT
+                connected through a Broker.
+              </li>
+            </ul>
+            <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs">How headless runs work</a>
           </div>
-          <a
-            class="text-link"
-            href="https://github.com/graphit-labs/graphit-code/tree/main/docs"
-            >All documentation <span aria-hidden="true">↗</span></a
-          >
+          <figure class="shot">
+            <img
+              src="assets/code-live.jpg"
+              width="1600"
+              height="1100"
+              loading="lazy"
+              alt="A Live search transcript: tool steps for code, docs, memory and task searches, then an answer with linked sources."
+            />
+          </figure>
         </div>
-        <div class="doc-grid">
-          <a
-            href="https://github.com/graphit-labs/graphit-code/blob/main/docs/architecture/README.md"
-            ><span>Architecture</span>
-            <h3>See how the system fits together.</h3>
-            <p>Core, stores, adapters, daemon and UI.</p>
-            <b aria-hidden="true">↗</b></a
-          ><a
-            href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/configuration.md"
-            ><span>Configuration</span>
-            <h3>Adapt Graphit to your environment.</h3>
-            <p>Providers, modules and deployment options.</p>
-            <b aria-hidden="true">↗</b></a
-          ><a
-            href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/tasks.md"
-            ><span>Work lifecycle</span>
-            <h3>Understand the definition of done.</h3>
-            <p>Status, dependencies, progress and acceptance criteria.</p>
-            <b aria-hidden="true">↗</b></a
-          >
-        </div>
-        <details class="more-guides">
-          <summary>More guides and references</summary>
-          <div>
-            <a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md"
-              >Authentication and web UI</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md#run-a-shared-server-in-a-container"
-              >Run as a server</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/getting-started.md"
-              >User manual</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/code-investigation.md"
-              >Retrieval architecture</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/configuration.md#what-lives-where"
-              >Filesystem and watchers</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/languages-and-parsers.md"
-              >AST extensibility</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/ai-models.md"
-              >Models and providers</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/daemon-and-ui.md"
-              >Daemon operations</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md"
-              >OIDC integration</a
-            ><a
-              href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md#option-2-graphit-broker"
-              >Broker governance</a
-            >
-          </div>
-        </details>
       </section>
-      <section class="closing wrap">
-        <div>
-          <h2>Build with AI.<br />Keep your engineering standards.</h2>
-          <p>Start with one project. Carry the discipline forward.</p>
+
+      <!-- Web UI tour -->
+      <section id="ui" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="kicker">Web UI</p>
+            <h2>See what your agents see.</h2>
+            <p>
+              <code>graphit ui</code> opens the daemon's web UI: Now, Work, Code, Memory, Docs, Live search, Hub and
+              Status. It works offline, in English and Brazilian Portuguese, in light and dark, from phone to wide
+              screens, with <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> to jump anywhere.
+            </p>
+          </div>
+          <div class="tour">
+            <div class="tablist" role="tablist" aria-label="Web UI areas">
+              <button role="tab" id="tab-code" aria-controls="panel-code" aria-selected="true" type="button">Code</button>
+              <button role="tab" id="tab-work" aria-controls="panel-work" aria-selected="false" tabindex="-1" type="button">Work</button>
+              <button role="tab" id="tab-docs" aria-controls="panel-docs" aria-selected="false" tabindex="-1" type="button">Docs</button>
+              <button role="tab" id="tab-hub" aria-controls="panel-hub" aria-selected="false" tabindex="-1" type="button">Hub</button>
+              <button role="tab" id="tab-now" aria-controls="panel-now" aria-selected="false" tabindex="-1" type="button">Now</button>
+            </div>
+            <div class="panel" role="tabpanel" id="panel-code" aria-labelledby="tab-code" tabindex="0">
+              <p class="panel-caption">
+                <strong>Code</strong> searches the code graph and shows a symbol's source next to its callers, the
+                code it calls and its impact. Graph queries live under <em>Advanced query</em>.
+              </p>
+              <figure class="shot"><img src="assets/code-investigation.jpg" width="1600" height="1100" loading="lazy" alt="The Code page showing the Checkout function's source with its callers, calls and impact." /></figure>
+            </div>
+            <div class="panel" role="tabpanel" id="panel-work" aria-labelledby="tab-work" tabindex="0" hidden>
+              <p class="panel-caption">
+                <strong>Work</strong> holds sessions and tasks: the plan, done-when criteria, what a task waits for, and
+                every note agents and people left.
+              </p>
+              <figure class="shot"><img src="assets/code-evidence.jpg" width="1600" height="1100" loading="lazy" alt="A task detail with its done-when criteria, the task it waits for, and a problem note from the agent." /></figure>
+            </div>
+            <div class="panel" role="tabpanel" id="panel-docs" aria-labelledby="tab-docs" tabindex="0" hidden>
+              <p class="panel-caption">
+                <strong>Docs</strong> reads the project's documentation as a wiki, grouped by folder and searchable.
+              </p>
+              <figure class="shot"><img src="assets/code-knowledge.jpg" width="1600" height="1100" loading="lazy" alt="The Docs reader showing an order fulfillment contract with steps, an error table and a code example." /></figure>
+            </div>
+            <div class="panel" role="tabpanel" id="panel-hub" aria-labelledby="tab-hub" tabindex="0" hidden>
+              <p class="panel-caption">
+                <strong>Hub</strong> finds what other projects share and reads it in place: here, the code index a
+                worker published for the <code>main</code> branch, read straight from the Broker.
+              </p>
+              <figure class="shot"><img src="assets/code-hub.jpg" width="1600" height="1100" loading="lazy" alt="The Hub page listing code indexes and docs for each branch, with the RetryCheckout source read from the published main branch." /></figure>
+            </div>
+            <div class="panel" role="tabpanel" id="panel-now" aria-labelledby="tab-now" tabindex="0" hidden>
+              <p class="panel-caption">
+                <strong>Now</strong> follows, live, what every agent is doing in the project: yours, and with a Broker
+                account, your teammates' by name. Each card shows the session, the task in progress and the next step.
+              </p>
+              <figure class="shot"><img src="assets/code-now.jpg" width="1600" height="1100" loading="lazy" alt="The Now page: your two active agent sessions, and under Others, Ana Ribeiro's agents documenting the refund flow, each with progress and next step." /></figure>
+            </div>
+          </div>
         </div>
-        <a class="button" href="#install"
-          >Get started with Graphit <span aria-hidden="true">↗</span></a
-        >
+      </section>
+
+      <!-- Agents -->
+      <section id="agents" class="section section-alt">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="kicker">Agents</p>
+            <h2>27 agents, set up inside the project.</h2>
+            <p>
+              <code>graphit init --agent &lt;name&gt;</code> writes each agent's integration in its own format, inside
+              the project only, so it can be committed and works on every clone. Nothing goes to your home
+              configuration.
+            </p>
+          </div>
+          <ul class="chips" aria-label="Supported agents">
+            <li>Claude Code</li><li>OpenAI Codex</li><li>GitHub Copilot</li><li>Cursor</li><li>Google Antigravity</li>
+            <li>Kiro</li><li>OpenCode</li><li>Qwen Code</li><li>Kimi Code</li><li>Factory Droid</li><li>Devin</li>
+            <li>Grok Build</li><li>Cline</li><li>Kilo Code</li><li>Mistral Vibe</li><li>Augment Auggie</li>
+            <li>JetBrains Junie</li><li>Amp</li><li>goose</li><li>Pi</li><li>Qoder CLI</li><li>CodeBuddy Code</li>
+            <li>Hermes Agent</li><li class="chip-quiet">Zed</li><li class="chip-quiet">Warp</li><li class="chip-quiet">Crush</li>
+            <li class="chip-quiet">JetBrains AI Assistant</li>
+          </ul>
+          <p class="note">The last four get instructions, the MCP entry and skills; they have no hooks or custom subagents. Any other MCP client works too.</p>
+          <div class="cards cards-3">
+            <article class="card">
+              <h3>What <code>init</code> installs</h3>
+              <ul class="ticks">
+                <li>A managed block in <code>AGENTS.md</code> with the mandates and module routing</li>
+                <li>The <code>graphit</code> MCP server entry</li>
+                <li>Module skills and helper agents: scout, tracker and scribe</li>
+                <li>Hooks that inject mandatory memory and the open session, on the best channel each agent has</li>
+              </ul>
+            </article>
+            <article class="card">
+              <h3>Headless runs, ACP first</h3>
+              <p>
+                Live search, Ask the docs, Dream and role runs drive your default agent. One driver speaks the Agent
+                Client Protocol to every agent that has it; native JSON drivers remain for Claude Code, Codex, Amp
+                and Pi. Models come from the agent itself.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Any MCP client, local or web</h3>
+              <p>
+                Every client gets the same instructions from the server. Local clients run <code>graphit mcp --stdio</code>;
+                web agents such as Claude and ChatGPT connect to the daemon's HTTPS <code>/mcp</code> endpoint and sign
+                in through a Broker.
+              </p>
+            </article>
+          </div>
+          <p class="section-link"><a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/agents-integration.md">Agent integration guide: what each agent gets</a></p>
+        </div>
+      </section>
+
+      <!-- Teams / Broker -->
+      <section id="teams" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="kicker">Graphit Broker</p>
+            <h2>Share it with your team.</h2>
+            <p>
+              <a href="https://github.com/graphit-labs/graphit-broker">Graphit Broker</a> is a separate server for
+              teams. Sign in once, and every Graphit installation and web user gets the projects, models and catalogue
+              their grants allow.
+            </p>
+          </div>
+          <div class="cards cards-3">
+            <article class="card">
+              <h3>Team sign-in</h3>
+              <p>Local accounts with an authenticator app, or your company's identity provider (Entra ID, Okta, Keycloak, Auth0 and others). The web UI and the CLI sign in through it.</p>
+            </article>
+            <article class="card">
+              <h3>Per-project access</h3>
+              <p>Grants decide who reads or writes each project's tasks, memory, docs and code, who sees who is working, and who publishes to the Hub. Storage gets short-lived S3 credentials.</p>
+            </article>
+            <article class="card">
+              <h3>Shared models</h3>
+              <p>The Broker serves embeddings and rerank. With a Broker connected, every search and index uses them; no model runs on people's machines.</p>
+            </article>
+            <article class="card">
+              <h3>Hub catalogue</h3>
+              <p>Publish skills, agents, rules and indexed contexts once; people find them by project and install the exact version.</p>
+            </article>
+            <article class="card">
+              <h3>Live presence</h3>
+              <p>Each signed-in installation publishes its active sessions and tasks, so Now shows what every teammate's agents are doing, by name.</p>
+            </article>
+            <article class="card">
+              <h3>Admin console</h3>
+              <p>People and services, access, admins, repositories, platform status and Broker-wide agent instruction overrides, in English and Portuguese.</p>
+            </article>
+          </div>
+
+          <div class="split split-tight indexing">
+            <div class="split-copy">
+              <h3 class="h3-lg">Repositories indexed for you</h3>
+              <p>
+                Register a repository in the console. Webhooks from GitHub, GitLab, Bitbucket and Gitea or Forgejo
+                queue a scan on every push. Graphit Code workers fetch with their own key, index every branch that has
+                a <code>.graphit/project.json</code>, and publish its code and docs to the Hub.
+              </p>
+              <ul class="ticks">
+                <li>Install any branch like any artifact: <code>branch/main@latest</code> or <code>branch/default@latest</code></li>
+                <li>SCIP indexers when the worker has Docker, the built-in parsers otherwise</li>
+                <li>The Broker coordinates only: it never runs Git and holds no Git credential</li>
+              </ul>
+              <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/indexing-workers.md">Repository indexing workers</a>
+            </div>
+            <figure class="shot">
+              <img src="assets/broker-repositories.jpg" width="1600" height="1100" loading="lazy" alt="The Broker console's repository page: a manual webhook, settings, two indexed branches with their published snapshots, and the probe, scan and index jobs." />
+            </figure>
+          </div>
+          <figure class="shot shot-wide">
+            <img src="assets/broker-access.jpg" width="1600" height="1100" loading="lazy" alt="The Broker console's Access page: grants by project, and what the checkout team can do on the aster-delivery project." />
+            <figcaption>Access in the Broker console: grants by project, and what a team can do and why.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- Providers -->
+      <section id="providers" class="section section-alt">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="kicker">Providers</p>
+            <h2>One provider at a time: your machine or your Broker.</h2>
+            <p>
+              An installation has one provider, and it is the active one. Switching replaces it, and the daemon
+              re-embeds your indexes through the new one in the background while search keeps answering.
+            </p>
+          </div>
+          <div class="compare">
+            <article class="card">
+              <h3>Local</h3>
+              <p class="muted">The default for a fresh install. No account.</p>
+              <ul class="ticks">
+                <li>Downloads its models by itself: EmbeddingGemma (about 560 MB) and the BGE reranker (about 1.2 GB), from pinned sources with verified checksums</li>
+                <li>Text search, graph queries and source reads work before the models arrive</li>
+                <li>Optional: your own S3 bucket for tasks, memory and Hub artifacts</li>
+              </ul>
+            </article>
+            <article class="card">
+              <h3>Broker</h3>
+              <p class="muted"><code>graphit init --broker https://broker.example.com</code></p>
+              <ul class="ticks">
+                <li>Embeddings and rerank come from the Broker, for every module</li>
+                <li>Team sign-in, project grants, shared storage, the Hub and live presence</li>
+                <li>Remove the Broker and the local provider is active again</li>
+              </ul>
+            </article>
+          </div>
+          <p class="section-link"><a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/ai-models.md">AI models</a> <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md">Remote sharing</a></p>
+        </div>
+      </section>
+
+      <!-- Self-hosting -->
+      <section id="self-host" class="section">
+        <div class="wrap split">
+          <div class="split-copy">
+            <p class="kicker">Self-hosting</p>
+            <h2>Run a team server with Docker Compose.</h2>
+            <p>
+              <code>docker/server</code> runs the whole stack on one host, behind Caddy with certificates from
+              Let's Encrypt:
+            </p>
+            <ul class="ticks">
+              <li><strong>Graphit Code</strong>: the web UI and the HTTP MCP endpoint for people and web agents</li>
+              <li><strong>Graphit Broker</strong>: sign-in, grants, models, Hub and the admin console</li>
+              <li><strong>MinIO</strong>: S3 storage, built from its pinned source release</li>
+              <li><strong>An indexing worker</strong>: keeps registered repositories indexed</li>
+            </ul>
+            <p class="muted">Images: <code>ghcr.io/graphit-labs/graphit-code</code> and <code>ghcr.io/graphit-labs/graphit-broker</code>.</p>
+            <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md#run-a-shared-server-with-docker-compose">Run a shared server</a>
+          </div>
+          <div class="code-card" data-copy-root>
+            <div class="code-head"><span>Shell</span><button class="copy" type="button" data-copy-target>Copy</button></div>
+<pre><code>cd docker/server
+cp .env.example .env        # three DNS names and secrets
+# Broker config, signing key and first admin: see the guide
+docker compose up -d caddy minio broker
+# then https://$BROKER_HOST/admin/ for people and access
+docker compose up -d graphit graphit-worker</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Install -->
+      <section id="install" class="section section-alt">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="kicker">Install</p>
+            <h2>Up and running in three commands.</h2>
+            <p>
+              Release <a href="https://github.com/graphit-labs/graphit-code/releases">v0.1.0 on GitHub Releases</a>
+              has builds for Linux x86-64, macOS Apple Silicon and Windows x86-64. The installer verifies the checksum
+              and installs <code>graphit</code>, <code>graphit-model-server</code> and their runtime together.
+            </p>
+          </div>
+          <ol class="steps">
+            <li>
+              <h3>Install</h3>
+              <div class="code-card" data-copy-root>
+                <div class="code-head"><span>Linux and macOS</span><button class="copy" type="button" data-copy-target>Copy</button></div>
+<pre><code>curl -fsSL https://raw.githubusercontent.com/graphit-labs/graphit-code/main/install.sh | sh</code></pre>
+              </div>
+              <div class="code-card" data-copy-root>
+                <div class="code-head"><span>Windows PowerShell</span><button class="copy" type="button" data-copy-target>Copy</button></div>
+<pre><code>irm https://raw.githubusercontent.com/graphit-labs/graphit-code/main/install.ps1 | iex</code></pre>
+              </div>
+              <p class="muted">Add the folder it reports to your <code>PATH</code>. Update later with <code>graphit self-update</code>.</p>
+            </li>
+            <li>
+              <h3>Initialize a project</h3>
+              <div class="code-card" data-copy-root>
+                <div class="code-head"><span>Shell</span><button class="copy" type="button" data-copy-target>Copy</button></div>
+<pre><code>cd your-project
+graphit init --agent claude   # or codex, cursor, copilot, …</code></pre>
+              </div>
+              <p class="muted">
+                Creates <code>.graphit/project.json</code>, starts the daemon, begins indexing and writes the agent's
+                integration. With a team Broker: <code>graphit init --broker https://broker.example.com</code>.
+              </p>
+            </li>
+            <li>
+              <h3>Ask your agent</h3>
+              <div class="code-card" data-copy-root>
+                <div class="code-head"><span>Shell</span><button class="copy" type="button" data-copy-target>Copy</button></div>
+<pre><code>graphit daemon status
+graphit ui                    # open the web UI</code></pre>
+              </div>
+              <p class="muted">Open a new agent session in the project and ask about your code, or try Live search in the UI.</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- Docs -->
+      <section id="docs" class="section">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="kicker">Documentation</p>
+            <h2>Read more.</h2>
+          </div>
+          <ul class="doc-links">
+            <li><a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/getting-started.md"><strong>Getting started</strong><span>Install, initialize, check it works</span></a></li>
+            <li><a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/agents-integration.md"><strong>Agent integration</strong><span>What each of the 27 agents gets</span></a></li>
+            <li><a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/daemon-and-ui.md"><strong>Daemon and web UI</strong><span>Now, Live search, Status and more</span></a></li>
+            <li><a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/languages-and-parsers.md"><strong>Languages and parsers</strong><span>Parsers and SCIP indexers</span></a></li>
+            <li><a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/remote-sharing.md"><strong>Remote sharing</strong><span>Broker, S3, HTTP MCP, containers</span></a></li>
+            <li><a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/mcp_tools_reference.md"><strong>MCP tools</strong><span>The agent tools, with examples</span></a></li>
+            <li><a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/reference/cli.md"><strong>CLI reference</strong><span>Every command, by purpose</span></a></li>
+            <li><a href="https://github.com/graphit-labs/graphit-code/tree/main/docs"><strong>All documentation</strong><span>Guides, reference, architecture</span></a></li>
+          </ul>
+        </div>
       </section>
     </main>
-    <footer class="wrap">
-      <a class="brand" href="#top"
-        ><img src="assets/logo.svg" width="28" height="28" alt="" /><strong
-          >Graphit</strong
-        ></a
-      ><span>Engineering discipline for AI development.</span>
-      <div>
-        <a href="https://github.com/graphit-labs/graphit-code">Source code</a
-        ><span>© <span id="year">2026</span> Graphit Labs</span>
+
+    <footer class="site-footer">
+      <div class="wrap footer-inner">
+        <div class="brand brand-footer">
+          <img src="assets/logo.svg" width="24" height="24" alt="" />
+          <span>Graphit Code</span>
+        </div>
+        <p class="muted">Open source under the MIT License. Under active development: use the docs of the release you run.</p>
+        <nav class="footer-nav" aria-label="Footer">
+          <a href="https://github.com/graphit-labs/graphit-code">Repository</a>
+          <a href="https://github.com/graphit-labs/graphit-code/releases">Releases</a>
+          <a href="https://github.com/graphit-labs/graphit-broker">Graphit Broker</a>
+          <a href="https://github.com/graphit-labs/graphit-code/blob/main/CONTRIBUTING.md">Contributing</a>
+          <a href="https://github.com/sponsors/lainosantos">Sponsor</a>
+        </nav>
       </div>
     </footer>
   </body>

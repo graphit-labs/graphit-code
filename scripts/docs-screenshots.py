@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Documentation screenshots of the web UIs, taken from the invented Aster Delivery project.
 
-    scripts/docs-screenshots.py demo <dir>           # write the demo project and commit it
-    scripts/docs-screenshots.py seed <dir>           # add its session, tasks, notes and memories
-    scripts/docs-screenshots.py capture --code URL [--broker URL] [--out docs/site/assets]
+    scripts/docs-screenshots.py demo <dir>       # write the demo project and commit it
+    scripts/docs-screenshots.py seed <dir>       # add its session, tasks, notes and memories
+    scripts/docs-screenshots.py teammate <dir>   # a second person's session, for Now
+    scripts/docs-screenshots.py capture --code URL [--live URL] [--broker URL] [--out docs/site/assets]
 
-Run `seed` and the daemon with a scratch HOME so your own Graphit data stays untouched:
-`graphit init --agent claude` in the demo folder, then `graphit daemon foreground` there.
-For the Broker shot, sign in to a Broker with Aster-themed projects and grants and set
-BROKER_USER, BROKER_PASSWORD and BROKER_TOTP_SECRET. Needs Python Playwright with Chromium.
+Run every daemon with a scratch HOME (and DBUS_SESSION_BUS_ADDRESS pointing nowhere) so your own
+Graphit data and services stay untouched. The full set needs:
+- a Broker with storage, presence and indexing, people in one team with a grant on the project, and an
+  indexing worker that published the demo's branches (Hub and Repositories shots);
+- the --code daemon signed in to that Broker on the demo, and a teammate's installation on the same
+  branch that ran `teammate` (Now); set CODE_USER, CODE_PASSWORD and CODE_TOTP_SECRET to sign in to
+  the UI and TEAMMATE to the teammate's display name;
+- a --live daemon (local provider is fine) whose default agent CLI answers Live search;
+- BROKER_USER, BROKER_PASSWORD and BROKER_TOTP_SECRET for the console shots.
+Without TEAMMATE the Now and Hub shots are skipped. Needs Python Playwright with Chromium.
 """
 import argparse
 import base64
@@ -233,7 +240,7 @@ def demo(directory: pathlib.Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     git = ["git", "-C", str(directory), "-c", "user.name=Aster Demo", "-c", "user.email=demo@aster.invalid"]
-    subprocess.run(["git", "init", "-q", str(directory)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(directory)], check=True)
     subprocess.run([*git, "add", "-A"], check=True)
     subprocess.run([*git, "commit", "-qm", "Aster Delivery demo"], check=True)
 
@@ -319,30 +326,85 @@ def seed(directory: pathlib.Path) -> None:
 
 
 def totp(secret: str, now: float | None = None) -> str:
-    key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+    key = base64.b32decode(secret.upper().replace(" ", "") + "=" * (-len(secret.replace(" ", "")) % 8))
     digest = hmac.new(key, struct.pack(">Q", int((now or time.time()) // 30)), hashlib.sha1).digest()
     offset = digest[-1] & 0x0F
     return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
-def capture(code: str, broker: str | None, out: pathlib.Path) -> None:
+def fresh_totp(secret: str) -> str:
+    """A code from a time step no earlier sign-in used: the Broker refuses a replayed code."""
+    time.sleep(30.5 - time.time() % 30)
+    return totp(secret)
+
+
+def teammate(directory: pathlib.Path) -> None:
+    """A second person's session, for *Working now* on the Now page: run it in their checkout."""
+    def save(*args: str) -> str:
+        return record_id(graphit(directory, "task", "save", *args))
+
+    ses = save("--kind", "session", "--title", "Document the refund flow",
+               "--description", "Support asks how refunds reach the warehouse. Write it down next to the "
+               "fulfillment contract.",
+               "--strategy", "Read Cancel and the events it publishes, then write the page and link it from the runbook.")
+    t1 = save("--kind", "task", "--session-id", ses, "--title", "Write docs/refunds.md from Order.Cancel",
+              "--priority", "1", "--description", "Cover the refund call, OrderCancelled and what the warehouse does.",
+              "--acceptance", "Every step names the code it comes from")
+    save("--kind", "task", "--session-id", ses, "--title", "Link refunds from the payment timeouts runbook",
+         "--priority", "3", "--description", "Support reads the runbook first.",
+         "--acceptance", "The runbook links the refunds page")
+    for record in (ses, t1):
+        graphit(directory, "task", "save", "--id", record, "--status", "in_progress")
+    graphit(directory, "task", "note", ses, "Cancel refunds first and publishes OrderCancelled only after the refund "
+            "succeeds.", "--kind", "progress", "--next-step", "Ask the warehouse team how OrderCancelled is consumed.")
+
+
+LIVE_QUESTION = "Why can a checkout retry never charge a customer twice?"
+
+
+def capture(code: str, live: str, broker: str | None, out: pathlib.Path) -> None:
     import os
-    from playwright.sync_api import sync_playwright
+    import re
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 
     def shot(page, name: str) -> None:
-        page.wait_for_load_state("networkidle")
+        try:  # Now and Live keep a stream open, so the network never goes idle there.
+            page.wait_for_load_state("networkidle", timeout=5_000)
+        except PlaywrightTimeout:
+            pass
         page.evaluate("document.fonts.ready")
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(600)
         page.screenshot(path=str(out / name), type="jpeg", quality=88)
         print("wrote", out / name)
 
+    def broker_form(page, user: str, password: str, secret: str, code_label: str) -> None:
+        page.get_by_label("Username").fill(user)
+        page.get_by_label("Password").fill(password)
+        page.keyboard.press("Enter")
+        page.get_by_label(code_label).fill(fresh_totp(secret))
+        page.keyboard.press("Enter")
+
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        context = browser.new_context(viewport={"width": 1600, "height": 1100}, color_scheme="light",
-                                      locale="en-US", reduced_motion="reduce")
-        # Text search, so the shot does not depend on an embedding model being installed.
-        context.add_init_script("localStorage.setItem('graphit.code.search', JSON.stringify({mode: 'fts'}))")
-        page = context.new_page()
+
+        def new_page():
+            context = browser.new_context(viewport={"width": 1600, "height": 1100}, color_scheme="light",
+                                          locale="en-US", reduced_motion="reduce")
+            # Text search, so the shots do not depend on an embedding model being installed.
+            context.add_init_script("localStorage.setItem('graphit.code.search', JSON.stringify({mode: 'fts'}))")
+            return context.new_page()
+
+        page = new_page()
+        page.goto(f"{code}/now")
+        sign_in = page.get_by_role("button", name=re.compile("^Sign in with"))
+        page.get_by_role("link", name="Now").or_(sign_in).first.wait_for()
+        if sign_in.count():
+            # A daemon on a Broker: sign in as CODE_USER through the Broker's page.
+            sign_in.first.click()
+            broker_form(page, os.environ["CODE_USER"], os.environ["CODE_PASSWORD"], os.environ["CODE_TOTP_SECRET"],
+                        "Verification code")
+            page.wait_for_url(f"{code}/**")
+            page.get_by_role("link", name="Now").first.wait_for()
 
         page.goto(f"{code}/code?q=Checkout")
         page.get_by_text("Checkout", exact=True).first.click()
@@ -358,15 +420,37 @@ def capture(code: str, broker: str | None, out: pathlib.Path) -> None:
         page.get_by_text("Retry checkout on payment timeouts", exact=True).first.click()
         page.get_by_text("Add bounded retries to RetryCheckout", exact=True).first.click()
         page.get_by_text("Done when", exact=False).first.wait_for()
+        page.get_by_role("dialog").get_by_text("Make order drafts idempotent on CartID").wait_for()
         shot(page, "code-evidence.jpg")
 
+        if os.environ.get("TEAMMATE"):
+            # Now, with another person's installation working on the same project.
+            page.goto(f"{code}/now")
+            page.get_by_text(os.environ["TEAMMATE"]).first.wait_for(timeout=60_000)
+            shot(page, "code-now.jpg")
+
+            # The Hub catalogue, with the branches an indexing worker published.
+            page.goto(f"{code}/hub")
+            page.get_by_text("Branch main at").first.click()
+            page.get_by_placeholder("Search symbols and files").fill("RetryCheckout")
+            page.get_by_role("button", name=re.compile("RetryCheckout")).first.click()
+            page.get_by_text("func RetryCheckout").first.wait_for()
+            shot(page, "code-hub.jpg")
+
+        # Live search runs the daemon's default agent CLI.
+        live_page = page if live == code else new_page()
+        live_page.goto(f"{live}/live")
+        live_page.get_by_label("Question").fill(LIVE_QUESTION)
+        live_page.get_by_role("button", name="Search", exact=True).click()
+        live_page.get_by_role("link", name="Order fulfillment contract").first.wait_for(timeout=120_000)
+        live_page.mouse.move(0, 0)
+        shot(live_page, "code-live.jpg")
+
         if broker:
+            page = new_page()
             page.goto(f"{broker}/admin/")
-            page.get_by_label("Username").fill(os.environ["BROKER_USER"])
-            page.get_by_label("Password").fill(os.environ["BROKER_PASSWORD"])
-            page.keyboard.press("Enter")
-            page.get_by_label("6-digit code").fill(totp(os.environ["BROKER_TOTP_SECRET"]))
-            page.keyboard.press("Enter")
+            broker_form(page, os.environ["BROKER_USER"], os.environ["BROKER_PASSWORD"], os.environ["BROKER_TOTP_SECRET"],
+                        "6-digit code")
             page.wait_for_url("**/admin/projects")
             page.goto(f"{broker}/admin/access")
             page.get_by_role("heading", name="Access").wait_for()
@@ -375,16 +459,22 @@ def capture(code: str, broker: str | None, out: pathlib.Path) -> None:
             page.get_by_role("combobox", name="Project").click()
             page.get_by_role("option", name="aster-delivery").click()
             shot(page, "broker-access.jpg")
+
+            page.goto(f"{broker}/admin/repositories")
+            page.get_by_text("aster-delivery").first.click()
+            page.get_by_text("retry-jitter").first.wait_for()
+            shot(page, "broker-repositories.jpg")
         browser.close()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("demo", "seed"):
+    for name in ("demo", "seed", "teammate"):
         commands.add_parser(name).add_argument("dir", type=pathlib.Path)
     cap = commands.add_parser("capture")
     cap.add_argument("--code", required=True, help="Graphit UI base URL, for example http://127.0.0.1:8100")
+    cap.add_argument("--live", help="Graphit UI base URL for Live search (default: --code)")
     cap.add_argument("--broker", help="Broker base URL")
     cap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("docs/site/assets"))
     args = parser.parse_args()
@@ -392,8 +482,11 @@ def main() -> None:
         demo(args.dir)
     elif args.command == "seed":
         seed(args.dir)
+    elif args.command == "teammate":
+        teammate(args.dir)
     else:
-        capture(args.code.rstrip("/"), args.broker and args.broker.rstrip("/"), args.out)
+        code = args.code.rstrip("/")
+        capture(code, (args.live or code).rstrip("/"), args.broker and args.broker.rstrip("/"), args.out)
 
 
 if __name__ == "__main__":

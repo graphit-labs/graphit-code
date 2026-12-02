@@ -79,6 +79,8 @@ version), from the version you read in place, or from an installed context. A re
 your Broker but not installed here is read in place, without installing it. An agent connected over
 MCP can run the same job itself with the `live-search` prompt.
 
+![Live search: the agent's steps through code, docs, memory and tasks, then an answer with linked sources](../site/assets/code-live.jpg)
+
 The UI shows only what this daemon offers: Hub and Ask appear with a Broker account, and Status
 shows indexing and models for local daemons. It works offline, in English and Brazilian Portuguese
 (*Preferences* in the header), in light and dark themes, and from phone to wide screens.
@@ -106,6 +108,8 @@ an installation that is no longer online is not listed (it stays under *Active s
 shows the tasks done, the task in progress and, when the session's record is readable here, the latest
 progress note and next step. It updates without a reload (*Live*, or *Reconnecting…* after a
 dropped connection) and an entry goes away when its session ends or its daemon stops.
+
+![Now with a Broker account: your agents' sessions under You, and a teammate's under Others, by name](../site/assets/code-now.jpg)
 
 The stream behind it is `POST /api/now/web/subscribe` (JSON lines). Besides the snapshot, each
 line carries `viewer` (this installation's instance id and the signed-in user's actor) and

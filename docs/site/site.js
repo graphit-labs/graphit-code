@@ -1,18 +1,5 @@
-const root = document.documentElement;
-try {
-  const stored = localStorage.getItem("graphit-site-theme");
-  if (stored === "light" || stored === "dark") root.dataset.theme = stored;
-} catch {
-  /* Local theme remains usable without storage. */
-}
-document.querySelector("#theme-toggle")?.addEventListener("click", () => {
-  root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
-  try {
-    localStorage.setItem("graphit-site-theme", root.dataset.theme);
-  } catch {
-    /* Optional persistence. */
-  }
-});
+// Graphit Code site: mobile menu, copy buttons and the web UI tour tabs. The page works without it.
+
 const menu = document.querySelector("#menu-toggle");
 const nav = document.querySelector("#site-nav");
 const closeMenu = () => {
@@ -21,77 +8,63 @@ const closeMenu = () => {
 };
 menu?.addEventListener("click", () => {
   const open = nav?.classList.toggle("is-open");
-  menu.setAttribute("aria-expanded", String(!!open));
+  menu.setAttribute("aria-expanded", String(Boolean(open)));
 });
-nav
-  ?.querySelectorAll("a")
-  .forEach((link) => link.addEventListener("click", closeMenu));
+nav?.querySelectorAll("a").forEach((link) => link.addEventListener("click", closeMenu));
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && nav?.classList.contains("is-open")) {
     closeMenu();
     menu?.focus();
   }
 });
-function wireTabs(containerSelector, tabSelector) {
-  const container = document.querySelector(containerSelector);
-  const tabs = [...(container?.querySelectorAll(tabSelector) || [])];
-  const activate = (tab) =>
+
+// Copy buttons: data-copy holds the text, or data-copy-target copies the block's <pre>.
+document.querySelectorAll(".copy").forEach((button) => {
+  const label = button.textContent;
+  button.addEventListener("click", async () => {
+    const text = button.dataset.copy ?? button.closest("[data-copy-root]")?.querySelector("pre")?.innerText ?? "";
+    try {
+      await navigator.clipboard.writeText(text.trim());
+      button.textContent = "Copied";
+      button.classList.add("is-done");
+    } catch {
+      button.textContent = "Select and copy";
+    }
+    setTimeout(() => {
+      button.textContent = label;
+      button.classList.remove("is-done");
+    }, 1800);
+  });
+});
+
+// Tabs (WAI-ARIA pattern): click, or arrow keys, Home and End.
+document.querySelectorAll('[role="tablist"]').forEach((list) => {
+  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  const select = (tab, focus) => {
     tabs.forEach((item) => {
-      const selected = item === tab;
-      item.setAttribute("aria-selected", String(selected));
-      item.tabIndex = selected ? 0 : -1;
-      item.classList.toggle("is-active", selected);
+      const on = item === tab;
+      item.setAttribute("aria-selected", String(on));
+      item.tabIndex = on ? 0 : -1;
       const panel = document.getElementById(item.getAttribute("aria-controls"));
-      if (panel) {
-        panel.hidden = !selected;
-        panel.classList.toggle("is-active", selected);
+      if (panel) panel.hidden = !on;
+    });
+    if (focus) tab.focus();
+  };
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => select(tab, false));
+    tab.addEventListener("keydown", (event) => {
+      const next = {
+        ArrowRight: tabs[(index + 1) % tabs.length],
+        ArrowDown: tabs[(index + 1) % tabs.length],
+        ArrowLeft: tabs[(index - 1 + tabs.length) % tabs.length],
+        ArrowUp: tabs[(index - 1 + tabs.length) % tabs.length],
+        Home: tabs[0],
+        End: tabs[tabs.length - 1],
+      }[event.key];
+      if (next) {
+        event.preventDefault();
+        select(next, true);
       }
     });
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => activate(tab));
-    tab.addEventListener("keydown", (event) => {
-      if (
-        ![
-          "ArrowLeft",
-          "ArrowRight",
-          "ArrowUp",
-          "ArrowDown",
-          "Home",
-          "End",
-        ].includes(event.key)
-      )
-        return;
-      event.preventDefault();
-      const next =
-        event.key === "Home"
-          ? 0
-          : event.key === "End"
-            ? tabs.length - 1
-            : (index +
-                (["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : -1) +
-                tabs.length) %
-              tabs.length;
-      activate(tabs[next]);
-      tabs[next].focus();
-    });
   });
-}
-wireTabs(".install-console", ".install-tab");
-wireTabs(".adoption-layout", '[role="tab"]');
-document.querySelectorAll(".copy-button").forEach((button) =>
-  button.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(
-        button.parentElement.querySelector("code")?.textContent || "",
-      );
-      button.textContent = "Copied";
-      setTimeout(() => {
-        button.textContent = "Copy";
-      }, 1600);
-    } catch {
-      button.textContent = "Select text to copy";
-    }
-  }),
-);
-const year = document.querySelector("#year");
-if (year) year.textContent = String(new Date().getFullYear());
+});

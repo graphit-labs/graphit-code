@@ -107,10 +107,14 @@ compares the key sets). `make ui` writes the single self-contained
 change, CI rebuilds it and fails on a difference. Visual rules: [design
 system](../specs/design_system.md).
 
-The screenshots in `docs/site/assets` come from the invented Aster Delivery project:
-`scripts/docs-screenshots.py demo <dir>` writes it, `seed <dir>` adds its session, tasks and
-memories through the `graphit` CLI, and `capture --code <url> [--broker <url>]` takes them at
-1600×1100 with Playwright. Use a scratch `HOME` so your own Graphit data stays out of them.
+The screenshots in `docs/site/assets` (the site, the README and the guides use them) come from the
+invented Aster Delivery project: `scripts/docs-screenshots.py demo <dir>` writes it, `seed <dir>` adds
+its session, tasks and memories through the `graphit` CLI, `teammate <dir>` adds a second person's
+session, and `capture --code <url> [--live <url>] [--broker <url>]` takes them at 1600×1100 with
+Playwright. The Now, Hub and Repositories shots need a Broker with storage, a teammate's installation
+and an indexing worker; Live search needs a default agent CLI on the daemon's `PATH`. The script's
+header lists what each shot needs. Run every daemon with a scratch `HOME` and
+`DBUS_SESSION_BUS_ADDRESS` pointing nowhere, so your own Graphit data and services stay out of them.
 
 ## Repository Git hooks
 

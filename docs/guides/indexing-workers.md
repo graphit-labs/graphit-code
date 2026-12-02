@@ -51,6 +51,8 @@ author is the Broker's bot, `graphit-indexer`.
   latest snapshot (`main@<sha12>`), *updating* while AST and Knowledge differ, its older
   snapshots, and **Make latest** to roll a branch back.
 
+![A repository in the Broker console: two indexed branches with their published snapshots and the jobs that made them](../site/assets/broker-repositories.jpg)
+
 ## Which daemons run jobs
 
 A worker is signed in like a shared server: the installation's one provider is the Broker, and

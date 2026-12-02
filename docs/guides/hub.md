@@ -117,6 +117,8 @@ your account's; you never type a provider or a producer ID.
   guided upload of a ready package: a `.zip` for FILE kinds, or an exported `.ast` / `.knowledge`
   file.
 
+![Hub Find: code indexes and docs published per branch, with a function read in place from the Broker](../site/assets/code-hub.jpg)
+
 Publishing and unpublishing from the web act with the daemon's authority, so the daemon's owner
 must name the account a Hub administrator: an entry `{provider, issuer, subject, scopes:
 ["project"]}` under `web_hub_administrators` in the daemon's `auth.json` (restart the daemon after
