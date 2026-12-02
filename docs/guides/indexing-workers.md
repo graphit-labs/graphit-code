@@ -25,6 +25,21 @@ Each publish moves the artifact's `latest` to the new snapshot. Knowledge is pub
 then AST. Snapshots carry the tags `auto-indexed`, `branch:<name>` and `commit:<sha>`, and the
 author is the Broker's bot, `graphit-indexer`.
 
+- **Retention.** After publishing, the worker keeps the newest `retain` snapshots (the Broker's
+  `retain_snapshots`, 3) plus `latest` and unpublishes older ones from the catalogue
+  (`graphit hub unpublish --retain N`). Payloads stay in storage for installed contexts.
+- **Resets.** When a branch's head is a snapshot the catalogue still holds (the branch was reset
+  to an older commit), the worker only moves `latest` back to it
+  (`graphit hub set-latest`), without indexing again.
+- **Retirement.** When a branch is deleted or loses its marker, the Broker sends a `retire` job:
+  the worker unpublishes every version of both artifacts (`graphit hub unpublish
+  --all-versions`).
+- **The project name.** Only the default branch writes the Hub project's metadata (its name);
+  other branches publish with `--skip-project-metadata`.
+- The Hub page groups these artifacts under the project as **Branches**: each branch with its
+  latest snapshot (`main@<sha12>`), *updating* while AST and Knowledge differ, its older
+  snapshots, and **Make latest** to roll a branch back.
+
 ## Which daemons run jobs
 
 A daemon runs indexing jobs only when **both**:
@@ -85,7 +100,10 @@ installations that never appear in its UI or inventory. Prefer a dedicated worke
    deploy key belongs to exactly one repository; GitLab can enable one deploy key on several
    projects.
 
-Every worker must be able to read every repository registered in the Broker.
+**Which repositories a worker gets.** `indexing.allowed_hosts` is also the list of Git hosts the
+worker tells the Broker it can reach: the Broker leases it only jobs of repositories on those
+hosts. Leave it empty and the worker gets every repository, so it must be able to read all of
+them.
 
 ### With Docker Compose
 
@@ -107,8 +125,22 @@ docker compose up -d graphit-worker
 ```
 
 OpenSSH refuses a key that group or others can read; the worker reports that as
-`ssh_key_permissions`. The service's health check tests that the worker reached the Broker in
-the last few minutes.
+`ssh_key_permissions`. The service's health check runs `graphit daemon status`, which in worker
+mode reports when the worker last reached the Broker (below).
+
+### Health
+
+`graphit daemon status` reports the worker. A dedicated worker has no listener, so its status is
+the worker's alone, and it exits non-zero when the worker has not reached the Broker for two
+minutes:
+
+```json
+{"state":"running","mode":"worker","indexing_worker":{"worker_id":"worker-01j…","pid":12,
+ "last_contact_age_seconds":7,"healthy":true,"work_dir":"/home/graphit/.graphit/indexing"}}
+```
+
+A daemon that runs jobs beside its projects adds the same `indexing_worker` object to its normal
+status.
 
 ## How a worker runs Git
 
@@ -143,7 +175,7 @@ indexing.work_dir/            (default <installation>/indexing)
   jobs/<job>/src/             the job's commit, on its branch (removed after the job)
   jobs/<job>/state/           the job's own installation (removed after the job)
   worker.json                 the worker ID, stable across restarts
-  health                      touched after each lease poll and heartbeat
+  health                      the last lease poll or heartbeat that reached the Broker
 ```
 
 - A **probe** reads the default branch (`git ls-remote --symref`) and its marker.
@@ -158,17 +190,41 @@ indexing.work_dir/            (default <installation>/indexing)
   (it never appears in the Broker's inventory or Now), so Knowledge and AST embeddings go
   through the Broker's `/v1/embeddings` when its discovery document advertises embeddings;
   without them the job indexes without vectors and reports `"embeddings":"none"`. The job
-  daemon's `PATH` holds only `git` and `graphit`, so it runs no SCIP (Docker) or other tools, and
-  task, memory, agent, hooks and Dream modules are off. When indexing is done the worker checks
-  the branch head again, then publishes Knowledge and AST with the job token.
+  daemon's `PATH` holds only `git` and `graphit`, SCIP is off by configuration
+  (`ast.scip.enabled: false`, whatever is on `PATH`), and task, memory, agent, hooks and Dream
+  modules are off. When indexing is done the worker checks the branch head again, then publishes
+  Knowledge and AST with the job token, and applies retention.
+- **The repository's project settings.** A job honours only these settings from the checkout's
+  `.graphit/project.json`: `knowledge.docs_dir`, `knowledge.include_readme`,
+  `knowledge.extensions`, `ast.grammar`, `ast.grammars_whitelist`, `ast.grammars_blacklist`,
+  `ast.queries_dir`, `ast.index_docs` and `ast.index_source`. Everything else is dropped before the
+  job daemon starts, including `ast.scip.*` (so no Docker image a repository names ever runs),
+  modules, models and `githooks`.
+- **`retire` and `prune` jobs** start a job daemon on an empty directory with the job token and
+  edit the two catalogues through it; nothing is fetched.
 - Fetches are limited by `indexing.cache.fetch_timeout` and `indexing.cache.max_fetch_bytes`
-  (the clone's growth). After a scan the least recently used clones that no job holds are
+  (the clone's growth): a watchdog measures the clone every two seconds while git runs and stops
+  a fetch that grows it past the limit, and the size is checked again when git ends. After a scan the least recently used clones that no job holds are
   removed until the cache fits `indexing.cache.max_bytes` and `max_repositories`. A broken clone
   is deleted and cloned again once.
 - The worker renews its lease every quarter of the Broker's lease time. If the Broker answers
   that the lease is lost or the job was cancelled, the worker stops the job.
 - On shutdown the worker stops leasing and lets running jobs finish; a job that cannot finish
   loses its lease, and the Broker requeues it.
+
+## Checking it end to end
+
+`scripts/check-indexing-containers.sh` runs the whole flow on one machine: an OpenSSH Git server
+and MinIO in containers built from the pinned `debian:trixie-slim` base, a Broker and a worker as
+local processes, and a fake GitLab API. It registers a repository (the Broker creates its webhook
+through the API), indexes two branches, sends GitLab-signed pushes, checks retention, a reset
+that only moves `latest`, secret rotation with its grace window, a deleted branch's retirement,
+worker health and host routing, then removes everything it created (`gt-idx-*` only):
+
+```bash
+BROKER_BIN=…/graphit-broker GRAPHIT_BIN=target/debug/graphit \
+  EMBEDDINGS_BUNDLE=…/gemma scripts/check-indexing-containers.sh
+```
 
 ## Settings
 
@@ -184,4 +240,6 @@ See the `indexing.*` keys in [Configuration keys](../reference/configuration-key
 | `repository_not_found` | Wrong URL, or the key cannot see the repository |
 | `fetch_too_large` | The fetch grew the clone by more than `indexing.cache.max_fetch_bytes` |
 | `index_failed`, `index_timeout`, `job_daemon_failed` | Indexing failed; the job's log tail in the console has the job daemon's last lines |
-| `publish_failed` | The Hub publication was refused, for example by the bot's grant |
+| `publish_failed` | The Hub publication (or moving `latest`) was refused, for example by the bot's grant |
+| `unpublish_failed` | A `retire` or `prune` job could not edit the catalogue; after an index job, retention failures only queue a `prune` job |
+| `marker_invalid` | The checkout's `.graphit/project.json` could not be read to filter its settings |

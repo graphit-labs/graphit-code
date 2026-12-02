@@ -3013,6 +3013,38 @@ fn daemon_service_dispatch(
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     use graphit_app::daemon_launcher::Outcome;
     let config = daemon_global_config(installation, &variables, inline)?;
+    // Status also reports the indexing worker: its last contact with the Broker.
+    let worker = if matches!(command, ServiceCommand::Status) {
+        let home = variables
+            .iter()
+            .find(|(name, _)| name == "HOME")
+            .map(|(_, value)| std::path::PathBuf::from(value))
+            .unwrap_or_else(|| installation.root().to_owned());
+        graphit_app::indexing_worker::health(&config, installation, &home)?
+    } else {
+        None
+    };
+    if let Some(worker) = &worker
+        && graphit_app::indexing_worker::worker_mode(&config, false)?
+    {
+        // A dedicated worker has no listener: its health is the whole status.
+        let healthy = worker["healthy"].as_bool().unwrap_or(false);
+        let mut output = presentation::stdout();
+        serde_json::to_writer(
+            &mut output,
+            &serde_json::json!({
+                "state": if healthy { "running" } else { "stale" },
+                "mode": "worker",
+                "indexing_worker": worker,
+            }),
+        )?;
+        writeln!(output)?;
+        return Ok(if healthy {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     let policy = HubResourcePolicy::resolve(&config)?;
     let cancellation = cancellation()?;
     let original = policy.request_context(Instant::now(), &cancellation)?;
@@ -3032,6 +3064,10 @@ fn daemon_service_dispatch(
         }
         Outcome::Running(reply) => {
             let mut output = presentation::stdout();
+            let mut reply = serde_json::to_value(&reply)?;
+            if let (Some(worker), Some(fields)) = (worker, reply.as_object_mut()) {
+                fields.insert("indexing_worker".into(), worker);
+            }
             serde_json::to_writer(&mut output, &reply)?;
             writeln!(output)?;
             ExitCode::SUCCESS

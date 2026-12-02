@@ -1507,6 +1507,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "graphit_hub_publish_file",
     "graphit_hub_publish_native",
     "graphit_hub_unpublish",
+    "graphit_hub_set_latest",
     "graphit_hub_install_local",
     "graphit_hub_install_native",
     "graphit_hub_sync",
@@ -1880,7 +1881,7 @@ impl SourceServer {
         if call.name == remote_hub_catalog::TOOL || call.name == remote_hub_catalog::SEARCH_TOOL {
             return Ok(remote_hub_catalog::call(self, call, context).await.into());
         }
-        if call.name == hub_unpublish::TOOL {
+        if call.name == hub_unpublish::TOOL || call.name == hub_unpublish::SET_LATEST_TOOL {
             return Ok(hub_unpublish::call(self, call, context).await.into());
         }
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]

@@ -67,7 +67,12 @@ impl SourceServer {
             &current,
         )
         .await?;
-        let response = json!({"status":"unpublished","retraction":&receipt});
+        let status = if input.target.sets_latest() {
+            "latest_set"
+        } else {
+            "unpublished"
+        };
+        let response = json!({"status":status,"retraction":&receipt});
         if let Err(cause) = current() {
             return Err(io::Error::new(
                 cause.kind(),

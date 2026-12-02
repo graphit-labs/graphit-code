@@ -33,9 +33,10 @@ import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/components/ui/toast'
 import { errorMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
+import { Branches } from './Branches'
 import { FileView } from './FileView'
 import { BindingSelect, KindBadge, KindIcon } from './kinds'
-import { publishError, useBinding } from './lib'
+import { groupBranches, isBranch, publishError, useBinding } from './lib'
 
 /**
  * Share: what this project publishes on the Broker, the resources it maintains that can be
@@ -67,46 +68,54 @@ function Published() {
   const scope = useProjectScope()
   const project = useProject()
   const catalogue = useCatalogue()
-  const own = catalogue.listings.filter((l) => l.producer === scope?.project_id)
+  const mine = catalogue.listings.filter((l) => l.producer === scope?.project_id)
+  // Branches indexed from the repository are listed by branch, below the other artifacts.
+  const own = mine.filter((l) => !isBranch(l))
+  const branches = groupBranches(mine)
   return (
-    <section aria-labelledby="hub-published" className="grid gap-3">
-      <div>
-        <SectionTitle id="hub-published" count={catalogue.pending ? null : own.length}>
-          {t('hub.share.published', { project: project?.name ?? '' })}
-        </SectionTitle>
-        <p className="text-sm text-fg-muted">{t('hub.share.publishedHint')}</p>
-      </div>
-      {catalogue.pending && own.length === 0 ? (
-        <SkeletonList rows={2} label={t('common.loading')} />
-      ) : catalogue.publishers.isError ? (
-        <ErrorState message={errorMessage(catalogue.publishers.error, t)} onRetry={() => void catalogue.refetch()} retrying={catalogue.fetching} />
-      ) : own.length === 0 ? (
-        <Card>
-          <EmptyState compact icon={<Send />} title={t('hub.share.nothingPublished')} />
-        </Card>
-      ) : (
-        <Card>
-          <ul className="divide-y" aria-label={t('hub.share.publishedList')}>
-            {own.map((listing) => (
-              <li key={listingKey(listing)}>
-                <Link
-                  to={`/hub/catalog?item=${encodeURIComponent(listingKey(listing))}`}
-                  className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-surface-2"
-                >
-                  <KindIcon kind={listing.artifact_type} className="size-4 shrink-0 text-fg-subtle" />
-                  <span className="min-w-0 flex-1 basis-36 truncate font-medium">{listing.name}</span>
-                  <KindBadge kind={listing.artifact_type} />
-                  <span className="text-sm text-fg-muted">
-                    {listing.latest ? t('hub.share.latest', { version: listing.latest }) : t('hub.share.noLatest')} ·{' '}
-                    {t('hub.detail.versions', { count: listing.versions.length })}
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-    </section>
+    <>
+      <section aria-labelledby="hub-published" className="grid gap-3">
+        <div>
+          <SectionTitle id="hub-published" count={catalogue.pending ? null : own.length}>
+            {t('hub.share.published', { project: project?.name ?? '' })}
+          </SectionTitle>
+          <p className="text-sm text-fg-muted">{t('hub.share.publishedHint')}</p>
+        </div>
+        {catalogue.pending && own.length === 0 ? (
+          <SkeletonList rows={2} label={t('common.loading')} />
+        ) : catalogue.publishers.isError ? (
+          <ErrorState message={errorMessage(catalogue.publishers.error, t)} onRetry={() => void catalogue.refetch()} retrying={catalogue.fetching} />
+        ) : own.length === 0 ? (
+          branches.length === 0 && (
+            <Card>
+              <EmptyState compact icon={<Send />} title={t('hub.share.nothingPublished')} />
+            </Card>
+          )
+        ) : (
+          <Card>
+            <ul className="divide-y" aria-label={t('hub.share.publishedList')}>
+              {own.map((listing) => (
+                <li key={listingKey(listing)}>
+                  <Link
+                    to={`/hub/catalog?item=${encodeURIComponent(listingKey(listing))}`}
+                    className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-surface-2"
+                  >
+                    <KindIcon kind={listing.artifact_type} className="size-4 shrink-0 text-fg-subtle" />
+                    <span className="min-w-0 flex-1 basis-36 truncate font-medium">{listing.name}</span>
+                    <KindBadge kind={listing.artifact_type} />
+                    <span className="text-sm text-fg-muted">
+                      {listing.latest ? t('hub.share.latest', { version: listing.latest }) : t('hub.share.noLatest')} ·{' '}
+                      {t('hub.detail.versions', { count: listing.versions.length })}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        )}
+      </section>
+      <Branches branches={branches} own />
+    </>
   )
 }
 

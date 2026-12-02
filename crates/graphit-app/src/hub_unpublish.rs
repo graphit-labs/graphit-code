@@ -1,4 +1,6 @@
-//! Retract catalog references without changing payloads, sources or installations.
+//! Edit a native artifact's catalog without changing payloads, sources or installations:
+//! retract versions (one, all, or all but the newest `keep`) or move `latest` to a version
+//! the catalog already holds (rollback).
 use crate::native_publication::{self, Catalog, CatalogIdentity};
 use crate::native_storage_credentials::BrokerStorage;
 use graphit_core::project_identity::ProjectId;
@@ -41,6 +43,20 @@ pub(crate) enum Target {
         expected_sha256: Option<String>,
     },
     Artifact {},
+    /// Retract every version except the newest `keep` and the current `latest`.
+    Retain {
+        keep: u32,
+    },
+    /// Point `latest` at an existing version; nothing is retracted.
+    Latest {
+        version: String,
+    },
+}
+impl Target {
+    /// Whether this edit only moves `latest` (the set-latest tool) or retracts versions.
+    pub(crate) fn sets_latest(&self) -> bool {
+        matches!(self, Self::Latest { .. })
+    }
 }
 
 fn present_digest<'de, D: serde::Deserializer<'de>>(
@@ -60,6 +76,19 @@ impl Arguments {
         }
         let id = ArtifactId::new(&self.id, policy.projection())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        match &self.target {
+            Target::Retain { keep } if !(1..=1000).contains(keep) => {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Target::Latest { version } => {
+                if version.eq_ignore_ascii_case("latest") {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                ConcreteVersion::new(version, policy.projection())
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            }
+            _ => {}
+        }
         if let Target::Version {
             version,
             expected_sha256,
@@ -126,7 +155,10 @@ pub(crate) struct Input<'a> {
 struct RemainingCatalog {
     targeted_versions: Vec<String>,
     desired_latest: Option<String>,
+    /// The catalog to write; `None` deletes it. Ignored when `unchanged`.
     encoded: Option<Vec<u8>>,
+    /// Nothing to change: the catalog is left as it is.
+    unchanged: bool,
 }
 
 fn remaining_catalog(
@@ -135,49 +167,98 @@ fn remaining_catalog(
     limits: MetadataLimits,
     original: &RequestContext<'_>,
 ) -> io::Result<RemainingCatalog> {
-    let Target::Version {
-        version,
-        expected_sha256,
-    } = target
-    else {
-        let targeted = current
-            .versions()
-            .iter()
-            .map(|item| item.version().as_str().to_owned())
-            .collect();
-        return Ok(RemainingCatalog {
-            targeted_versions: targeted,
-            desired_latest: None,
-            encoded: None,
-        });
+    let current_latest = current.latest().map(ConcreteVersion::as_str);
+    let unchanged = |targeted: Vec<String>| RemainingCatalog {
+        targeted_versions: targeted,
+        desired_latest: current_latest.map(str::to_owned),
+        encoded: None,
+        unchanged: true,
     };
-    let found = current
-        .versions()
-        .iter()
-        .find(|item| item.version().as_str() == version)
-        .ok_or(io::ErrorKind::NotFound)?;
-    if expected_sha256
-        .as_ref()
-        .is_some_and(|hash| *hash != hex::encode(found.hash()))
-    {
-        return Err(io::ErrorKind::AlreadyExists.into());
-    }
-    let targeted = vec![version.clone()];
-    let retained: Vec<_> = current
-        .versions()
-        .iter()
-        .filter(|item| item.version().as_str() != version)
-        .collect();
-    let latest = current
-        .latest()
-        .map(ConcreteVersion::as_str)
-        .filter(|latest| retained.iter().any(|v| v.version().as_str() == *latest))
-        .map(str::to_owned);
+    let (targeted, retained, latest): (Vec<String>, Vec<_>, Option<String>) = match target {
+        Target::Artifact {} => {
+            let targeted = current
+                .versions()
+                .iter()
+                .map(|item| item.version().as_str().to_owned())
+                .collect();
+            return Ok(RemainingCatalog {
+                targeted_versions: targeted,
+                desired_latest: None,
+                encoded: None,
+                unchanged: false,
+            });
+        }
+        Target::Version {
+            version,
+            expected_sha256,
+        } => {
+            let found = current
+                .versions()
+                .iter()
+                .find(|item| item.version().as_str() == version)
+                .ok_or(io::ErrorKind::NotFound)?;
+            if expected_sha256
+                .as_ref()
+                .is_some_and(|hash| *hash != hex::encode(found.hash()))
+            {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let retained: Vec<_> = current
+                .versions()
+                .iter()
+                .filter(|item| item.version().as_str() != version)
+                .collect();
+            let latest = current_latest
+                .filter(|latest| retained.iter().any(|v| v.version().as_str() == *latest))
+                .map(str::to_owned);
+            (vec![version.clone()], retained, latest)
+        }
+        Target::Retain { keep } => {
+            // Publication appends, so the catalog lists versions oldest first.
+            let all = current.versions();
+            let first_kept = all
+                .len()
+                .saturating_sub(usize::try_from(*keep).unwrap_or(usize::MAX));
+            let (retained, retracted): (Vec<_>, Vec<_>) =
+                all.iter().enumerate().partition(|(index, item)| {
+                    *index >= first_kept || Some(item.version().as_str()) == current_latest
+                });
+            if retracted.is_empty() {
+                return Ok(unchanged(Vec::new()));
+            }
+            (
+                retracted
+                    .iter()
+                    .map(|(_, item)| item.version().as_str().to_owned())
+                    .collect(),
+                retained.into_iter().map(|(_, item)| item).collect(),
+                current_latest.map(str::to_owned),
+            )
+        }
+        Target::Latest { version } => {
+            if !current
+                .versions()
+                .iter()
+                .any(|item| item.version().as_str() == version)
+            {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            if current_latest == Some(version.as_str()) {
+                return Ok(unchanged(Vec::new()));
+            }
+            (
+                Vec::new(),
+                current.versions().iter().collect(),
+                Some(version.clone()),
+            )
+        }
+    };
     if retained.is_empty() {
         return Ok(RemainingCatalog {
             targeted_versions: targeted,
             desired_latest: latest,
             encoded: None,
+            unchanged: false,
         });
     }
     let hashes: Vec<_> = retained.iter().map(|v| hex::encode(v.hash())).collect();
@@ -220,6 +301,7 @@ fn remaining_catalog(
         targeted_versions: targeted,
         desired_latest: latest,
         encoded: Some(encoded),
+        unchanged: false,
     })
 }
 
@@ -373,6 +455,7 @@ pub(crate) async fn execute(
         targeted_versions,
         desired_latest,
         encoded,
+        unchanged,
     } = remaining_catalog(&current, &input.arguments.target, limits, original)?;
     let mut receipt = Receipt {
         producer: input.arguments.producer,
@@ -382,6 +465,11 @@ pub(crate) async fn execute(
         desired_latest,
         catalog: "not_attempted",
     };
+    if unchanged {
+        receipt.catalog = "unchanged";
+        check()?;
+        return Ok(receipt);
+    }
     let (stage, result) = match encoded {
         Some(encoded) => (
             "catalog_update",

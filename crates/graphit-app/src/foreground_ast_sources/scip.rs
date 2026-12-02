@@ -349,6 +349,10 @@ impl ScipService {
         cancellation: &Cancellation,
         guard: &impl Fn() -> io::Result<()>,
     ) -> io::Result<Option<ScipOutput>> {
+        // `ast.scip.enabled: false` turns SCIP off whether or not Docker is on PATH.
+        if config.get::<bool>(&ConfigKey::new("ast.scip.enabled")?)? == Some(false) {
+            return Ok(None);
+        }
         let compiler = compiler.into();
         let image = compiler.image(config)?;
         guard()?;

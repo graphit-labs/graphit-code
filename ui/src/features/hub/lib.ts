@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { useInstalledFiles, useInstalledLibraries, useProjectScope, type Listing } from '@/api/hub'
+import { isContext, useInstalledFiles, useInstalledLibraries, useProjectScope, type Listing } from '@/api/hub'
 import { NATIVE_BINDINGS, type NativeBinding } from '@/api/schemas'
 import type { TFunction } from 'i18next'
 import { ApiError } from '@/api/client'
@@ -76,4 +76,72 @@ export function publishError(error: unknown, t: TFunction): string {
 /** The app's scrolling area keeps its offset across Hub views; a new view starts at its top. */
 export function scrollMainToTop() {
   document.getElementById('main')?.scrollTo?.({ top: 0 })
+}
+
+/*
+ * Branches indexed automatically from a repository: one artifact per branch and kind, id
+ * `branch/<branch>`, whose versions are commit snapshots (`<sha12>`, `<sha12>-2` after a forced
+ * rebuild) and whose `latest` is the branch's newest snapshot. The real branch name is in the
+ * `branch:` tag (an id component the Hub refuses is encoded as `x-<base32>`), the commit in the
+ * `commit:` tag of the newest publication.
+ */
+const BRANCH_PREFIX = 'branch/'
+
+export const isBranch = (listing: Listing) => isContext(listing.artifact_type) && listing.id.startsWith(BRANCH_PREFIX)
+
+export type Branch = {
+  /** The shared artifact id, `branch/<component>`. */
+  id: string
+  producer: string
+  name: string
+  ast?: Listing
+  knowledge?: Listing
+  /** Every snapshot of either kind, newest first. */
+  versions: string[]
+  /** Full commit ids named by the tags, to show next to the snapshot they built. */
+  commits: string[]
+}
+
+const tagged = (listing: Listing, prefix: string) => listing.tags.filter((tag) => tag.startsWith(prefix)).map((tag) => tag.slice(prefix.length))
+
+/**
+ * Both kinds list their snapshots oldest first, in publication order. They mostly share them; a
+ * snapshot only one kind has goes right after the one before it in that kind.
+ */
+function mergeVersions(first: string[], second: string[]): string[] {
+  const merged = [...first]
+  second.forEach((version, index) => {
+    if (merged.includes(version)) return
+    merged.splice(index === 0 ? 0 : merged.indexOf(second[index - 1]!) + 1, 0, version)
+  })
+  return merged
+}
+
+/** One entry per branch of a publisher, by name. */
+export function groupBranches(listings: Listing[]): Branch[] {
+  const branches = new Map<string, Branch>()
+  for (const listing of listings) {
+    if (!isBranch(listing)) continue
+    const key = `${listing.producer}/${listing.id}`
+    const branch = branches.get(key) ?? { id: listing.id, producer: listing.producer, name: '', versions: [], commits: [] }
+    branch[listing.artifact_type as 'ast' | 'knowledge'] = listing
+    branches.set(key, branch)
+  }
+  return [...branches.values()]
+    .map((branch) => {
+      const kinds = [branch.knowledge, branch.ast].filter((l): l is Listing => !!l)
+      return {
+        ...branch,
+        name: kinds.flatMap((l) => tagged(l, 'branch:'))[0] || branch.id.slice(BRANCH_PREFIX.length),
+        versions: kinds.map((l) => l.versions).reduce(mergeVersions, []).reverse(),
+        commits: [...new Set(kinds.flatMap((l) => tagged(l, 'commit:')))],
+      }
+    })
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** A snapshot's full commit, when a tag names the commit it was built from. */
+export function commitOf(branch: Branch, version: string): string | undefined {
+  const sha = version.replace(/-\d+$/, '').toLowerCase()
+  return sha.length >= 7 ? branch.commits.find((commit) => commit.toLowerCase().startsWith(sha)) : undefined
 }

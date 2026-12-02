@@ -350,10 +350,21 @@ impl Worker {
     pub fn id(&self) -> &str {
         &self.id
     }
-    /// Touches `work_dir/health` after a lease poll or heartbeat reached the Broker; container
-    /// health checks test its age.
+    /// Records in `work_dir/health` that a lease poll or heartbeat reached the Broker;
+    /// `graphit daemon status` and container health checks read its age.
     pub(crate) fn healthy(&self) {
-        let _ = std::fs::write(self.settings.work_dir.join("health"), b"ok");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let record = serde_json::json!({
+            "worker_id": self.id,
+            "pid": std::process::id(),
+            "last_contact": now,
+        });
+        let _ = std::fs::write(
+            self.settings.work_dir.join("health"),
+            record.to_string().as_bytes(),
+        );
     }
 
     /// Public fingerprints of the worker's key, for the console. Never key material.
@@ -383,6 +394,13 @@ impl Worker {
             active_jobs: active,
             ssh_public_keys: self.public_keys().await,
             last_error_code: last_error,
+            // The hosts this worker may reach: the Broker leases it only their repositories.
+            hosts: self
+                .settings
+                .allowed_hosts
+                .iter()
+                .map(|host| host.to_ascii_lowercase())
+                .collect(),
         };
         self.broker.register(&self.id, &registration).await
     }
@@ -407,7 +425,10 @@ impl Worker {
                     )
                     .await
                 {
-                    Ok(()) => registered = true,
+                    Ok(()) => {
+                        registered = true;
+                        self.healthy();
+                    }
                     Err(error) => {
                         eprintln!("indexing worker: registration failed: {error}");
                         pause(&cancel, backoff).await;
@@ -422,7 +443,9 @@ impl Worker {
             }
             let request = LeaseRequest {
                 worker_id: self.id.clone(),
-                kinds: ["probe", "scan", "index"].map(String::from).to_vec(),
+                kinds: ["probe", "scan", "index", "retire", "prune"]
+                    .map(String::from)
+                    .to_vec(),
                 wait_ms: 20_000,
             };
             let leased = tokio::select! {
@@ -459,6 +482,37 @@ impl Worker {
         while running.join_next().await.is_some() {}
         Ok(())
     }
+}
+
+/// A worker's last contact with the Broker counts as healthy for this long; lease polls
+/// return at least every 25 seconds.
+const HEALTHY_FOR: Duration = Duration::from_secs(120);
+
+/// The worker's health for `graphit daemon status`: `None` when this installation runs no
+/// indexing jobs.
+pub fn health(
+    config: &ConfigSnapshot,
+    installation: &InstallationPaths,
+    home: &Path,
+) -> io::Result<Option<serde_json::Value>> {
+    let Some(settings) = WorkerSettings::read(config, installation, home)? else {
+        return Ok(None);
+    };
+    let record: Option<serde_json::Value> = std::fs::read(settings.work_dir.join("health"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let last = record.as_ref().and_then(|r| r["last_contact"].as_u64());
+    let age = last.map(|at| now.saturating_sub(at));
+    Ok(Some(serde_json::json!({
+        "worker_id": record.as_ref().and_then(|r| r["worker_id"].as_str().map(str::to_owned)),
+        "pid": record.as_ref().and_then(|r| r["pid"].as_u64()),
+        "last_contact_age_seconds": age,
+        "healthy": age.is_some_and(|age| age <= HEALTHY_FOR.as_secs()),
+        "work_dir": settings.work_dir,
+    })))
 }
 
 async fn pause(cancel: &Cancellation, duration: Duration) {

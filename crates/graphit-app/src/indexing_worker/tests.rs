@@ -132,6 +132,9 @@ fn fake_ssh(bin: &Path) {
 }
 
 fn worker(root: &Path, endpoint: &str) -> Arc<Worker> {
+    worker_with(root, endpoint, PathBuf::from("/nonexistent/graphit"))
+}
+fn worker_with(root: &Path, endpoint: &str, graphit: PathBuf) -> Arc<Worker> {
     let bin = root.join("bin");
     fake_ssh(&bin);
     let key = root.join("id_ed25519");
@@ -177,7 +180,7 @@ fn worker(root: &Path, endpoint: &str) -> Arc<Worker> {
         broker: BrokerClient::new(endpoint, SecretString::from("gb_sc_worker")).unwrap(),
         settings,
         id: "worker-test".into(),
-        graphit: PathBuf::from("/nonexistent/graphit"),
+        graphit,
         environment: vec![("PATH".into(), path)],
         home: root.into(),
     })
@@ -191,6 +194,8 @@ fn job(kind: &str, origin: &Path, branch: Option<&str>, commit: Option<&str>) ->
                 match kind {
                     "probe" => "AAA",
                     "scan" => "BBB",
+                    "retire" => "DDD",
+                    "prune" => "EEE",
                     _ => "CCC",
                 }
             ),
@@ -209,12 +214,12 @@ fn job(kind: &str, origin: &Path, branch: Option<&str>, commit: Option<&str>) ->
         },
         branch: branch.map(str::to_owned),
         commit: commit.map(str::to_owned),
-        project: (kind == "index").then(|| LeasedProject {
+        project: (kind != "probe" && kind != "scan").then(|| LeasedProject {
             id: PROJECT.into(),
             name: "demo".into(),
             is_default_branch: true,
         }),
-        publication: (kind == "index").then(|| Publication {
+        publication: (kind != "probe" && kind != "scan").then(|| Publication {
             provider_endpoint: "http://127.0.0.1:1".into(),
             artifact_id: "branch/main".into(),
             version: "000000000000".into(),
@@ -226,7 +231,7 @@ fn job(kind: &str, origin: &Path, branch: Option<&str>, commit: Option<&str>) ->
             publish: true,
             scip: false,
         }),
-        token: (kind == "index").then(|| "gb_ij_token".into()),
+        token: (kind != "probe" && kind != "scan").then(|| "gb_ij_token".into()),
     }
 }
 
@@ -350,4 +355,89 @@ async fn probe_scan_and_index_checks_run_through_the_ssh_path() {
         worker.run_job(bad, cancel.clone()).await.as_deref(),
         Some("invalid_url")
     );
+}
+
+/// A stand-in `graphit` for job daemons: `daemon foreground` idles, `daemon status` answers
+/// running, and catalog edits print a receipt (the AST catalog does not exist). Every call's
+/// arguments are appended to `calls`.
+fn fake_graphit(root: &Path) -> PathBuf {
+    let path = root.join("fake-graphit");
+    let calls = root.join("calls");
+    std::fs::write(
+        &path,
+        format!(
+            r#"#!/bin/sh
+echo "$*" >> {calls}
+case "$*" in
+  *"daemon foreground"*) exec /bin/sleep 300 ;;
+  *"daemon status"*) echo '{{"state":"running"}}' ;;
+  *"--kind ast"*) echo '{{"status":"error","code":"remote_catalog_not_found"}}' >&2; exit 1 ;;
+  *"hub unpublish"*) echo '{{"status":"unpublished","retraction":{{"targeted_versions":["aaaaaaaaaaaa"]}}}}' ;;
+  *) exit 2 ;;
+esac
+"#,
+            calls = calls.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retire_and_prune_edit_both_catalogs_through_a_job_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, _, _) = origin(dir.path());
+    let fake = Arc::new(Fake::default());
+    let endpoint = broker(fake.clone()).await;
+    let worker = worker_with(dir.path(), &endpoint, fake_graphit(dir.path()));
+    let cancel = Cancellation::default();
+
+    assert_eq!(
+        worker
+            .run_job(job("retire", &origin, Some("main"), None), cancel.clone())
+            .await,
+        None
+    );
+    let (_, retired) = fake.completed.lock().unwrap().pop().unwrap();
+    assert_eq!(retired.outcome, "succeeded", "{:?}", retired.log_tail);
+    // Knowledge lost its version; the AST catalog did not exist, which is not an error.
+    assert_eq!(
+        retired.result.unwrap(),
+        json!({"unpublished":[{"type":"knowledge","version":"aaaaaaaaaaaa"}]})
+    );
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    for kind in ["knowledge", "ast"] {
+        assert!(
+            calls.lines().any(|line| line.contains("hub unpublish")
+                && line.contains(&format!(
+                    "--producer {PROJECT} --kind {kind} --id branch/main"
+                ))
+                && line.ends_with("--all-versions")),
+            "{calls}"
+        );
+    }
+
+    assert_eq!(
+        worker
+            .run_job(job("prune", &origin, Some("main"), None), cancel.clone())
+            .await,
+        None
+    );
+    let (_, pruned) = fake.completed.lock().unwrap().pop().unwrap();
+    assert_eq!(pruned.outcome, "succeeded", "{:?}", pruned.log_tail);
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    assert!(
+        calls
+            .lines()
+            .any(|line| line.contains("--kind knowledge") && line.ends_with("--retain 3")),
+        "{calls}"
+    );
+    // The job installation was removed with its directory.
+    let jobs = dir.path().join("work_dir/jobs");
+    assert!(std::fs::read_dir(&jobs).map_or(true, |mut d| d.next().is_none()));
 }
