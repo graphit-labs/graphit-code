@@ -414,8 +414,6 @@ impl Downloader {
                             Outcome::Changed => continue,
                             Outcome::Installed => {
                                 failures = 0;
-                                // The model server starts and the indexes re-embed.
-                                self.model_changes.notify_one();
                                 continue;
                             }
                             Outcome::Failed(failure) => {
@@ -485,6 +483,7 @@ impl Downloader {
             let installation = self.installation.clone();
             let models = missing.to_vec();
             let status = Arc::clone(&self.status);
+            let model_changes = Arc::clone(&self.model_changes);
             let cancel = cancel.clone();
             std::thread::Builder::new()
                 .name("graphit-model-download".into())
@@ -493,6 +492,7 @@ impl Downloader {
                         &installation,
                         &models,
                         &status.local_models,
+                        &model_changes,
                         cancel,
                     ));
                 })
@@ -535,11 +535,14 @@ async fn changed(changes: &mut tokio::sync::watch::Receiver<u64>) {
 }
 
 /// Installs `models` one after the other from their pinned sources, verifying each checksum,
-/// and selects them. Blocking; `cancel` stops it and removes the partial download.
+/// and selects them. Each installed model wakes `model_changes`: the model server starts and the
+/// indexes re-embed without waiting for the next model. Blocking; `cancel` stops it and removes
+/// the partial download.
 fn install(
     installation: &InstallationPaths,
     models: &[PinnedModel],
     status: &Status,
+    model_changes: &tokio::sync::Notify,
     cancel: Cancellation,
 ) -> Result<(), Failure> {
     let original = Arc::new(SnapshotContext::new(Instant::now() + ATTEMPT, cancel));
@@ -563,6 +566,7 @@ fn install(
             ))
             .map_err(failure)?;
         status.model(model, ModelState::Present);
+        model_changes.notify_one();
     }
     Ok(())
 }
