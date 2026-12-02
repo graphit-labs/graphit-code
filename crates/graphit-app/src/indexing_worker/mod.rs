@@ -425,7 +425,10 @@ impl Worker {
                     )
                     .await
                 {
-                    Ok(()) => registered = true,
+                    Ok(()) => {
+                        registered = true;
+                        self.healthy();
+                    }
                     Err(error) => {
                         eprintln!("indexing worker: registration failed: {error}");
                         pause(&cancel, backoff).await;

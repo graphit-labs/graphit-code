@@ -67,7 +67,11 @@ async fn execute(
         .issuer()
         .provider_service(&caller, ServicePurpose::HubWrite, &input.provider)
         .map_err(denied)?;
-    if service.mode() != ServiceMode::BrokerNative {
+    // A Broker login, or a Broker key such as an indexing job's token.
+    if !matches!(
+        service.mode(),
+        ServiceMode::BrokerNative | ServiceMode::BrokerKey
+    ) {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let before = || -> io::Result<()> {
