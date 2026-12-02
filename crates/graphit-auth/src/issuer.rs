@@ -88,9 +88,7 @@ impl RoleIssuer {
         policy.runtime = canonical(&policy.runtime)?;
         policy.local = canonical(&policy.local)?;
         policy.native = canonical(&policy.native)?;
-        for web in &mut policy.web {
-            web.user = canonical(&web.user)?;
-        }
+        policy.web.user = canonical(&policy.web.user)?;
         Ok(Self {
             shared: Arc::new(Shared {
                 realm: realm.clone(),
@@ -311,7 +309,7 @@ impl RoleIssuer {
         provider: &str,
     ) -> Result<Principal, AuthError> {
         self.check_broker_provider(&identity, verifier, provider, true)?;
-        let permissions = self.web_user_permissions(provider);
+        let permissions = self.shared.policy.web.user.clone();
         Ok(self.broker_principal(
             PrincipalKind::Incoming {
                 provider: provider.to_owned(),
@@ -329,7 +327,7 @@ impl RoleIssuer {
         provider: &str,
     ) -> Result<Principal, AuthError> {
         self.check_broker_provider(&identity, verifier, provider, false)?;
-        let permissions = self.web_user_permissions(provider);
+        let permissions = self.shared.policy.web.user.clone();
         Ok(self.broker_principal(
             PrincipalKind::Web {
                 provider: provider.to_owned(),
@@ -337,16 +335,6 @@ impl RoleIssuer {
             },
             permissions,
         ))
-    }
-
-    fn web_user_permissions(&self, provider: &str) -> Vec<Permission> {
-        self.shared
-            .policy
-            .web
-            .iter()
-            .find(|web| web.provider == provider)
-            .map(|web| web.user.clone())
-            .unwrap_or_default()
     }
 
     fn broker_principal(&self, kind: PrincipalKind, permissions: Vec<Permission>) -> Principal {
@@ -621,16 +609,14 @@ impl RoleIssuer {
 
 impl Principal {
     /// Reads of imported Knowledge/AST and installed Hub content in this installation.
-    /// Web users need the provider's `imported_reads` policy; Incoming users never get them.
+    /// Web users and web MCP clients need the web `imported_reads` policy.
     pub fn authorize_imported(&self, module: Module) -> Result<(), AuthError> {
         match self.kind() {
-            // Web MCP clients read what the same provider's web users read.
-            PrincipalKind::Web { provider, .. } | PrincipalKind::Incoming { provider, .. } => self
+            PrincipalKind::Web { .. } | PrincipalKind::Incoming { .. } => self
                 .shared
                 .policy
                 .web
-                .iter()
-                .any(|web| &web.provider == provider && web.imported_reads)
+                .imported_reads
                 .then_some(())
                 .ok_or(AuthError::Denied),
             _ => crate::authorize(self, Permission::Read(module)),

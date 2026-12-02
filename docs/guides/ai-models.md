@@ -143,7 +143,8 @@ Broker **service credential** (`graphit login --service-credential-file`, or
 ([shared server](remote-sharing.md#run-a-shared-server-in-a-container)). While the installation
 itself is not signed in, its indexes have no vectors in the Broker's space: semantic search then
 reports `none` and answers with lexical ranking. Graphit keeps one index per project, in one
-space.
+space. Replacing or removing the Broker ends the web sessions and MCP tokens of the old one at
+once; people sign in again through the new Broker, without a daemon restart.
 
 ## Start with a Broker
 

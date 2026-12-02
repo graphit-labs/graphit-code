@@ -12,6 +12,8 @@ export const capabilitiesQuery = queryOptions({
   queryKey: ['capabilities'],
   queryFn: ({ signal }) => get('/api/capabilities', s.capabilities, signal),
   staleTime: Infinity,
+  // The daemon's provider can change while the app is open (a Broker added or removed).
+  refetchOnWindowFocus: 'always',
 })
 
 export const sessionQuery = queryOptions({

@@ -124,6 +124,17 @@ token: otherwise the daemon answers `401` with `WWW-Authenticate: Bearer resourc
 server (`source_server/mcp_oauth.rs`). Browsers use a `__Host-graphit_session` cookie
 from the server-side sign-in, or, in local mode, same-origin loopback requests.
 
+Web sign-in follows the configured Broker while the daemon runs. `ForegroundTasks`
+(`foreground_tasks.rs`) holds the web sign-in of the current Broker: its `BrowserAuth` sessions,
+the routes serving them and the MCP resource and conversation clients published to the Source
+server (`WebAccessSlot`). On each `AuthStore` publication the daemon compares the Broker's name
+and provider revision; when they change (a provider replaced, updated or removed) it builds the
+new Broker's sign-in, swaps it in and shuts the old one down. Sessions of the old Broker are
+then unknown (`401`, cookie cleared) and its MCP tokens fail the new verifier (`401` with a
+challenge naming the new Broker). The UI mode (`/api/capabilities`) is read from `auth.json` per
+request, so removing the Broker turns the UI local. Signing the installation in or out does not
+touch web sessions.
+
 Every caller becomes one `Principal` (`principal.rs`): its kind (runtime, local, native, role, web
 or incoming), its permissions, its actor id, and optionally the project and USER namespace it acts
 in. Handlers check it once with `authorize(&principal, permission)` before the operation; stores
@@ -170,7 +181,7 @@ in, sessions get coverage `none` and lexical results (`docs/guides/ai-models.md`
   permissions. Their numeric codes are stable.
 
 The daemon's `AuthPolicy` lists the permissions of the runtime owner, Local-key callers, the
-verified Native owner and each Broker provider's web users.
+verified Native owner and the web users of the installation's Broker, whichever Broker it is.
 
 The MCP catalogue maps them to tool needs (`agent_catalog::Need`): task saves need `WriteTask` or
 `CoordinateTask`, task notes `WriteOwnTask` or `WriteTask`, memory writes `WriteMemory`, Hub

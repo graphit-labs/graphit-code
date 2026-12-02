@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { LogIn } from 'lucide-react'
 import { z } from 'zod'
 import { ApiError, get, post } from '@/api/client'
-import { sessionQuery, useCapabilities } from '@/api/queries'
+import { capabilitiesQuery, sessionQuery, useCapabilities } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { SkeletonList } from '@/components/ui/skeleton'
@@ -15,6 +15,11 @@ import { Logo } from './Logo'
 const providers = z.object({ providers: z.array(z.string()) })
 const login = z.object({ authorization_url: z.string().url() })
 
+/** Answers that mean the session or the daemon's provider changed under the open app. */
+function changed(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.code === 'provider_changed' || error.code === 'local_origin_required')
+}
+
 /**
  * Broker daemons serve the UI only to signed-in people. Without a session the app shows this
  * page instead of the shell: one button per configured provider starts the Broker sign-in, which
@@ -24,15 +29,18 @@ export function SignInGate({ children }: { children: ReactNode }) {
   const caps = useCapabilities()
   const session = useQuery({ ...sessionQuery, enabled: caps.data?.mode === 'broker' })
   const client = useQueryClient()
-  // A session that ends while the app is open (expiry, sign-out elsewhere) shows up as a 401 on
-  // some read or action: check the session again, so the sign-in page replaces the app.
+  // A session that ends while the app is open (expiry, sign-out elsewhere, the daemon's Broker
+  // replaced) shows up as a 401 on some read or action, and a Broker added or removed as a 401
+  // or a provider change: check the mode and the session again, so the sign-in page (or the
+  // local app) replaces what is shown.
   useEffect(() => {
-    if (caps.data?.mode !== 'broker') return
-    const expired = (error: unknown) => error instanceof ApiError && error.status === 401
     const recheck = (event: { type: string; action?: { type: string; error?: unknown }; query?: { queryKey: readonly unknown[] } }) => {
-      // The session read itself answering 401 is what shows the sign-in page; never loop on it.
-      if (event.query?.queryKey[0] === 'auth') return
-      if (event.type === 'updated' && event.action?.type === 'error' && expired(event.action.error)) void client.invalidateQueries({ queryKey: sessionQuery.queryKey })
+      // The session and mode reads themselves are what show the sign-in page; never loop on them.
+      if (event.query?.queryKey[0] === 'auth' || event.query?.queryKey[0] === 'capabilities') return
+      if (event.type === 'updated' && event.action?.type === 'error' && changed(event.action.error)) {
+        void client.invalidateQueries({ queryKey: capabilitiesQuery.queryKey })
+        void client.invalidateQueries({ queryKey: sessionQuery.queryKey })
+      }
     }
     const queries = client.getQueryCache().subscribe(recheck)
     const mutations = client.getMutationCache().subscribe(recheck)
@@ -40,7 +48,7 @@ export function SignInGate({ children }: { children: ReactNode }) {
       queries()
       mutations()
     }
-  }, [caps.data?.mode, client])
+  }, [client])
   if (caps.data?.mode !== 'broker') return <>{children}</>
   if (session.isError && session.error instanceof ApiError && session.error.status === 401) return <SignIn />
   return <>{children}</>

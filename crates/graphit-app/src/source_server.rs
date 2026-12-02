@@ -192,8 +192,8 @@ struct State {
     human_activity: Option<HumanActivitySlot>,
     user_activity: Option<tokio::sync::watch::Sender<Option<std::time::Instant>>>,
     ask: Option<Arc<crate::agent_service::AgentAvailability>>,
-    conversations: Option<crate::knowledge_conversation::ConversationAccess>,
-    mcp_oauth: Option<mcp_oauth::McpOAuth>,
+    /// The current Broker's web MCP resource and conversation clients.
+    web: mcp_oauth::WebAccessSlot,
     /// Problems reported in Status while the daemon keeps serving.
     problems: std::sync::Mutex<Vec<String>>,
     graph: crate::graph_server::GraphServer,
@@ -530,8 +530,7 @@ impl SourceServer {
                 human_activity: None,
                 user_activity: None,
                 ask: None,
-                conversations: None,
-                mcp_oauth: None,
+                web: mcp_oauth::WebAccessSlot::new(policy.content, policy.timeout),
                 problems: Default::default(),
                 graph,
                 admin,
@@ -777,49 +776,10 @@ impl SourceServer {
         Ok(())
     }
 
-    /// Install configured existing clients before cloning or serving the handler.
-    pub fn attach_knowledge_conversations(
-        &mut self,
-        access: crate::knowledge_conversation::ConversationAccess,
-    ) -> io::Result<()> {
-        if access.providers.is_empty()
-            || access.providers.iter().enumerate().any(|(i, (name, _))| {
-                name.is_empty()
-                    || access.providers[..i]
-                        .iter()
-                        .any(|(previous, _)| previous == name)
-            })
-        {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let state = Arc::get_mut(&mut self.0).ok_or_else(|| {
-            io::Error::other("Conversation clients must be captured before serving")
-        })?;
-        state.conversations = Some(access);
-        Ok(())
-    }
-
-    /// Require Broker tokens for the public MCP resource from web MCP clients (RFC 9728).
-    pub fn attach_mcp_oauth(
-        &mut self,
-        resource: &str,
-        issuer: &str,
-        verifier: Arc<graphit_auth::broker::BrokerVerifier>,
-        provider: &str,
-        backend: Arc<graphit_auth::broker::project_access::BrokerProjectAccess>,
-    ) -> io::Result<()> {
-        let state = Arc::get_mut(&mut self.0)
-            .ok_or_else(|| io::Error::other("MCP OAuth must be captured before serving"))?;
-        state.mcp_oauth = Some(mcp_oauth::McpOAuth::new(
-            resource,
-            issuer,
-            verifier,
-            provider,
-            backend,
-            state.policy.content,
-            state.policy.timeout,
-        )?);
-        Ok(())
+    /// Where the daemon publishes the current Broker's web access (MCP resource and
+    /// conversation clients); it can be replaced while serving.
+    pub(crate) fn web_access(&self) -> mcp_oauth::WebAccessSlot {
+        self.0.web.clone()
     }
 
     /// Capture the selected Ask provider once before cloning/serving this handler.
@@ -929,24 +889,22 @@ impl SourceServer {
             ));
         }
         let local_address = listener.address();
-        let broker_configured = ui_url.is_some();
-        let ui_url = ui_url.or_else(|| {
-            local_address
-                .ip()
-                .is_loopback()
-                .then(|| format!("http://{local_address}{}", crate::foreground_ui::ENTRY))
-        });
+        let local_url = local_address
+            .ip()
+            .is_loopback()
+            .then(|| format!("http://{local_address}{}", crate::foreground_ui::ENTRY));
         let listener = listener.into_listener();
         listener.set_nonblocking(true)?;
         let mut listener = tokio::net::TcpListener::from_std(listener)?;
         // Loopback hosts plus the public UI origin and MCP resource, which reach the
         // listener through a reverse proxy with their own Host header.
         let mut allowed_hosts = StreamableHttpServerConfig::default().allowed_hosts;
+        let oauth = self.0.web.current().mcp_oauth;
         allowed_hosts.extend(mcp_oauth::public_hosts(
             ui_url
                 .iter()
                 .map(String::as_str)
-                .chain(self.0.mcp_oauth.as_ref().map(mcp_oauth::McpOAuth::resource)),
+                .chain(oauth.as_ref().map(mcp_oauth::McpOAuth::resource)),
         ));
         let service = |mount| {
             let factory = Self(Arc::clone(&self.0), mount);
@@ -969,7 +927,10 @@ impl SourceServer {
                 self.0.policy.content,
                 self.0.policy.timeout,
                 self.0.stop.clone(),
-                ui_url,
+                crate::daemon_control::UiUrls {
+                    broker: ui_url.or_else(|| local_url.clone()),
+                    local: local_url,
+                },
             ))
             .merge(self.0.admin.router())
             .merge(self.0.install.router())
@@ -988,23 +949,15 @@ impl SourceServer {
             Some(now) => router.merge(now.router()),
             None => router,
         };
-        // Routes merge before the layers: a layered router's fallback carries the UI
-        // middleware, and merging afterwards would replace it.
-        let router = match &self.0.mcp_oauth {
-            Some(oauth) => router.merge(oauth.router()),
-            None => router,
-        };
-        let router = router.layer(axum::middleware::from_fn_with_state(
-            local_ui::LocalUi::new(self.clone(), local_address, broker_configured),
-            local_ui::dispatch,
-        ));
-        let router = match &self.0.mcp_oauth {
-            Some(oauth) => router.layer(axum::middleware::from_fn_with_state(
-                oauth.clone(),
+        let router = router
+            .layer(axum::middleware::from_fn_with_state(
+                local_ui::LocalUi::new(self.clone(), local_address),
+                local_ui::dispatch,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                self.0.web.clone(),
                 mcp_oauth::guard,
-            )),
-            None => router,
-        };
+            ));
         let mut connections = JoinSet::new();
         let mut result = Ok(());
         loop {
@@ -1585,7 +1538,7 @@ impl SourceServer {
         }
         match name {
             project_hook::TOOL => self.0.hook.is_some(),
-            knowledge_conversation::TOOL => self.0.conversations.is_some(),
+            knowledge_conversation::TOOL => self.0.web.current().conversations.is_some(),
             "graphit_now" | "graphit_instances" => false,
             record_tools::INDEX_STATUS | record_tools::INDEX_RUN => self.0.tasks.is_some(),
             _ => true,

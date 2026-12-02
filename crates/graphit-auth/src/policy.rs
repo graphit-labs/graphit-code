@@ -223,15 +223,15 @@ pub struct AuthPolicy {
     pub local: Vec<Permission>,
     /// Added to the runtime owner once the active Broker profile is verified.
     pub native: Vec<Permission>,
-    /// Signed-in browser and Incoming MCP users, per Broker provider.
-    pub web: Vec<WebPolicy>,
+    /// Signed-in browser and Incoming MCP users of the installation's Broker, whichever Broker
+    /// is configured at the time.
+    pub web: WebPolicy,
     /// Broker access tokens are refreshed when they expire within this margin.
     pub native_refresh_margin: Duration,
 }
-/// USER permissions and installation-wide reads granted to one Broker provider's users.
+/// USER permissions and installation-wide reads granted to the installation's Broker users.
 #[derive(Clone, Debug, Default)]
 pub struct WebPolicy {
-    pub provider: String,
     /// USER Memory/Knowledge permissions (`ReadUser`, `Read(Memory)`, `WriteMemory`, ...).
     pub user: Vec<Permission>,
     /// Imported Knowledge, imported AST and installed Hub reads.

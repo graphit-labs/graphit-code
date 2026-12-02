@@ -57,17 +57,17 @@ pub fn fixture_with_projects_and_authority(
     binding: NativeBinding,
     names: &[&str],
 ) -> Fixture {
-    fixture_with_web_read_providers(permissions, administrative, brand, binding, names, &[])
+    fixture_with_web_reads(permissions, administrative, brand, binding, names, false)
 }
 
-/// Web users of `providers` may read imported AST/Knowledge and installed Hub content.
-pub(crate) fn fixture_with_web_read_providers(
+/// With `imported_reads`, web users may read imported AST/Knowledge and installed Hub content.
+pub(crate) fn fixture_with_web_reads(
     permissions: &[Permission],
     administrative: &[Permission],
     brand: Brand,
     binding: NativeBinding,
     names: &[&str],
-    providers: &[&str],
+    imported_reads: bool,
 ) -> Fixture {
     let mut runtime = permissions.to_vec();
     runtime.extend_from_slice(administrative);
@@ -75,14 +75,10 @@ pub(crate) fn fixture_with_web_read_providers(
         AuthPolicy {
             runtime,
             local: permissions.to_vec(),
-            web: providers
-                .iter()
-                .map(|provider| WebPolicy {
-                    provider: (*provider).to_owned(),
-                    user: Vec::new(),
-                    imported_reads: true,
-                })
-                .collect(),
+            web: WebPolicy {
+                user: Vec::new(),
+                imported_reads,
+            },
             ..AuthPolicy::default()
         },
         brand,

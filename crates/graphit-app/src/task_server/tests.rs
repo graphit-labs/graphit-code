@@ -259,20 +259,10 @@ pub(crate) fn fixture_with_reference_permissions(
     .chain(extra)
     .copied()
     .collect();
-    let mut web = Vec::new();
-    if let Some(permissions) = user_permissions {
-        web.push(WebPolicy {
-            provider: "broker".into(),
-            user: permissions.to_vec(),
-            imported_reads: imports,
-        });
-    } else if imports {
-        web.push(WebPolicy {
-            provider: "broker".into(),
-            user: Vec::new(),
-            imported_reads: true,
-        });
-    }
+    let web = WebPolicy {
+        user: user_permissions.map_or_else(Vec::new, <[Permission]>::to_vec),
+        imported_reads: imports,
+    };
     let policy = StartupPolicy {
         profiles: ProfileLimits {
             bytes: 65536,

@@ -1303,13 +1303,13 @@ pub(crate) async fn web_fixture() -> (source_fixture::Fixture, GraphServer, std:
 }
 #[cfg(target_os = "linux")]
 pub(crate) async fn web_import_fixture() -> (source_fixture::Fixture, GraphServer) {
-    let fixture = source_fixture::fixture_with_web_read_providers(
+    let fixture = source_fixture::fixture_with_web_reads(
         &[Permission::Read(Module::Ast)],
         &[Permission::ManageAuthProfiles],
         Brand::default(),
         NativeBinding::KiroV3,
         &["project"],
-        &["broker"],
+        true,
     );
     let (fixture, server, _) = project_fixture_from(fixture_from(fixture)).await;
     entity_source::publish_entity_payload(

@@ -299,7 +299,10 @@ async fn global_user_memory_gate_is_independent_of_task_browser_and_project_embe
         )
         .unwrap();
         assert!(
-            foreground.tasks.is_none(),
+            !foreground
+                .tasks
+                .as_ref()
+                .is_some_and(crate::foreground_tasks::ForegroundTasks::web_sign_in),
             "Source serves USER without Browser"
         );
         let modules = foreground

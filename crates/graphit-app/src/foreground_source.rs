@@ -1669,16 +1669,9 @@ impl ForegroundSource {
         let retained = number(&policy, ResourceSetting::RetainedBytes)?;
         // Capture the configured transport pairs once. Selection stays explicit per request.
         let web_provider_snapshot = Some(auth_snapshot(installation, config, original)?);
-        // Web users sign in through the installation's Broker, when one is configured.
-        let task_config = ForegroundTaskConfig::capture(
-            config,
-            web_provider_snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.document().broker()),
-            &policy,
-            binding,
-            original.snapshot(),
-        )?;
+        // Web users sign in through the installation's Broker, whichever is configured.
+        let task_config =
+            ForegroundTaskConfig::capture(config, &policy, binding, original.snapshot())?;
         let permissions = [
             Permission::Read(Module::Ast),
             Permission::Read(Module::Knowledge),
@@ -1770,35 +1763,28 @@ impl ForegroundSource {
         if crate::foreground_dream::enabled(config)? {
             runtime_permissions.push(Permission::WriteFencedMemory);
         }
-        let web = task_config.as_ref().map_or_else(Vec::new, |browser| {
-            browser
-                .browser_providers()
-                .iter()
-                .map(|provider| WebPolicy {
-                    provider: provider.clone(),
-                    user: if browser.knowledge_conversations() {
-                        vec![
-                            Permission::ReadUser,
-                            Permission::Read(Module::Memory),
-                            Permission::Read(Module::Knowledge),
-                            Permission::MutateUser,
-                            Permission::MutateModule(Module::Knowledge),
-                            Permission::WriteMemory,
-                            Permission::WriteFencedMemory,
-                        ]
-                    } else {
-                        vec![
-                            Permission::ReadUser,
-                            Permission::Read(Module::Memory),
-                            Permission::MutateUser,
-                            Permission::WriteMemory,
-                            Permission::WriteFencedMemory,
-                        ]
-                    },
-                    imported_reads: true,
-                })
-                .collect()
-        });
+        let web = WebPolicy {
+            user: if task_config.knowledge_conversations() {
+                vec![
+                    Permission::ReadUser,
+                    Permission::Read(Module::Memory),
+                    Permission::Read(Module::Knowledge),
+                    Permission::MutateUser,
+                    Permission::MutateModule(Module::Knowledge),
+                    Permission::WriteMemory,
+                    Permission::WriteFencedMemory,
+                ]
+            } else {
+                vec![
+                    Permission::ReadUser,
+                    Permission::Read(Module::Memory),
+                    Permission::MutateUser,
+                    Permission::WriteMemory,
+                    Permission::WriteFencedMemory,
+                ]
+            },
+            imported_reads: true,
+        };
         let startup = StartupPolicy {
             profiles: ProfileLimits {
                 bytes,
@@ -2037,47 +2023,16 @@ impl ForegroundSource {
             .map_err(io_error)?;
             let address = source_discovery::local_address(&listener)?;
             owner.listener = Some(listener);
-            if let Some(config) = task_config {
-                owner.tasks = Some(ForegroundTasks::new(
-                    Arc::clone(&owner.auth),
-                    owner
-                        .server
-                        .as_ref()
-                        .expect("captured Source server")
-                        .task_server()?,
-                    config,
-                    address,
-                    stop,
-                    original,
-                )?);
-                if let Some(tasks) = owner.tasks.as_ref()
-                    && let Some(oauth) = tasks.mcp_oauth()
-                {
-                    let backend = tasks.backend();
-                    owner
-                        .server
-                        .as_mut()
-                        .expect("captured Source server")
-                        .attach_mcp_oauth(
-                            &oauth.resource,
-                            &oauth.issuer,
-                            Arc::clone(&oauth.verifier),
-                            &oauth.provider,
-                            backend,
-                        )?;
-                }
-                if let Some(access) = owner
-                    .tasks
-                    .as_ref()
-                    .and_then(ForegroundTasks::conversation_access)
-                {
-                    owner
-                        .server
-                        .as_mut()
-                        .expect("captured Source server")
-                        .attach_knowledge_conversations(access)?;
-                }
-            }
+            let server = owner.server.as_ref().expect("captured Source server");
+            owner.tasks = Some(ForegroundTasks::new(
+                Arc::clone(&owner.auth),
+                server.task_server()?,
+                task_config,
+                address,
+                stop,
+                server.web_access(),
+                original.snapshot(),
+            )?);
             let record = source_discovery::publish_discovery(
                 &owner.auth,
                 owner
@@ -2868,6 +2823,12 @@ impl ForegroundSource {
                 }
                 changed = auth_changes.changed() => {
                     if changed.is_ok() {
+                        // Web sign-in follows the configured Broker at once.
+                        if let Some(tasks) = &self.tasks
+                            && let Err(error) = tasks.follow_provider().await
+                        {
+                            eprintln!("Graphit web sign-in after a provider change: {error}");
+                        }
                         let observed = embedding_selection(self.auth.issuer().store());
                         if observed != selection {
                             selection = observed;
