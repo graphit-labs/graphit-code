@@ -63,7 +63,6 @@ async fn refresh_installs_only_requested_slots_and_returns_canonical_ack() {
         &request,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let embedding = fixture::Fixture::metadata(TaskKind::Embedding);
     let rerank = fixture::Fixture::metadata(TaskKind::Rerank);
@@ -163,7 +162,6 @@ fn inactive_rerank_skips_missing_bundle_before_capture() {
         &request,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let embedding = fixture::Fixture::metadata(TaskKind::Embedding);
     embedding.config(&["e"]);
@@ -193,15 +191,16 @@ fn inactive_rerank_skips_missing_bundle_before_capture() {
 
 #[test]
 fn cold_local_rerank_needs_no_model_settings_and_no_active_provider_has_no_child() {
-    for activate in [true, false] {
+    for signed_in in [true, false] {
         let cancel = Cancellation::default();
         let request = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-        let auth = auth::AuthFixture::new(
-            &request,
-            AiService::Disabled,
-            AiService::Local(auth::cpu()),
-            activate,
-        );
+        // A local provider is always active; nothing is active only while a Broker is
+        // configured and nobody is signed in to it.
+        let auth = if signed_in {
+            auth::AuthFixture::new(&request, AiService::Disabled, AiService::Local(auth::cpu()))
+        } else {
+            auth::AuthFixture::broker_signed_out(&request)
+        };
         // This is intentionally invalid: the inactive purpose must not even
         // decode model settings, much less capture a bundle or load the SDK.
         write(
@@ -211,7 +210,7 @@ fn cold_local_rerank_needs_no_model_settings_and_no_active_provider_has_no_child
         );
         let global = source(auth.installation_root());
         let selected = global.resolve(request.snapshot().clone(), &[]).unwrap();
-        if activate {
+        if signed_in {
             assert!(selected.unwrap().config_ids().is_empty());
             assert_eq!(
                 global
@@ -245,7 +244,6 @@ async fn demanded_slots_ignore_other_bundles_and_refresh_ignores_rerank_default(
                 &request,
                 AiService::Local(auth::cpu()),
                 AiService::Local(auth::cpu()),
-                true,
             );
             let selected = fixture::Fixture::metadata(task);
             let selected_config = selected.config(&[slot]);
@@ -357,7 +355,6 @@ async fn lazy_model_admission_preserves_both_orders_and_concurrent_requests() {
             &request,
             AiService::Local(auth::cpu()),
             AiService::Local(auth::cpu()),
-            true,
         );
         let embedding = fixture::Fixture::metadata(TaskKind::Embedding);
         let rerank = fixture::Fixture::metadata(TaskKind::Rerank);
@@ -433,12 +430,7 @@ async fn lazy_model_admission_preserves_both_orders_and_concurrent_requests() {
 fn global_idle_setting_is_positive_and_keeps_captured_slot_identity() {
     let signal = Cancellation::default();
     let request = auth::request(&signal, Instant::now() + Duration::from_secs(30));
-    let auth = auth::AuthFixture::new(
-        &request,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let auth = auth::AuthFixture::new(&request, AiService::Local(auth::cpu()), AiService::Disabled);
     let fixture = fixture::Fixture::metadata(TaskKind::Embedding);
     write(
         auth.installation_root(),
@@ -498,7 +490,6 @@ async fn rerank_rpc_is_opt_in_and_checks_auth_limits_and_identity_before_lazy_lo
         &setup,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let embedding = fixture::Fixture::metadata(TaskKind::Embedding);
     let rerank = fixture::Fixture::actual_with_original(TaskKind::Rerank, setup.snapshot());
@@ -781,7 +772,6 @@ async fn global_refresh_auth_identity_invalid_disable_reenable_and_client_ack() 
         &request,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let root = auth.installation_root();
     let fixture = fixture::Fixture::metadata(TaskKind::Embedding);
@@ -961,7 +951,6 @@ async fn global_refresh_preserves_expired_and_cancelled_original_requests() {
         &request,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let client = model_api::ModelServiceClient::new(fixture::rpc_limits()).unwrap();
     for cancelled in [false, true] {

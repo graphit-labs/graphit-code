@@ -217,7 +217,6 @@ async fn actual_auth_and_runtime_owner_drive_real_rpc_embedding_rerank_shutdown(
         &ctx,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let native = Fixture::actual(TaskKind::Embedding);
     let config = native.config_with_original(&["a"], ctx.snapshot());
@@ -283,12 +282,7 @@ async fn malformed_trailing_truncated_oversized_frames_are_real_transport_errors
     use tokio::io::AsyncWriteExt;
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    let f = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let f = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     let borrow = f.runtime.check(ctx.snapshot()).unwrap();
     let message = tarpc::ClientMessage::Request(tarpc::Request {
         id: 0,
@@ -345,12 +339,7 @@ async fn wrong_runtime_secret_rejected_before_configuration_and_native() {
     let (_snapshot_root, snapshot_parent) = fixture::snapshot_parent();
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    let f = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let f = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     let (address, _, task) = rpc::server(
         service(snapshot_parent.clone()),
         secret(&f, &ctx),
@@ -468,21 +457,16 @@ async fn actual_local_no_active_disabled_purpose_execution_and_device_id_are_pre
     };
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    for (activate, embedding) in [
-        (false, AiService::Local(auth::cpu())),
-        (true, AiService::Disabled),
-    ] {
-        let f = auth::AuthFixture::new(&ctx, embedding, AiService::Disabled, activate);
-        let result = f.service(ServicePurpose::Embedding);
-        if activate {
-            assert!(matches!(result, Err(ServiceUseError::Disabled)));
-        } else {
-            assert!(matches!(
-                result,
-                Err(ServiceUseError::Profile(ProfileError::NoActive))
-            ));
-        }
-    }
+    let disabled = auth::AuthFixture::new(&ctx, AiService::Disabled, AiService::Disabled);
+    assert!(matches!(
+        disabled.service(ServicePurpose::Embedding),
+        Err(ServiceUseError::Disabled)
+    ));
+    let signed_out = auth::AuthFixture::broker_signed_out(&ctx);
+    assert!(matches!(
+        signed_out.service(ServicePurpose::Embedding),
+        Err(ServiceUseError::Profile(ProfileError::NoActive))
+    ));
     let native = Fixture::metadata(TaskKind::Embedding);
     let config = native.config(&["a"]);
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
@@ -513,7 +497,6 @@ async fn actual_local_no_active_disabled_purpose_execution_and_device_id_are_pre
             &ctx,
             AiService::Local(execution),
             AiService::Local(execution),
-            true,
         );
         let lease = f.service(purpose).unwrap();
         let polled = std::sync::atomic::AtomicBool::new(false);
@@ -668,12 +651,7 @@ fn captured_bundle_binding_preserves_root_request_capacity_and_selection_errors(
 async fn original_cancellation_and_deadline_preserve_typed_cause_during_connect_and_rpc() {
     let setup_cancel = Cancellation::default();
     let setup = auth::request(&setup_cancel, Instant::now() + Duration::from_secs(30));
-    let f = auth::AuthFixture::new(
-        &setup,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let f = auth::AuthFixture::new(&setup, AiService::Local(auth::cpu()), AiService::Disabled);
     let native = Fixture::metadata(TaskKind::Embedding);
     let config = native.config(&["a"]);
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
@@ -752,12 +730,7 @@ async fn original_cancellation_and_deadline_preserve_typed_cause_during_connect_
 async fn interruption_before_first_client_poll_preserves_context_error_without_connect() {
     let setup_cancel = Cancellation::default();
     let setup = auth::request(&setup_cancel, Instant::now() + Duration::from_secs(30));
-    let f = auth::AuthFixture::new(
-        &setup,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let f = auth::AuthFixture::new(&setup, AiService::Local(auth::cpu()), AiService::Disabled);
     let fixture = Fixture::metadata(TaskKind::Embedding);
     let config = fixture.config(&["a"]);
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
@@ -830,12 +803,7 @@ async fn embedding_operation_expiry_preserves_service_original_and_next_rpc() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let setup_cancel = Cancellation::default();
     let setup = auth::request(&setup_cancel, Instant::now() + Duration::from_secs(30));
-    let f = auth::AuthFixture::new(
-        &setup,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let f = auth::AuthFixture::new(&setup, AiService::Local(auth::cpu()), AiService::Disabled);
     let native = Fixture::metadata(TaskKind::Embedding);
     let config = native.config(&["a"]);
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
@@ -905,12 +873,7 @@ async fn embedding_operation_service_original_cancel_and_rpc_deadline_close_conn
     use tokio::io::AsyncReadExt;
     let setup_cancel = Cancellation::default();
     let setup = auth::request(&setup_cancel, Instant::now() + Duration::from_secs(30));
-    let f = auth::AuthFixture::new(
-        &setup,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let f = auth::AuthFixture::new(&setup, AiService::Local(auth::cpu()), AiService::Disabled);
     let native = Fixture::metadata(TaskKind::Embedding);
     let config = native.config(&["a"]);
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
@@ -1013,7 +976,6 @@ async fn service_context_is_rejected_before_finite_model_rpc_connections() {
         &setup,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let signal = Cancellation::default();
     let ctx = service_request(&signal);
@@ -1090,12 +1052,7 @@ async fn actual_gemma_service_rpc_single_query_768() {
     let native = gemma_model::GemmaFixture::new(&model);
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(180));
-    let f = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let f = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     let config = native.config(&[("a", 768)], &cancel);
     let expected = ExpectedModel::new(&config, "a", "service").unwrap();
     let sdk = NativeSdkRoot::new().unwrap();
@@ -1180,7 +1137,6 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
         &ctx,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let config = native.config(&[("a", 768), ("alias", 768), ("b", 128)], &cancel);
     assert_eq!(config.config_id("a"), config.config_id("alias"));
@@ -1207,8 +1163,7 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
             device_id: 1,
         },
     ] {
-        let bad =
-            auth::AuthFixture::new(&ctx, AiService::Local(execution), AiService::Disabled, true);
+        let bad = auth::AuthFixture::new(&ctx, AiService::Local(execution), AiService::Disabled);
         let lease = bad.service(ServicePurpose::Embedding).unwrap();
         let polled = std::sync::atomic::AtomicBool::new(false);
         let connect = async {

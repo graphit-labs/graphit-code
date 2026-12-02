@@ -2,8 +2,9 @@
 use graphit_auth::{
     AuthPolicy, RoleIssuer, Service, ServicePurpose, ServiceUseError,
     profile::{
-        AiService, LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials, ProfileData,
-        ProfileLimits, ProviderConfig, ProviderKind, S3Location, S3Source, Secret,
+        AiService, BrokerService, LocalCredentials, LocalDevice, LocalExecution,
+        ProfileCredentials, ProfileData, ProfileLimits, ProviderConfig, ProviderKind, S3Location,
+        S3Source, Secret,
     },
     store::{AuthPublicationEffect, AuthStore},
 };
@@ -65,12 +66,54 @@ impl AuthFixture {
     pub fn installation_root(&self) -> &std::path::Path {
         self.installation.owner_root()
     }
-    pub fn new(
-        ctx: &RequestContext<'_>,
-        embedding: AiService,
-        rerank: AiService,
-        activate: bool,
-    ) -> Self {
+    /// A local provider with the fixture signed in, active.
+    pub fn new(ctx: &RequestContext<'_>, embedding: AiService, rerank: AiService) -> Self {
+        Self::configure(
+            ctx,
+            ProviderConfig {
+                kind: ProviderKind::Local {
+                    allow_aws_credential_chain: false,
+                    broker: None,
+                },
+                embedding,
+                rerank,
+                s3: S3Location {
+                    bucket: None,
+                    region: None,
+                    endpoint: None,
+                    prefix: None,
+                    source: S3Source::LocalCredentials,
+                },
+            },
+            true,
+        )
+    }
+    /// A Broker configured with nobody signed in to it: nothing is active. A local provider is
+    /// always active, so this is how an installation has no active provider.
+    #[allow(dead_code, reason = "used by the model service tests only")]
+    pub fn broker_signed_out(ctx: &RequestContext<'_>) -> Self {
+        Self::configure(
+            ctx,
+            ProviderConfig {
+                kind: ProviderKind::Broker(BrokerService {
+                    endpoint: "https://broker.example".into(),
+                    mcp_resource: None,
+                    allow_anonymous: false,
+                }),
+                embedding: AiService::Broker,
+                rerank: AiService::Broker,
+                s3: S3Location {
+                    bucket: None,
+                    region: None,
+                    endpoint: None,
+                    prefix: None,
+                    source: S3Source::BrokerScope,
+                },
+            },
+            false,
+        )
+    }
+    fn configure(ctx: &RequestContext<'_>, config: ProviderConfig, sign_in: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(directory.path()).unwrap();
         let home = base.join("home");
@@ -90,27 +133,9 @@ impl AuthFixture {
         let store = Arc::new(AuthStore::new(paths.root(), ProfileLimits::default()).unwrap());
         let result = store
             .mutate(|doc| {
-                doc.add_provider(
-                    "service".into(),
-                    ProviderConfig {
-                        kind: ProviderKind::Local {
-                            allow_aws_credential_chain: false,
-                            broker: None,
-                        },
-                        embedding,
-                        rerank,
-                        s3: S3Location {
-                            bucket: None,
-                            region: None,
-                            endpoint: None,
-                            prefix: None,
-                            source: S3Source::LocalCredentials,
-                        },
-                    },
-                    1,
-                )?;
-                doc.replace_profile_data(profile("fixture"), 1)?;
-                if activate {
+                doc.add_provider("service".into(), config, 1)?;
+                if sign_in {
+                    doc.replace_profile_data(profile("fixture"), 1)?;
                     doc.activate("fixture")?;
                 }
                 Ok(())

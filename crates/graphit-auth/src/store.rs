@@ -150,6 +150,7 @@ impl AuthStore {
             None => AuthDocument::new(self.limits)?,
         };
         mutation(&mut document)?;
+        document.check_one_sign_in()?;
         let body = document.encode()?;
         if current.bytes.as_deref().map(|b| b.as_slice()) == Some(body.as_slice()) {
             return Ok(AuthPublicationEffect::Unchanged);

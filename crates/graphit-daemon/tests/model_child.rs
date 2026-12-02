@@ -137,7 +137,6 @@ async fn native_child_uses_auth_real_models_literal_path_and_outlives_startup() 
         &setup,
         AiService::Local(auth::cpu()),
         AiService::Local(auth::cpu()),
-        true,
     );
     let embedding = fixture::Fixture::actual_with_original(TaskKind::Embedding, setup.snapshot());
     let rerank = fixture::Fixture::actual_with_original(TaskKind::Rerank, setup.snapshot());
@@ -374,12 +373,7 @@ async fn assert_cold_child_reports_model_errors(
 ) {
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    let auth = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let auth = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     let launch = || ChildLaunch {
         executable: executable.to_owned(),
         installation_root: auth.installation_root().to_owned(),
@@ -475,12 +469,7 @@ async fn assert_cold_child_reports_model_errors(
 async fn actual_bind_failure_emits_no_readiness_and_stalled_bootstrap_expires() {
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    let auth = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let auth = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     let runtime = auth.runtime.check(ctx.snapshot()).unwrap();
     let key = runtime.secret(ctx.snapshot()).unwrap();
     configure(
@@ -534,12 +523,7 @@ async fn native_gemma_child_installed_relative_four_roles_and_configured_restart
     let source = gemma::GemmaFixture::new(&model);
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(600));
-    let auth = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let auth = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     let bundle = auth.installation_root().join("models/gemma nested α");
     std::fs::create_dir_all(&bundle).unwrap();
     std::fs::hard_link(
@@ -698,12 +682,7 @@ async fn assert_child_completion_is_cancel_safe(
 ) {
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    let auth = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let auth = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     configure(
         auth.installation_root(),
         serde_json::json!({"slots":[]}),
@@ -788,12 +767,7 @@ async fn actual_unsolicited_nonzero_child_exit_retains_status_and_cleanup() {
     use std::os::unix::fs::PermissionsExt;
     let cancel = Cancellation::default();
     let ctx = auth::request(&cancel, Instant::now() + Duration::from_secs(30));
-    let auth = auth::AuthFixture::new(
-        &ctx,
-        AiService::Local(auth::cpu()),
-        AiService::Disabled,
-        true,
-    );
+    let auth = auth::AuthFixture::new(&ctx, AiService::Local(auth::cpu()), AiService::Disabled);
     let program = tempfile::tempdir().unwrap();
     let script = program.path().join("completed child");
     std::fs::write(

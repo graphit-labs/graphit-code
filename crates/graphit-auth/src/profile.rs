@@ -786,6 +786,16 @@ impl AuthDocument {
         self.revision = document_revision;
         Ok(())
     }
+    /// `InvalidDocument` unless the document holds one provider with at most one sign-in,
+    /// which is the active one: the only document auth.json loads. A mutation may pass
+    /// through other states (a new sign-in before it is activated) but must not end in one.
+    pub(crate) fn check_one_sign_in(&self) -> Result<(), ProfileError> {
+        if codec::one_sign_in(self) {
+            Ok(())
+        } else {
+            Err(ProfileError::InvalidDocument)
+        }
+    }
     /// The active provider and profile.
     pub fn active(&self) -> Result<(&ProviderRecord, &ProfileRecord), ProfileError> {
         let name = self
