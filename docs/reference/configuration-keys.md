@@ -107,17 +107,17 @@ commands, not by hand.
 
 ## Indexing
 
-A daemon runs Broker indexing jobs only when `indexing.run_jobs` is `true` and
-`indexing.worker_credential_file` is set; otherwise none of these keys is read. See
+A daemon runs Broker indexing jobs only when `indexing.run_jobs` is `true` and the
+installation's one provider is a Broker signed in with a service credential
+(`graphit login --service-credential-file`) whose identity holds `indexing:work`; otherwise none
+of these keys is read. See
 [Repository indexing workers](../guides/indexing-workers.md). Paths that are not absolute are
 relative to the installation directory.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `daemon.mode` | `daemon` | `worker`: run only indexing jobs, with no listener, UI or MCP (same as `graphit daemon --worker`) |
-| `indexing.run_jobs` | `true` | `false` on a shared server that must never run jobs |
-| `indexing.broker_provider` | — (required to run jobs) | The provider in `auth.json` whose Broker endpoint the worker uses |
-| `indexing.worker_credential_file` | — | File holding the worker's `gb_sc_` token (needs `indexing:work` on the Broker) |
+| `indexing.run_jobs` | `true` in worker mode, otherwise `false` | `true` lets a normal daemon signed in with a service credential run jobs beside its projects |
 | `indexing.work_dir` | `<installation>/indexing` | Clone cache and job directories |
 | `indexing.concurrency` | `1` | Jobs run at once (1–16) |
 | `indexing.job_timeout` | `1h` | Local limit per job; the Broker's deadline also applies |

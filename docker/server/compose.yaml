@@ -55,13 +55,14 @@ services:
 
   # Indexes the repositories registered in the Broker console: fetches them with its own SSH
   # key, indexes every marked branch and publishes it to the Hub. No listener, UI or MCP.
+  # It signs in to the Broker with its service credential (`graphit login
+  # --service-credential-file /run/secrets/graphit-worker-credential`), whose identity holds
+  # `indexing:work`; each job then signs in with its own job token.
   graphit-worker:
     image: ${CODE_IMAGE:-ghcr.io/graphit-labs/graphit-code:latest}
     restart: unless-stopped
     environment:
       GRAPHIT_DAEMON__MODE: worker
-      GRAPHIT_INDEXING__BROKER_PROVIDER: company
-      GRAPHIT_INDEXING__WORKER_CREDENTIAL_FILE: /run/secrets/graphit-worker-credential
       GRAPHIT_INDEXING__SSH__KEY_FILE: /run/secrets/graphit-worker-ssh-key
       GRAPHIT_INDEXING__SSH__KNOWN_HOSTS_FILE: /run/secrets/graphit-worker-known-hosts
     secrets:

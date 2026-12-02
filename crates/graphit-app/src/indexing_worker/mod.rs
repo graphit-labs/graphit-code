@@ -1,10 +1,11 @@
 //! Repository indexing jobs leased from a Broker.
 //!
-//! A daemon runs jobs only when `indexing.run_jobs` is true (the default) **and**
-//! `indexing.worker_credential_file` names a readable worker credential. A dedicated worker
-//! (`graphit daemon --worker` or `daemon.mode: worker`) runs nothing else: no listener, MCP,
-//! UI, Now or inventory. A daemon without a credential never reads `indexing.ssh` or
-//! `indexing.cache`.
+//! A daemon runs jobs only when `indexing.run_jobs` is true (the default for a dedicated
+//! worker, `graphit daemon --worker` or `daemon.mode: worker`, and off for other daemons)
+//! **and** the installation's one provider is a Broker signed in with a service credential
+//! (`graphit login --service-credential-file`): that credential, which needs `indexing:work`,
+//! leases the jobs. A dedicated worker runs nothing else: no listener, MCP, UI, Now or
+//! inventory. A daemon that runs no jobs never reads `indexing.ssh` or `indexing.cache`.
 //!
 //! Git runs as the system `git` with OpenSSH and the worker's own key, or over HTTPS with
 //! the worker's own token ([`git`]). Each repository has a bare clone in the worker's cache
@@ -45,8 +46,6 @@ use wire::{LeaseRequest, SshPublicKey, WorkerRegistration};
 pub const CONFIG_KEYS: &[&str] = &[
     "daemon.mode",
     "indexing.run_jobs",
-    "indexing.broker_provider",
-    "indexing.worker_credential_file",
     "indexing.work_dir",
     "indexing.concurrency",
     "indexing.job_timeout",
@@ -152,8 +151,9 @@ pub fn worker_mode(config: &ConfigSnapshot, flag: bool) -> io::Result<bool> {
 /// The settings a daemon that runs jobs needs; `None` when it runs none.
 #[derive(Clone, Debug)]
 pub struct WorkerSettings {
-    pub broker_provider: String,
-    pub credential_file: PathBuf,
+    /// The Broker of the installation's service sign-in, and its credential.
+    pub broker_endpoint: String,
+    pub credential: SecretString,
     pub work_dir: PathBuf,
     pub concurrency: usize,
     pub job_timeout: Duration,
@@ -178,8 +178,9 @@ pub struct HttpsSettings {
 }
 
 impl WorkerSettings {
-    /// Reads `indexing.*`. Returns `None` when `run_jobs` is false or no credential file is
-    /// set; only then are the SSH and cache settings read and checked.
+    /// Reads `indexing.*`. Returns `None` when `run_jobs` is false or the installation is not
+    /// signed in to a Broker with a service credential; only otherwise are the SSH and cache
+    /// settings read and checked.
     pub fn read(
         config: &ConfigSnapshot,
         installation: &InstallationPaths,
@@ -187,13 +188,13 @@ impl WorkerSettings {
     ) -> io::Result<Option<Self>> {
         let run_jobs = config
             .get::<bool>(&key("indexing.run_jobs")?)?
-            .unwrap_or(true);
-        let Some(credential_file) = text(config, "indexing.worker_credential_file")? else {
-            return Ok(None);
-        };
+            .unwrap_or(worker_mode(config, false)?);
         if !run_jobs {
             return Ok(None);
         }
+        let Some((broker_endpoint, credential)) = service_sign_in(installation)? else {
+            return Ok(None);
+        };
         let path = |value: String| -> PathBuf {
             let path = PathBuf::from(value);
             if path.is_absolute() {
@@ -262,9 +263,8 @@ impl WorkerSettings {
             timeout: duration(config, "indexing.scip.timeout", Duration::from_secs(1800))?,
         };
         let settings = Self {
-            broker_provider: text(config, "indexing.broker_provider")?
-                .ok_or_else(|| invalid("indexing.broker_provider names the Broker provider"))?,
-            credential_file: path(credential_file),
+            broker_endpoint,
+            credential,
             work_dir: text(config, "indexing.work_dir")?
                 .map(path)
                 .unwrap_or_else(|| installation.root().join("indexing")),
@@ -330,7 +330,6 @@ impl WorkerSettings {
             let _ = (what, code);
             Ok(())
         };
-        readable(&self.credential_file, "the worker credential")?;
         readable(&self.known_hosts_file, "known_hosts")?;
         if let Some(key) = &self.key_file {
             private(key, "the SSH key", "ssh_key_permissions")?;
@@ -352,8 +351,12 @@ impl WorkerSettings {
     }
 }
 
-/// The Broker endpoint of `provider` in the installation's auth.json.
-pub fn broker_endpoint(installation: &InstallationPaths, provider: &str) -> io::Result<String> {
+/// The installation's Broker sign-in with a service credential (`graphit login
+/// --service-credential-file`): the Broker's endpoint and the credential. `None` when the one
+/// provider is not a Broker or its sign-in is a person's.
+pub fn service_sign_in(
+    installation: &InstallationPaths,
+) -> io::Result<Option<(String, SecretString)>> {
     use graphit_auth::profile::{ProfileLimits, ProviderKind};
     let limits = ProfileLimits {
         bytes: 1 << 20,
@@ -366,22 +369,21 @@ pub fn broker_endpoint(installation: &InstallationPaths, provider: &str) -> io::
     let store = graphit_auth::store::AuthStore::new(installation.root(), limits)
         .map_err(io::Error::other)?;
     let snapshot = store.load().map_err(io::Error::other)?;
-    let record = snapshot
-        .document()
-        .providers()
-        .iter()
-        .find(|p| p.name() == provider)
-        .ok_or_else(|| invalid(format!("no provider {provider} in auth.json")))?;
-    match &record.config().kind {
-        ProviderKind::Broker(broker)
-        | ProviderKind::Local {
-            broker: Some(broker),
-            ..
-        } => Ok(broker.endpoint.clone()),
-        ProviderKind::Local { broker: None, .. } => {
-            Err(invalid(format!("provider {provider} has no Broker")))
-        }
-    }
+    let Ok((provider, profile)) = snapshot.document().active() else {
+        return Ok(None);
+    };
+    let ProviderKind::Broker(broker) = &provider.config().kind else {
+        return Ok(None);
+    };
+    Ok(profile
+        .broker_device_data()
+        .filter(|data| data.service_credential)
+        .map(|data| {
+            (
+                broker.endpoint.clone(),
+                SecretString::from(data.tokens.access_token.expose().to_owned()),
+            )
+        }))
 }
 
 /// The running worker: its Broker client, git settings, cache and identity.
@@ -407,19 +409,12 @@ impl Worker {
     /// Prepares the worker from settings: reads the credential, resolves `git`, sweeps
     /// leftover job directories and keeps a stable worker ID in `work_dir/worker.json`.
     pub fn start(
-        installation: &InstallationPaths,
         settings: WorkerSettings,
         environment: Vec<(OsString, OsString)>,
         home: PathBuf,
     ) -> io::Result<Self> {
         settings.check_files()?;
-        let credential = std::fs::read_to_string(&settings.credential_file)?;
-        let credential = credential.trim();
-        if credential.is_empty() {
-            return Err(invalid("the worker credential file is empty"));
-        }
-        let endpoint = broker_endpoint(installation, &settings.broker_provider)?;
-        let broker = BrokerClient::new(&endpoint, SecretString::from(credential.to_owned()))?;
+        let broker = BrokerClient::new(&settings.broker_endpoint, settings.credential.clone())?;
         let var = |name: &str| {
             environment
                 .iter()

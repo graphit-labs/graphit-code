@@ -89,7 +89,9 @@ impl NativeProfileManager<'_> {
         now: i64,
     ) -> Result<AuthPublicationEffect, BrokerServiceLoginError> {
         let token = login.credential.expose_secret().trim();
-        if !token.starts_with("gb_sc_")
+        // A service credential, or an indexing job's token (the bot, until the job ends):
+        // a Graphit Code worker signs each job's installation in with it.
+        if !(token.starts_with("gb_sc_") || token.starts_with("gb_ij_"))
             || token.len() > 512
             || !token
                 .bytes()

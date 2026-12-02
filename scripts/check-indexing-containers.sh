@@ -23,7 +23,9 @@
 #   MINIO_BIN, MC_BIN  prebuilt MinIO and mc (same release as docker/server/compose.yaml); without
 #                      them the image builds both with the pinned Go toolchain image
 #   EMBEDDINGS_BUNDLE  a gguf-embeddinggemma2 bundle directory (with model.json): the Broker then
-#                      serves embeddings, as index jobs embed Knowledge and AST through it
+#                      serves embeddings, as index jobs embed Knowledge and AST through it;
+#                      without it the Broker embeds through a fake OpenAI-compatible upstream
+#                      on loopback (deterministic vectors)
 #   SCIP_DOCKER_HOST   a rootless Docker daemon (DOCKER_HOST form) holding the image
 #   SCIP_IMAGES        `<SCIP_IMAGES>-go:<SCIP_VERSION>`, a Graphit SCIP Go image built from
 #   SCIP_VERSION       graphit-scip (with GRAPHIT_SCIP_WORKSPACE=copy); all three run the SCIP part
@@ -37,7 +39,7 @@ BASE=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 GO=golang:1.25-trixie@sha256:2c4c60ef415fbfa5e90300722293bef36c5e63fae17570ce18f580af933dbd73
 MINIO_PKG=github.com/minio/minio@v0.0.0-20251015172955-9e49d5e7a648
 MC_PKG=github.com/minio/mc@v0.0.0-20250313080218-cf909e1063a9
-SSH_PORT=29422 HTTPS_PORT=29443 MINIO_PORT=9795 BROKER_PORT=8795 API_PORT=8797
+SSH_PORT=29422 HTTPS_PORT=29443 MINIO_PORT=9795 BROKER_PORT=8795 API_PORT=8797 EMBED_PORT=8798
 BROKER=http://127.0.0.1:$BROKER_PORT
 : "${BROKER_BIN:?set BROKER_BIN to a graphit-broker binary}"
 : "${GRAPHIT_BIN:?set GRAPHIT_BIN to a graphit binary}"
@@ -276,6 +278,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(('127.0.0.1', int(sys.argv[2])), Handler).serve_forever()
 EOF
 python3 -I "$WORK/fake_api.py" "$WORK/api.log" "$API_PORT" > "$WORK/fake_api.out" 2>&1 &
+if [ -z "${EMBEDDINGS_BUNDLE:-}" ]; then
+  say "fake OpenAI-compatible embeddings on 127.0.0.1:$EMBED_PORT"
+  cat > "$WORK/fake_embeddings.py" <<'EOF'
+import hashlib, http.server, json, math, sys
+DIM = 768
+def vector(text):
+    seed = hashlib.sha256(text.encode()).digest()
+    raw = [((seed[i % 32] ^ (i * 31)) % 255) / 127.0 - 1.0 for i in range(DIM)]
+    norm = math.sqrt(sum(v * v for v in raw)) or 1.0
+    return [v / norm for v in raw]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+        texts = body.get('input') or []
+        texts = [texts] if isinstance(texts, str) else texts
+        out = json.dumps({'object': 'list', 'model': body.get('model', 'fake'),
+            'data': [{'object': 'embedding', 'index': i, 'embedding': vector(t)} for i, t in enumerate(texts)],
+            'usage': {'prompt_tokens': 0, 'total_tokens': 0}}).encode()
+        self.send_response(200); self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
+    def log_message(self, *args): pass
+http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Handler).serve_forever()
+EOF
+  python3 -I "$WORK/fake_embeddings.py" "$EMBED_PORT" > "$WORK/fake_embeddings.out" 2>&1 &
+fi
 
 # ---- the Broker ----
 say "Broker on $BROKER"
@@ -334,6 +361,27 @@ services:
       device: cpu
       device_id: 0
       manifest_limits: {max_manifest_bytes: 1048576, max_artifacts: 32, max_role_bytes: 128, max_relative_path_bytes: 4096, max_id_bytes: 256, max_revision_bytes: 256, max_dimension: 65536, max_tokens: 8192}
+EMB
+else cat <<EMB
+services:
+  embeddings:
+    enabled: true
+    max_batch: 16
+    request_timeout: 45s
+    required_scopes: []
+    request_body_bytes: 2097152
+    response_body_bytes: 4194304
+    dimensions: 768
+    max_input_bytes: 1048576
+    vector_json_bytes: 1048576
+    metadata_bytes: 65536
+    upstream:
+      protocol: OpenAI-compatible
+      model: gt-fake
+      model_revision: gt-fake-r1
+      recipe: retrieval-v1
+      url: http://127.0.0.1:$EMBED_PORT/embeddings
+      transport: {request_body_bytes: 4194304, response_body_bytes: 16777216, url_bytes: 2048, header_bytes: 8192, header_count: 32, max_in_flight: 4, max_idle_per_host: 2, idle_timeout: 30s, max_certificates: 8, max_certificate_bytes: 65536, allow_loopback_http: true}
 EMB
 fi)
 oidc:
@@ -405,14 +453,14 @@ admin POST /admin/api/v1/grants '{"id":"workers","name":"Workers","access":"subj
 expect "$(field status < "$WORK/out")" 201 "grant indexing:work"
 
 # ---- the worker ----
-say "worker (graphit daemon --worker) with its own key and strict known_hosts"
+say "worker (graphit daemon --worker) signed in with its service credential, its own key and strict known_hosts"
 cp "$WORK/keys/worker" "$WORK/keys/known_hosts" "$WORK/worker/"
 chmod 0600 "$WORK/worker/worker" "$WORK/worker/credential"
 export GRAPHIT_GLOBAL_DIR=$WORK/worker/install
 graphit() { "$GRAPHIT_BIN" --non-interactive "$@"; }
-graphit provider add company --type local --broker-endpoint "$BROKER" >/dev/null
-graphit config set --global indexing.broker_provider company >/dev/null
-graphit config set --global indexing.worker_credential_file "$WORK/worker/credential" >/dev/null
+# The worker signs in to the Broker with its service credential, like a shared server.
+graphit provider add company --type broker --broker-endpoint "$BROKER" >/dev/null
+graphit login --provider company --profile company --service-credential-file "$WORK/worker/credential" >/dev/null
 graphit config set --global indexing.ssh.key_file "$WORK/worker/worker" >/dev/null
 graphit config set --global indexing.ssh.known_hosts_file "$WORK/worker/known_hosts" >/dev/null
 graphit config set --global indexing.allowed_hosts '["127.0.0.1"]' >/dev/null
@@ -464,6 +512,14 @@ print(json.dumps({k:b[0][k] for k in ("status","knowledge_version","ast_version"
 jobs() { python3 -I -c 'import json,sys
 for j in json.load(open(sys.argv[1]))["body"]["jobs"][:12]:
     print(j["kind"], j["branch"], (j["commit"] or "")[:12], j["state"], j["error_code"], (j["error_message"] or "")[:200])' "$WORK/repo.json"; }
+# The log tail of the newest succeeded index job in the repository answer $1, into $2.
+index_log() {
+  local id
+  id=$(python3 -I -c 'import json,sys
+print([j for j in json.load(open(sys.argv[1]))["body"]["jobs"] if j["kind"]=="index" and j["state"]=="succeeded"][0]["id"])' "$1")
+  admin GET "/admin/api/v1/indexing/jobs/$id" | python3 -I -c 'import json,sys
+print(json.load(sys.stdin)["body"]["job"]["log_tail"] or "")' > "$2"
+}
 # Waits until no job of the repository is queued or leased.
 settle() {
   local _
@@ -551,7 +607,7 @@ expect "$(catalog ast branch/default)" "latest=${B:0:12} versions=${B:0:12},${C:
 python3 -I -c 'import json,sys
 jobs=json.load(open(sys.argv[1]))["body"]["jobs"]
 j=[j for j in jobs if j["kind"]=="index" and j["branch"]=="main" and j["state"]=="succeeded"][0]
-s={p["status"] for p in j["result"]["publications"]}
+s={p["status"] for p in j["result"]["publications"] if p["id"]=="branch/main"}
 sys.exit(0 if s=={"latest"} else "the reset republished: %s" % s)' "$WORK/repo.json"
 
 say "rotate the secret: the hook is recreated, the old secret works during the grace window"
@@ -615,13 +671,13 @@ d=json.load(open(sys.argv[1]))["body"]
 sys.exit(0 if not any(j["state"] in ("queued","leased") for j in d["jobs"]) and d["branches"] else 1)' "$WORK/app.json" && break
   sleep 2
 done
-python3 -I - "$WORK/app.json" "$APP_SHA" "$LIB_SHA" <<'PY'
+index_log "$WORK/app.json" "$WORK/app-log.txt"
+python3 -I - "$WORK/app.json" "$APP_SHA" "$LIB_SHA" "$WORK/app-log.txt" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["body"]
 main = [b for b in d["branches"] if b["name"] == "main"][0]
 assert main["status"] == "indexed" and main["indexed_sha"] == sys.argv[2], main
-index = [j for j in d["jobs"] if j["kind"] == "index" and j["state"] == "succeeded"][0]
-log = index["log_tail"] or ""
+log = open(sys.argv[4]).read()
 assert f"submodule vendor/lib at {sys.argv[3]}" in log, log
 assert "submodule skipped: ext: not on the repository's host" in log, log
 print("HTTPS main indexed with vendor/lib; ext skipped")
@@ -702,20 +758,18 @@ j=json.load(open(sys.argv[1]))["body"]["jobs"]
 sys.exit(0 if not any(x["state"] in ("queued","leased") for x in j) else 1)' "$WORK/scip.json" && break
     sleep 2
   done
-  python3 -I - "$WORK/scip.json" "$GO_SHA" "$SCIP_IMAGES-go:$SCIP_VERSION" <<'PY'
+  index_log "$WORK/scip.json" "$WORK/scip-log.txt"
+  python3 -I - "$WORK/scip.json" "$GO_SHA" "$SCIP_IMAGES-go:$SCIP_VERSION" "$WORK/scip-log.txt" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))["body"]
 main = [b for b in d["branches"] if b["name"] == "main"][0]
 assert main["status"] == "indexed" and main["indexed_sha"] == sys.argv[2], main
-index = [j for j in d["jobs"] if j["kind"] == "index" and j["state"] == "succeeded"][0]
-log = index["log_tail"] or ""
+log = open(sys.argv[4]).read()
 assert "SCIP in the rootless sandbox" in log, log
-assert f"AST SCIP go: Docker" in log and sys.argv[3] in log, log
+assert "AST SCIP go: Docker" in log and sys.argv[3] in log, log
 assert "AST SCIP go: compiler produced an index" in log and "in the sandbox" in log, log
 assert "unavailable" not in log and "produced no index" not in log, log
-print("SCIP job log:
-" + "
-".join(l for l in log.splitlines() if "SCIP" in l))
+print("SCIP job log:", *(l for l in log.splitlines() if "SCIP" in l), sep="\n")
 PY
   run=$(grep '^run ' "$WORK/docker-calls.log" | head -1)
   printf 'sandboxed docker run: %s\n' "$run"

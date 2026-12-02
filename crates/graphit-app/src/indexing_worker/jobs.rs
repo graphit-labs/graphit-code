@@ -389,7 +389,8 @@ impl Worker {
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
         let result = async {
-            self.prepare_installation(&state, job, &token, allow_loopback, sandbox)?;
+            self.prepare_installation(&state, job, &token, allow_loopback, sandbox)
+                .await?;
             log.line(format!("indexing {branch} at {commit}"));
             let daemon = self.start_daemon(&job_dir, &state, &src, sandbox.is_some())?;
             let outcome = async {
@@ -636,7 +637,8 @@ impl Worker {
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
         let result = async {
-            self.prepare_installation(&state, job, token, allow_loopback, None)?;
+            self.prepare_installation(&state, job, token, allow_loopback, None)
+                .await?;
             let daemon = self.start_daemon(job_dir, &state, &src, false)?;
             let outcome = async {
                 let deadline = Instant::now() + self.settings.job_timeout;

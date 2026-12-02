@@ -54,6 +54,15 @@ async fn broker(fake: Arc<Fake>) -> String {
             post(|| async { StatusCode::NO_CONTENT }),
         )
         .route("/v1/indexing/jobs/{id}/heartbeat", post(heartbeat))
+        // A job installation signs in with its job token: the bot, a service identity.
+        .route(
+            "/v1/identity",
+            axum::routing::get(|| async {
+                Json(json!({"issuer":"local","subject":"graphit-indexer",
+                    "username":"graphit-indexer","name":null,"organization":null,"teams":[],
+                    "kind":"service","expires_in":3600}))
+            }),
+        )
         .route("/v1/indexing/jobs/{id}/complete", post(complete))
         .with_state(fake);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -165,8 +174,8 @@ fn worker_with(root: &Path, endpoint: &str, graphit: PathBuf) -> Arc<Worker> {
     };
     let work_dir = root.join("work_dir");
     let settings = WorkerSettings {
-        broker_provider: "company".into(),
-        credential_file: root.join("credential"),
+        broker_endpoint: endpoint.into(),
+        credential: SecretString::from("gb_sc_worker"),
         work_dir: work_dir.clone(),
         concurrency: 1,
         job_timeout: Duration::from_secs(120),
@@ -205,6 +214,13 @@ fn worker_with(root: &Path, endpoint: &str, graphit: PathBuf) -> Arc<Worker> {
     })
 }
 
+/// `job` whose publication (and job installation sign-in) goes to the fake Broker.
+fn at(mut job: LeasedJob, endpoint: &str) -> LeasedJob {
+    if let Some(publication) = job.publication.as_mut() {
+        publication.provider_endpoint = endpoint.into();
+    }
+    job
+}
 fn job(kind: &str, origin: &Path, branch: Option<&str>, commit: Option<&str>) -> LeasedJob {
     LeasedJob {
         job: JobLease {
@@ -424,7 +440,7 @@ async fn retire_and_prune_edit_both_catalogs_through_a_job_daemon() {
     let cancel = Cancellation::default();
 
     // The default branch's retirement takes the alias out too.
-    let mut retire = job("retire", &origin, Some("main"), None);
+    let mut retire = at(job("retire", &origin, Some("main"), None), &endpoint);
     retire.publication.as_mut().unwrap().alias = Some("branch/default".into());
     assert_eq!(worker.run_job(retire, cancel.clone()).await, None);
     let (_, retired) = fake.completed.lock().unwrap().pop().unwrap();
@@ -450,7 +466,10 @@ async fn retire_and_prune_edit_both_catalogs_through_a_job_daemon() {
 
     assert_eq!(
         worker
-            .run_job(job("prune", &origin, Some("main"), None), cancel.clone())
+            .run_job(
+                at(job("prune", &origin, Some("main"), None), &endpoint),
+                cancel.clone(),
+            )
             .await,
         None
     );
@@ -481,7 +500,7 @@ async fn gc_purges_only_its_branch_and_reports_kept_snapshots() {
         id: id.into(),
         version: version.into(),
     };
-    let mut gc = job("gc", &origin, Some("main"), None);
+    let mut gc = at(job("gc", &origin, Some("main"), None), &endpoint);
     gc.publication.as_mut().unwrap().alias = Some("branch/default".into());
     gc.purge = vec![
         snapshot("knowledge", "branch/main", "111111111111"),
@@ -710,4 +729,49 @@ async fn partial_clones_check_out_same_host_submodules_recursively() {
             .stdout
             .is_empty()
     );
+}
+
+#[test]
+fn only_a_service_sign_in_to_a_broker_runs_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let installation = graphit_core::project_paths::InstallationPaths::resolve(
+        graphit_core::brand::Brand::default(),
+        dir.path(),
+        None,
+        Some(dir.path()),
+    )
+    .unwrap();
+    // A fresh installation has the local provider: no Broker, no jobs.
+    assert!(super::service_sign_in(&installation).unwrap().is_none());
+    let config = |entries: &[(&str, Value)]| {
+        let brand = graphit_core::brand::Brand::default();
+        graphit_core::config::ConfigSnapshot::new(
+            &brand,
+            [graphit_core::config::ConfigDocument::new(
+                &brand,
+                graphit_core::config::ConfigSource::Global,
+                entries
+                    .iter()
+                    .map(|(k, v)| (graphit_core::config::ConfigKey::new(k).unwrap(), v.clone())),
+            )
+            .unwrap()],
+        )
+        .unwrap()
+    };
+    let home = dir.path().join("home");
+    for entries in [
+        vec![("daemon.mode", json!("worker"))],
+        vec![("indexing.run_jobs", json!(true))],
+        vec![
+            ("daemon.mode", json!("worker")),
+            ("indexing.run_jobs", json!(false)),
+        ],
+        vec![],
+    ] {
+        assert!(
+            WorkerSettings::read(&config(&entries), &installation, &home)
+                .unwrap()
+                .is_none()
+        );
+    }
 }

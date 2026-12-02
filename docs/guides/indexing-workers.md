@@ -53,36 +53,49 @@ author is the Broker's bot, `graphit-indexer`.
 
 ## Which daemons run jobs
 
+A worker is signed in like a shared server: the installation's one provider is the Broker, and
+it signs in with a **service credential** (`graphit login --service-credential-file`) whose
+identity holds `indexing:work`. That credential leases jobs; it cannot publish. Each job's own
+installation then signs in to the same Broker with the **job token** the lease carries (the
+`graphit-indexer` bot, valid until the job ends), through the same service sign-in.
+
 A daemon runs indexing jobs only when **both**:
 
-- `indexing.run_jobs` is `true` (the default), and
-- `indexing.worker_credential_file` names a readable worker credential.
+- `indexing.run_jobs` is `true` (the default in worker mode; off for other daemons), and
+- the installation is signed in to its Broker with a service credential.
 
 So:
 
-- **Developer daemons** have no worker credential: they never lease a job and never read
-  `indexing.ssh`.
-- **A shared server** (the Compose `graphit` service) sets `indexing.run_jobs: false`. It never
-  fetches for indexing and needs no SSH key or `known_hosts`.
+- **Developer daemons** run no jobs: `run_jobs` is off, and a person's sign-in never counts.
+  They never read `indexing.ssh`.
+- **A shared server** (the Compose `graphit` service) is signed in with a service credential
+  but runs no jobs (`indexing.run_jobs` stays off; Compose also sets
+  `GRAPHIT_INDEXING__RUN_JOBS=false`). It never fetches for indexing and needs no SSH key or
+  `known_hosts`.
 - **A dedicated worker** runs `graphit daemon --worker`, or sets `daemon.mode: worker`. It has
-  no listener, web UI, MCP, Now or inventory: it only runs jobs. Its key and `known_hosts` are
-  checked at startup, and a missing or unreadable file stops it with a clear message.
+  no listener, web UI, MCP, Now or inventory: it only runs jobs. Its sign-in, key and
+  `known_hosts` are checked at startup, and a missing one stops it with a clear message.
 
-A daemon that has a credential and is not in worker mode runs jobs beside its own projects, in
-installations that never appear in its UI or inventory. Prefer a dedicated worker.
+A daemon with `indexing.run_jobs: true` that is not in worker mode runs jobs beside its own
+projects, in installations that never appear in its UI or inventory. Prefer a dedicated worker.
 
 ## Set up a worker
 
 1. **In the Broker console**, under **People & services**, create a service identity for the
    worker (for example `graphit-worker-1`) and issue it a token. Give it a grant with the
-   capability `indexing:work` on all projects (`*`). Save the token in a file readable only by
-   the worker.
-2. **The Broker provider.** The worker reads the Broker's address from a provider in its
-   `auth.json`; it needs no login:
+   capability `indexing:work` on all projects (`*`). Save the token (`gb_sc_…`) in a file
+   readable only by the worker.
+2. **Sign the worker in to the Broker** with that credential, the same way a shared server
+   signs in (the Broker becomes the installation's one provider):
 
    ```bash
-   graphit provider add company --type local --broker-endpoint https://broker.example.com
+   graphit provider add company --type broker --broker-endpoint https://broker.example.com
+   graphit login --provider company --profile company \
+     --service-credential-file /etc/graphit/worker-credential
    ```
+
+   The credential is never refreshed: it lasts until it expires or is revoked. To rotate it,
+   issue a new one and run the `login` line again.
 
 3. **A Git credential.** For SSH remotes, an SSH key the worker fetches with, without a
    passphrase (the worker never prompts). For HTTPS remotes, a token: see
@@ -100,8 +113,6 @@ installations that never appear in its UI or inventory. Prefer a dedicated worke
 4. **Configure and start it:**
 
    ```bash
-   graphit config set --global indexing.broker_provider company
-   graphit config set --global indexing.worker_credential_file /etc/graphit/worker-credential
    graphit config set --global indexing.ssh.key_file /etc/graphit/id_ed25519
    graphit config set --global indexing.ssh.known_hosts_file /etc/graphit/known_hosts
    graphit daemon --worker
@@ -121,9 +132,9 @@ them.
 ### With Docker Compose
 
 [`docker/server`](../../docker/server) has a `graphit-worker` service: the same image with
-`GRAPHIT_DAEMON__MODE=worker`, and the credential, key and `known_hosts` as secrets from
-`docker/server/worker/`. The main `graphit` service sets `GRAPHIT_INDEXING__RUN_JOBS=false` and
-gets no key.
+`GRAPHIT_DAEMON__MODE=worker`, and the service credential, key and `known_hosts` as secrets
+from `docker/server/worker/`. It signs in once with the credential; the main `graphit` service
+sets `GRAPHIT_INDEXING__RUN_JOBS=false` and gets no key.
 
 ```bash
 cd docker/server
@@ -133,7 +144,9 @@ ssh-keyscan github.com > worker/known_hosts      # check against the published f
 printf %s "$WORKER_TOKEN" > worker/credential     # the gb_sc_ token from the Broker console
 sudo chown -R 10001:10001 worker && sudo chmod 0600 worker/*
 docker compose run --rm -T graphit-worker graphit --non-interactive provider add company \
-  --type local --broker-endpoint "https://$BROKER_HOST"
+  --type broker --broker-endpoint "https://$BROKER_HOST"
+docker compose run --rm -T graphit-worker graphit --non-interactive login --provider company \
+  --profile company --service-credential-file /run/secrets/graphit-worker-credential
 docker compose up -d graphit-worker
 ```
 
@@ -251,8 +264,9 @@ indexing.work_dir/            (default <installation>/indexing)
   marker (the pinned project, not `ephemeral`), checks the commit out with its branch (a clone
   that shares the cache's objects, so the branch is the project version) and indexes it with the
   daemon's own pipeline: a `graphit daemon foreground` on that checkout, in a separate
-  installation under `jobs/<job>/state`. That installation is connected to the Broker like any
-  Broker-connected daemon, with the job's token as its Broker key and `broker.presence: false`
+  installation under `jobs/<job>/state`. That installation has the Broker as its one provider,
+  signed in with the job's token through the service sign-in (checked by the Broker's
+  `GET /v1/identity` as the bot), and `broker.presence: false`
   (it never appears in the Broker's inventory or Now), so Knowledge and AST embeddings go
   through the Broker's `/v1/embeddings` when its discovery document advertises embeddings;
   without them the job indexes without vectors and reports `"embeddings":"none"`. The job

@@ -2,8 +2,9 @@
 //!
 //! The job gets its own installation (`jobs/<id>/state`), so nothing it builds reaches the
 //! worker's inventory, UI or Now. That installation is connected to the Broker exactly like
-//! a Broker-connected daemon: a provider with the Broker's endpoint whose embeddings and
-//! rerank go through the Broker, and a profile whose Broker key is the job token. The job
+//! a Broker-connected server: the Broker is its one provider, signed in with the job token
+//! through the service sign-in (`graphit login --service-credential-file`), so embeddings,
+//! rerank and storage go through the Broker as the bot. The job
 //! daemon (`graphit daemon foreground` on a checkout with the branch checked out, so the branch
 //! is the project version) indexes AST
 //! and Knowledge, embeds through the Broker when it serves embeddings, and publishes with
@@ -93,8 +94,9 @@ pub(crate) struct JobDaemon {
 }
 
 impl Worker {
-    /// The job installation: configuration and the Broker profile holding the job token.
-    pub(crate) fn prepare_installation(
+    /// The job installation: configuration, the Broker as its one provider and a sign-in with
+    /// the job token (the same service sign-in a server uses with its `gb_sc_` credential).
+    pub(crate) async fn prepare_installation(
         &self,
         state: &Path,
         job: &LeasedJob,
@@ -140,76 +142,13 @@ impl Worker {
                 .set(key, value, Duration::from_secs(10), &cancel)
                 .map_err(step("job_setup_failed"))?;
         }
-        let config = ConfigSnapshot::new(
-            &brand,
-            [
-                graphit_hub::policy::HubResourcePolicy::distribution_defaults(&brand)
-                    .map_err(step("job_setup_failed"))?,
-            ],
-        )
-        .map_err(step("job_setup_failed"))?;
-        let policy = graphit_hub::policy::HubResourcePolicy::resolve(&config)
-            .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
-        let original = policy
-            .request_context(Instant::now(), &cancel)
-            .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
-        use crate::auth_cli::{
-            Command, LoginArguments, ProviderArguments, ProviderCommand, ProviderFields,
-            ProviderType, ServiceMode,
-        };
-        let commands = [
-            Command::Provider(Box::new(ProviderArguments {
-                command: ProviderCommand::Add {
-                    name: PROVIDER.into(),
-                    kind: ProviderType::Local,
-                    fields: ProviderFields {
-                        broker_endpoint: Some(publication.provider_endpoint.clone()),
-                        embedding_mode: Some(ServiceMode::Broker),
-                        rerank_mode: Some(ServiceMode::Broker),
-                        ..ProviderFields::default()
-                    },
-                },
-            })),
-            Command::Login(Box::new(LoginArguments {
-                service_credential: None,
-                device: false,
-                profile: PROFILE.into(),
-                provider: PROVIDER.into(),
-                username: Some(publication.author.clone()),
-                organization: None,
-                teams: Vec::new(),
-                anonymous: false,
-                s3_disabled: false,
-                mcp_key: None,
-                broker_key: Some(token.clone()),
-                embedding_api_key: None,
-                rerank_api_key: None,
-                s3_access_key: None,
-                s3_secret_key: None,
-                s3_session_token: None,
-                s3_expires_at: None,
-                aws_profile: None,
-            })),
-        ];
-        for command in commands {
-            let mut sink = Vec::new();
-            let code = crate::auth_entry::run(
-                command,
-                &installation,
-                &policy,
-                &original,
-                &mut sink,
-                &mut io::sink(),
-                |_| Ok(()),
-            )
-            .map_err(step("job_setup_failed"))?;
-            if code != std::process::ExitCode::SUCCESS {
-                return Err(StepError {
-                    code: "job_setup_failed",
-                    message: String::from_utf8_lossy(&sink).into_owned(),
-                });
-            }
-        }
+        let endpoint = publication.provider_endpoint.clone();
+        let token = token.clone();
+        let signed_in = installation.clone();
+        // The sign-in calls the Broker and runs its own runtime: off the async workers.
+        tokio::task::spawn_blocking(move || job_sign_in(&signed_in, &endpoint, token))
+            .await
+            .map_err(|e| step("job_setup_failed")(io::Error::other(e)))??;
         Ok(installation)
     }
 
@@ -690,6 +629,90 @@ impl Worker {
         }
         Ok(receipts)
     }
+}
+
+/// Makes the job installation's one provider the Broker at `endpoint` and signs it in with
+/// the job token, checked by the Broker's `GET /v1/identity` as the bot's service identity.
+fn job_sign_in(
+    installation: &InstallationPaths,
+    endpoint: &str,
+    token: SecretString,
+) -> Result<(), StepError> {
+    let brand = installation.brand().clone();
+    let cancel = Cancellation::default();
+    let config = ConfigSnapshot::new(
+        &brand,
+        [
+            graphit_hub::policy::HubResourcePolicy::distribution_defaults(&brand)
+                .map_err(step("job_setup_failed"))?,
+        ],
+    )
+    .map_err(step("job_setup_failed"))?;
+    let policy = graphit_hub::policy::HubResourcePolicy::resolve(&config)
+        .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
+    let original = policy
+        .request_context(Instant::now(), &cancel)
+        .map_err(|e| step("job_setup_failed")(io::Error::other(e)))?;
+    use crate::auth_cli::{
+        Command, LoginArguments, ProviderArguments, ProviderCommand, ProviderFields, ProviderType,
+    };
+    let commands = [
+        Command::Provider(Box::new(ProviderArguments {
+            command: ProviderCommand::Add {
+                name: PROVIDER.into(),
+                kind: ProviderType::Broker,
+                fields: ProviderFields {
+                    broker_endpoint: Some(endpoint.to_owned()),
+                    ..ProviderFields::default()
+                },
+            },
+        })),
+        Command::Login(Box::new(LoginArguments {
+            service_credential: Some(token),
+            device: false,
+            profile: PROFILE.into(),
+            provider: PROVIDER.into(),
+            username: None,
+            organization: None,
+            teams: Vec::new(),
+            anonymous: false,
+            s3_disabled: false,
+            mcp_key: None,
+            broker_key: None,
+            embedding_api_key: None,
+            rerank_api_key: None,
+            s3_access_key: None,
+            s3_secret_key: None,
+            s3_session_token: None,
+            s3_expires_at: None,
+            aws_profile: None,
+        })),
+    ];
+    for command in commands {
+        let mut sink = Vec::new();
+        let mut diagnostic = Vec::new();
+        let code = crate::auth_entry::run(
+            command,
+            installation,
+            &policy,
+            &original,
+            &mut sink,
+            &mut diagnostic,
+            |_| Ok(()),
+        )
+        .map_err(step("job_setup_failed"))?;
+        if code != std::process::ExitCode::SUCCESS {
+            return Err(StepError {
+                code: "job_setup_failed",
+                message: format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&sink),
+                    String::from_utf8_lossy(&diagnostic)
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 impl JobDaemon {

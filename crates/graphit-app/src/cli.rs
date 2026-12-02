@@ -3174,17 +3174,19 @@ fn run_foreground_daemon(
         let settings = jobs.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "worker mode needs indexing.worker_credential_file and indexing.run_jobs: true",
+                "worker mode needs the Broker as the provider, signed in with a service \
+                 credential (graphit login --service-credential-file), and indexing.run_jobs",
             )
         })?;
-        let worker = Worker::start(installation, settings, environment, home)?;
+        let worker = Worker::start(settings, environment, home)?;
         eprintln!("indexing worker {} started", worker.id());
         runtime.block_on(std::sync::Arc::new(worker).run(original.cancellation().clone()))?;
         return Ok(ExitCode::SUCCESS);
     }
-    // A daemon with a worker credential also runs jobs, in installations isolated from its own.
+    // A daemon with indexing.run_jobs and a service sign-in also runs jobs, in installations
+    // isolated from its own.
     let jobs = jobs
-        .map(|settings| Worker::start(installation, settings, environment.clone(), home))
+        .map(|settings| Worker::start(settings, environment.clone(), home))
         .transpose()?
         .map(|worker| {
             runtime.spawn(std::sync::Arc::new(worker).run(original.cancellation().clone()))
