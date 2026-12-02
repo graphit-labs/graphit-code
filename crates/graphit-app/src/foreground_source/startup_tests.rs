@@ -737,6 +737,9 @@ async fn a_fresh_daemon_activates_local_and_downloads_its_models() -> Result {
         .as_ref()
         .expect("serving daemon")
         .index_control();
+    let address = owner.address().expect("listening daemon");
+    let key = owner.auth.runtime().check(original.snapshot())?;
+    let raw = Zeroizing::new(std::str::from_utf8(key.secret(original.snapshot())?)?.to_owned());
     let stop = Cancellation::default();
     let mut running = tokio::task::JoinSet::new();
     {
@@ -757,6 +760,18 @@ async fn a_fresh_daemon_activates_local_and_downloads_its_models() -> Result {
     };
     assert_eq!(ready["models"].as_array().unwrap().len(), 2);
     assert_eq!(source.requests(), 2);
+    // `graphit daemon status` and `graphit models` read it from the daemon.
+    let reply: serde_json::Value = reqwest::Client::new()
+        .post(format!("http://{address}/admin/daemon"))
+        .header("x-graphit-auth-origin", "runtime")
+        .bearer_auth(raw.as_str())
+        .json(&json!({"operation":"status"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reply["local_models"]["state"], "ready", "{reply}");
     // The local provider is the active one.
     let snapshot =
         AuthStore::new(installation.root().to_owned(), ProfileLimits::default())?.load()?;

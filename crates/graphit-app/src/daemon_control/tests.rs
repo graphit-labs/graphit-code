@@ -31,6 +31,7 @@ async fn open_ui_uses_runtime_authority_and_a_bound_browser_capability() {
             broker: Some(url.clone()),
             local: Some(url.clone()),
         },
+        None,
     )
     .merge(crate::foreground_ui::router());
     let signal = transport.clone();
@@ -139,6 +140,7 @@ async fn open_ui_without_browser_or_configure_is_explicit_and_keeps_control_live
             Duration::from_secs(5),
             CancellationToken::new(),
             UiUrls::default(),
+            None,
         );
         let served = tokio::spawn(async move {
             axum::serve(listener, app)
@@ -232,6 +234,7 @@ async fn process_guard_does_not_mark_stop_until_an_authenticated_target_is_accep
         Duration::from_secs(5),
         stop.clone(),
         UiUrls::default(),
+        None,
     );
     let signal = transport.clone();
     let served = tokio::spawn(async move {

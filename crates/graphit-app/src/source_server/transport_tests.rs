@@ -24,6 +24,7 @@ async fn stopping_connection(
         timeout,
         stop.clone(),
         daemon_control::UiUrls::default(),
+        None,
     );
     let (server, mut client) = tokio::io::duplex(32);
     let running = tokio::spawn(serve_http_connection(server, router, stop.clone()));

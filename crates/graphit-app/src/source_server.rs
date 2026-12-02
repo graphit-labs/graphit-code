@@ -932,6 +932,7 @@ impl SourceServer {
                     broker: ui_url.or_else(|| local_url.clone()),
                     local: local_url,
                 },
+                Some(Arc::clone(&self.0.indices)),
             ))
             .merge(self.0.admin.router())
             .merge(self.0.install.router())

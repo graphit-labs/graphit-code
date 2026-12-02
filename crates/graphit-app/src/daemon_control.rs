@@ -93,14 +93,17 @@ struct Shared {
     timeout: Duration,
     stop: CancellationToken,
     ui_url: UiUrls,
+    indices: Option<Arc<crate::index_control::IndexControl>>,
 }
 
+/// `indices` carries what status reports beyond the process: the local models' download.
 pub(crate) fn router(
     auth: Arc<DaemonAuth>,
     content: ContentLimits,
     timeout: Duration,
     stop: CancellationToken,
     ui_url: UiUrls,
+    indices: Option<Arc<crate::index_control::IndexControl>>,
 ) -> Router {
     Router::new()
         .route(ROUTE, post(command))
@@ -111,6 +114,7 @@ pub(crate) fn router(
             timeout,
             stop,
             ui_url,
+            indices,
         }))
 }
 
@@ -210,6 +214,11 @@ async fn command(
         reply.state = State::Stopping;
     }
     reply.ui_url = ui_url;
+    reply.local_models = server
+        .indices
+        .as_ref()
+        .and_then(|indices| indices.local_models.report())
+        .map(Box::new);
     match serde_json::to_vec(&reply) {
         Ok(body) if body.len() <= server.content.max_output_bytes => {
             if original.check().is_err()
