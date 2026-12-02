@@ -1,9 +1,12 @@
-//! Remote catalog retraction through the Native management ingress.
+//! Remote catalog edits through the Native management ingress: retraction
+//! (`graphit_hub_unpublish`) and moving `latest` to an existing version
+//! (`graphit_hub_set_latest`).
 use super::*;
 use crate::hub_unpublish::{self as kernel, Arguments};
 use graphit_auth::{ServiceMode, ServicePurpose};
 
 pub(super) const TOOL: &str = "graphit_hub_unpublish";
+pub(super) const SET_LATEST_TOOL: &str = "graphit_hub_set_latest";
 
 fn failure(code: &str, limit: usize) -> CallToolResult {
     delivery(
@@ -64,7 +67,11 @@ async fn execute(
         .issuer()
         .provider_service(&caller, ServicePurpose::HubWrite, &input.provider)
         .map_err(denied)?;
-    if service.mode() != ServiceMode::BrokerNative {
+    // A Broker login, or a Broker key such as an indexing job's token.
+    if !matches!(
+        service.mode(),
+        ServiceMode::BrokerNative | ServiceMode::BrokerKey
+    ) {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let before = || -> io::Result<()> {
@@ -110,7 +117,12 @@ async fn execute(
             },
         ));
     }
-    Ok(json!({"status":"unpublished","retraction":receipt}))
+    let status = if input.target.sets_latest() {
+        "latest_set"
+    } else {
+        "unpublished"
+    };
+    Ok(json!({"status":status,"retraction":receipt}))
 }
 
 fn completed(result: Result<io::Result<Value>, oneshot::error::RecvError>) -> CallToolResult {
@@ -161,9 +173,10 @@ pub(super) async fn call(
     context: McpRequestContext<RoleServer>,
 ) -> CallToolResult {
     let limit = server.0.policy.content.max_output_bytes;
-    if call.name != TOOL {
+    if call.name != TOOL && call.name != SET_LATEST_TOOL {
         return failure("invalid_arguments", limit);
     }
+    let sets_latest = call.name == SET_LATEST_TOOL;
     let body = Value::Object(call.arguments.unwrap_or_default());
     if serde_json::to_vec(&body).map_or(true, |v| v.len() > server.0.policy.content.max_input_bytes)
     {
@@ -173,7 +186,9 @@ pub(super) async fn call(
         Ok(input) => input,
         Err(_) => return failure("invalid_arguments", limit),
     };
-    if input.validate(&server.0.policy.native_install.hub).is_err() {
+    if input.validate(&server.0.policy.native_install.hub).is_err()
+        || input.target.sets_latest() != sets_latest
+    {
         return failure("invalid_arguments", limit);
     }
     let Some(parts) = context.extensions.get::<Parts>() else {

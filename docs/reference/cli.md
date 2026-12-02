@@ -112,8 +112,9 @@ Status values: `open`, `in_progress`, `completed`, `cancelled`.
 | `hub sync [--global]` | reinstall the recorded versions |
 | `hub forget --kind K --id ID [--version V]` | drop an installation record, keep its files |
 | `hub publish --provider P --kind K --id ID --version V --name N [--dependency K ID V]… [--set-latest]` | publish a file artifact |
-| `hub publish-native --provider P --kind ast\|knowledge --id ID --version V --name N` | publish this project's code graph or wiki |
-| `hub unpublish --provider P --producer ID --kind K --id ID --version V \| --all-versions` | retract from the catalog |
+| `hub publish-native --provider P --kind ast\|knowledge --id ID --version V --name N [--skip-project-metadata]` | publish this project's code graph or wiki; `--skip-project-metadata` leaves the Hub project's name untouched |
+| `hub unpublish --provider P --producer ID --kind K --id ID --version V \| --all-versions \| --retain N` | retract from the catalog; `--retain N` keeps the newest N versions and `latest` |
+| `hub set-latest --provider P --producer ID --kind K --id ID --version V` | point `latest` at a version the catalog already holds (rollback) |
 | `package install\|export\|inspect\|import` | move native packages by file |
 
 Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power`, `mcp`, `language` (and `ast`,

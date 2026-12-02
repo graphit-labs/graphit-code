@@ -1008,6 +1008,26 @@
         "publisherOn": "{{project}} em {{provider}}"
       },
       "notAdmin": "Publicar pela web exige que o dono deste Graphit nomeie sua conta como administradora do Hub (web_hub_administrators nas configurações de autenticação). Você ainda pode publicar com graphit hub publish."
+    },
+    "branches": {
+      "title": "Branches",
+      "hint": "Indexadas automaticamente a partir do repositório. Cada branch aponta para seu snapshot mais recente, nomeado pelo commit de origem; os snapshots anteriores continuam publicados.",
+      "list": "Branches indexadas",
+      "latestOf": "Snapshots mais recentes de {{branch}}",
+      "updating": "Atualizando",
+      "updatingHint": "A documentação já aponta para o novo snapshot; o índice de código vem em seguida.",
+      "showSnapshots": "Snapshots ({{count}})",
+      "hideSnapshots": "Ocultar snapshots",
+      "snapshots": "Snapshots de {{branch}}",
+      "latest": "mais recente",
+      "latestIn": "mais recente em {{kind}}",
+      "commit": "commit {{commit}}",
+      "copyCommit": "Copiar commit",
+      "makeLatest": "Tornar mais recente",
+      "makeLatestTitle": "Tornar {{ref}} o mais recente?",
+      "makeLatestImpact": "{{branch}} passa a apontar para este snapshot, tanto no índice de código quanto na documentação. Nada é despublicado: os snapshots mais novos continuam listados, e o próximo commit indexado volta a ser o mais recente.",
+      "makeLatestDone": "{{ref}} agora é o mais recente",
+      "makeLatestFailed": "O mais recente não foi alterado"
     }
   },
   "references": {

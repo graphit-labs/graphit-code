@@ -56,6 +56,11 @@ export const retraction = z.object({
   retraction: z.object({ targeted_versions: z.array(z.string()), desired_latest: z.string().nullish(), catalog: z.string() }).passthrough(),
 })
 export type Retraction = z.infer<typeof retraction>
+/** Moving `latest` to an existing version: nothing is retracted. */
+export const latestSet = z.object({
+  status: z.literal('latest_set'),
+  retraction: z.object({ desired_latest: z.string().nullish() }).passthrough(),
+})
 
 /** One artifact of the catalogue, with the publisher it came from. */
 export type Listing = s.CatalogArtifact & { producer: string; publisher: string }
@@ -407,6 +412,26 @@ export function usePublish() {
           },
           retraction,
         ),
+      onSettled: invalidate,
+    }),
+    /**
+     * Point `latest` of several artifacts at one existing version, one after the other (a branch's
+     * docs before its code index, the order the indexer publishes them in).
+     */
+    setLatest: useMutation({
+      mutationFn: async ({ listings, version }: { listings: Listing[]; version: string }) => {
+        const results: Array<z.infer<typeof latestSet>> = []
+        for (const listing of listings) {
+          results.push(
+            await post(
+              '/api/hub/unpublish',
+              { provider, producer: listing.producer, artifact_type: listing.artifact_type, id: listing.id, target: { kind: 'latest', version } },
+              latestSet,
+            ),
+          )
+        }
+        return results
+      },
       onSettled: invalidate,
     }),
   }

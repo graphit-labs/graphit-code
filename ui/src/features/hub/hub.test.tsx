@@ -271,6 +271,88 @@ describe('Hub: share', () => {
   })
 })
 
+describe('Hub: indexed branches', () => {
+  beforeEach(broker)
+
+  const PROJECT_ID = '01JC0Z8K3V9Q6T2M4N5P7R8S9A'
+
+  it('lists each branch once, pointing at its latest snapshot for code and docs', async () => {
+    renderApp('/hub/publish')
+    const branches = await screen.findByRole('list', { name: 'Indexed branches' })
+    const rows = within(branches).getAllByRole('listitem').filter((li) => li.parentElement === branches)
+    // One row per branch, by name; an encoded id component shows the real name from its tag.
+    expect(rows.map((row) => row.querySelector('.font-medium')?.textContent)).toEqual(['feature/login', 'main'])
+    expect(branches).not.toHaveTextContent('x-mzxw6ytboi4dcmrq')
+
+    const main = within(branches).getByRole('list', { name: 'Latest snapshots of main' })
+    expect(within(main).getByRole('link', { name: 'Code index main@a41d27e9c3b8' })).toHaveAttribute(
+      'href',
+      `/hub/catalog?item=${encodeURIComponent(`${PROJECT_ID}/ast/branch/main`)}`,
+    )
+    expect(within(main).getByRole('link', { name: 'Docs main@a41d27e9c3b8' })).toBeInTheDocument()
+    expect(rows[1]).not.toHaveTextContent('Updating')
+
+    // The docs are published first: until the code index follows, the branch is updating.
+    const login = within(branches).getByRole('list', { name: 'Latest snapshots of feature/login' })
+    expect(within(login).getByRole('link', { name: 'Docs feature/login@e07b5d3a9f11' })).toBeInTheDocument()
+    expect(within(login).getByRole('link', { name: 'Code index feature/login@5c9e1f0d2a73' })).toBeInTheDocument()
+    expect(rows[0]).toHaveTextContent('Updating')
+
+    // The other artifacts stay as they were, without the branches.
+    const published = screen.getByRole('list', { name: 'Artifacts this project publishes' })
+    expect(within(published).getByRole('link', { name: /Commit style/ })).toBeInTheDocument()
+    expect(within(published).queryByRole('link', { name: /graphit-code main/ })).not.toBeInTheDocument()
+    expect(within(published).getAllByRole('listitem')).toHaveLength(1)
+  })
+
+  it('shows older snapshots newest first and makes one the latest for both kinds', async () => {
+    const user = userEvent.setup()
+    const calls = spy('/api/hub/unpublish')
+    renderApp('/hub/publish')
+    const branches = await screen.findByRole('list', { name: 'Indexed branches' })
+    const main = within(branches).getByRole('list', { name: 'Latest snapshots of main' }).parentElement!
+    await user.click(within(main).getByRole('button', { name: 'Snapshots (4)' }))
+    const snapshots = within(main).getByRole('list', { name: 'Snapshots of main' })
+    const items = within(snapshots).getAllByRole('listitem')
+    expect(items.map((li) => li.getAttribute('aria-label'))).toEqual(['main@a41d27e9c3b8', 'main@8c1e0a6b5f92-2', 'main@8c1e0a6b5f92', 'main@3f2a9c1b7d40'])
+    // The latest is marked, with the commit it was built from; it can't be made latest again.
+    expect(within(items[0]!).getByText('latest')).toBeInTheDocument()
+    expect(items[0]).toHaveTextContent('commit a41d27e9c3b8f05e6d7c1b2a39480716e5d4c3b2')
+    expect(within(items[0]!).queryByRole('button', { name: 'Make latest' })).not.toBeInTheDocument()
+    expect(within(items[1]!).queryByText('latest')).not.toBeInTheDocument()
+
+    await user.click(within(items[1]!).getByRole('button', { name: 'Make latest' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Make main@8c1e0a6b5f92-2 the latest?' })
+    expect(dialog).toHaveTextContent('Nothing is unpublished')
+    await user.click(within(dialog).getByRole('button', { name: 'Make latest' }))
+    expect(await screen.findByText('main@8c1e0a6b5f92-2 is the latest')).toBeInTheDocument()
+    // Docs first, then the code index, in the unpublish body shape with a latest target.
+    expect(calls).toEqual([
+      { provider: 'organization-broker', producer: PROJECT_ID, artifact_type: 'knowledge', id: 'branch/main', target: { kind: 'latest', version: '8c1e0a6b5f92-2' } },
+      { provider: 'organization-broker', producer: PROJECT_ID, artifact_type: 'ast', id: 'branch/main', target: { kind: 'latest', version: '8c1e0a6b5f92-2' } },
+    ])
+    const latest = within(branches).getByRole('list', { name: 'Latest snapshots of main' })
+    expect(await within(latest).findByRole('link', { name: 'Code index main@8c1e0a6b5f92-2' })).toBeInTheDocument()
+    expect(within(latest).getByRole('link', { name: 'Docs main@8c1e0a6b5f92-2' })).toBeInTheDocument()
+  })
+
+  it('marks which kind a snapshot is latest in while a branch is updating', async () => {
+    const user = userEvent.setup()
+    renderApp('/hub/publish')
+    const branches = await screen.findByRole('list', { name: 'Indexed branches' })
+    const login = within(branches).getByRole('list', { name: 'Latest snapshots of feature/login' }).parentElement!
+    await user.click(within(login).getByRole('button', { name: 'Snapshots (2)' }))
+    const items = within(within(login).getByRole('list', { name: 'Snapshots of feature/login' })).getAllByRole('listitem')
+    expect(items.map((li) => li.getAttribute('aria-label'))).toEqual(['feature/login@e07b5d3a9f11', 'feature/login@5c9e1f0d2a73'])
+    // The new snapshot is only in the docs so far: it can't be made latest for both kinds.
+    expect(items[0]).toHaveTextContent('latest in Docs')
+    expect(within(items[0]!).queryByRole('button', { name: 'Make latest' })).not.toBeInTheDocument()
+    // The previous one is still the code index's latest; making it latest rolls the docs back.
+    expect(items[1]).toHaveTextContent('latest in Code index')
+    expect(within(items[1]!).getByRole('button', { name: 'Make latest' })).toBeInTheDocument()
+  })
+})
+
 describe('Hub: availability', () => {
   it('does not exist without a Broker', async () => {
     renderApp('/hub/catalog')

@@ -80,6 +80,7 @@ fn removing_a_version_preserves_other_versions_metadata_and_dependencies() {
         targeted_versions: targeted,
         desired_latest: latest,
         encoded,
+        ..
     } = remaining_catalog(&current, &target, limits, &original).unwrap();
     assert_eq!(targeted, ["release/two"]);
     assert_eq!(latest.as_deref(), Some("release/three"));
@@ -118,6 +119,7 @@ fn removing_latest_clears_it_without_promoting_another_version() {
         targeted_versions: targeted,
         desired_latest: latest,
         encoded,
+        ..
     } = remaining_catalog(
         &current,
         &Target::Version {
@@ -154,6 +156,7 @@ fn last_version_and_whole_artifact_require_removal_instead_of_an_empty_manifest(
         targeted_versions: targeted,
         desired_latest: latest,
         encoded,
+        ..
     } = remaining_catalog(
         &only,
         &Target::Version {
@@ -172,10 +175,114 @@ fn last_version_and_whole_artifact_require_removal_instead_of_an_empty_manifest(
         targeted_versions: targeted,
         desired_latest: latest,
         encoded,
+        ..
     } = remaining_catalog(&all, &Target::Artifact {}, limits, &original).unwrap();
     assert_eq!(targeted, ["release/one", "release/two", "release/three"]);
     assert!(latest.is_none());
     assert!(encoded.is_none());
+}
+
+#[test]
+fn retention_keeps_the_newest_and_latest_and_set_latest_moves_only_the_pointer() {
+    let policy = policy();
+    let cancel = Cancellation::default();
+    let original = policy.request_context(Instant::now(), &cancel).unwrap();
+    let limits = native_publication::metadata_limits(policy.content(), policy.projection());
+    let versions = versions();
+    let names = |encoded: &[u8]| {
+        let after = RemoteArtifactManifest::decode(encoded, limits, &original).unwrap();
+        (
+            after
+                .versions()
+                .iter()
+                .map(|v| v.version().as_str().to_owned())
+                .collect::<Vec<_>>(),
+            after.latest().map(|v| v.as_str().to_owned()),
+        )
+    };
+    // Rolled back to the oldest: retention keeps it beside the newest one.
+    let current = manifest(&versions, Some("release/one"), limits, &original);
+    let kept = remaining_catalog(&current, &Target::Retain { keep: 1 }, limits, &original).unwrap();
+    assert_eq!(kept.targeted_versions, ["release/two"]);
+    assert!(!kept.unchanged);
+    assert_eq!(
+        names(&kept.encoded.unwrap()),
+        (
+            vec!["release/one".to_owned(), "release/three".to_owned()],
+            Some("release/one".to_owned())
+        )
+    );
+    let all = remaining_catalog(&current, &Target::Retain { keep: 3 }, limits, &original).unwrap();
+    assert!(all.unchanged && all.targeted_versions.is_empty());
+    // Set latest: every version stays, the pointer moves; the current one is a no-op.
+    let moved = remaining_catalog(
+        &current,
+        &Target::Latest {
+            version: "release/two".into(),
+        },
+        limits,
+        &original,
+    )
+    .unwrap();
+    assert!(moved.targeted_versions.is_empty());
+    assert_eq!(moved.desired_latest.as_deref(), Some("release/two"));
+    assert_eq!(
+        names(&moved.encoded.unwrap()),
+        (
+            vec![
+                "release/one".to_owned(),
+                "release/two".to_owned(),
+                "release/three".to_owned()
+            ],
+            Some("release/two".to_owned())
+        )
+    );
+    let same = remaining_catalog(
+        &current,
+        &Target::Latest {
+            version: "release/one".into(),
+        },
+        limits,
+        &original,
+    )
+    .unwrap();
+    assert!(same.unchanged);
+    let missing = remaining_catalog(
+        &current,
+        &Target::Latest {
+            version: "release/zero".into(),
+        },
+        limits,
+        &original,
+    )
+    .unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    let arguments = |target| Arguments {
+        provider: "broker".into(),
+        producer: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
+        artifact_type: graphit_hub::ArtifactType::Ast,
+        id: "branch/main".into(),
+        target,
+    };
+    assert!(
+        arguments(Target::Retain { keep: 0 })
+            .validate(&policy)
+            .is_err()
+    );
+    assert!(
+        arguments(Target::Latest {
+            version: "latest".into()
+        })
+        .validate(&policy)
+        .is_err()
+    );
+    assert!(
+        arguments(Target::Latest {
+            version: "0123456789ab".into()
+        })
+        .validate(&policy)
+        .is_ok()
+    );
 }
 
 #[test]
