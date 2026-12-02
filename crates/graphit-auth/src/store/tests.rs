@@ -1,6 +1,7 @@
 use super::*;
 use crate::profile::{
-    AiService, LocalDevice, LocalExecution, ProviderConfig, ProviderKind, S3Location, S3Source,
+    AiService, LocalCredentials, LocalDevice, LocalExecution, ProfileCredentials, ProfileData,
+    ProviderConfig, ProviderKind, S3Location, S3Source,
 };
 use tempfile::TempDir;
 
@@ -162,4 +163,50 @@ fn subscribers_see_applied_publications_only() {
         .unwrap();
     assert!(changes.has_changed().unwrap());
     assert_eq!(*changes.borrow_and_update(), seen + 1);
+}
+
+#[test]
+fn a_sign_in_that_is_not_the_active_one_is_never_published() {
+    let temp = TempDir::new().unwrap();
+    let store = store(&temp);
+    store
+        .mutate(|doc| doc.add_provider("local".into(), config(0), 1))
+        .unwrap();
+    let before = std::fs::read(temp.path().join(AUTH_FILE)).unwrap();
+    let data = || ProfileData {
+        name: "other".into(),
+        provider: "local".into(),
+        username: "other".into(),
+        organization: None,
+        teams: Vec::new(),
+        credentials: ProfileCredentials::Local(LocalCredentials {
+            anonymous: false,
+            mcp_key: None,
+            broker_key: None,
+            embedding_api_key: None,
+            rerank_api_key: None,
+            s3: None,
+        }),
+    };
+    // A new sign-in replaces the active one and is active only once activated.
+    assert!(matches!(
+        store.mutate(|doc| doc.replace_profile_data(data(), 2)),
+        Err(AuthStoreError::Profile(ProfileError::InvalidDocument))
+    ));
+    assert_eq!(std::fs::read(temp.path().join(AUTH_FILE)).unwrap(), before);
+    store
+        .mutate(|doc| {
+            doc.replace_profile_data(data(), 2)?;
+            doc.activate("other")
+        })
+        .unwrap();
+    assert_eq!(
+        AuthStore::new(temp.path(), ProfileLimits::default())
+            .unwrap()
+            .load()
+            .unwrap()
+            .document()
+            .active_name(),
+        Some("other")
+    );
 }

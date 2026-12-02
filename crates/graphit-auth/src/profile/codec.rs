@@ -442,14 +442,22 @@ object!(DocumentSeed, AuthDocument, s, format => string(s, literal), epoch => Un
         }
         if let Some(provider) = document.provider(p.provider()).filter(|v| v.revision == p.provider_revision) { s.result(validate_body(&p.data, Some(&provider.config)))?; }
     }
-    // One provider at a time with at most one sign-in, which is the active one.
-    let single = document.providers.len() <= 1
-        && document.profiles.len() <= 1
-        && document.profiles.iter().all(|p| document.providers.first().is_some_and(|provider| provider.name == p.provider()))
-        && document.active_profile.as_deref() == document.profiles.first().map(ProfileRecord::name);
-    if !single { return Err(s.invalid()); }
+    if !one_sign_in(&document) { return Err(s.invalid()); }
     Ok(document)
 });
+
+/// One provider at a time with at most one sign-in, which is the active one. Loading refuses
+/// anything else, and the store refuses to publish it.
+pub(super) fn one_sign_in(d: &AuthDocument) -> bool {
+    d.providers.len() <= 1
+        && d.profiles.len() <= 1
+        && d.profiles.iter().all(|p| {
+            d.providers
+                .first()
+                .is_some_and(|provider| provider.name == p.provider())
+        })
+        && d.active_profile.as_deref() == d.profiles.first().map(ProfileRecord::name)
+}
 
 pub(super) fn decode(bytes: &[u8], limits: ProfileLimits) -> Result<AuthDocument, ProfileError> {
     let state = State::new(limits)?;
