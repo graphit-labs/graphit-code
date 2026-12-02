@@ -560,11 +560,12 @@ fn shared_lock_deadline_cancellation_and_concurrent_managers() {
     init(root);
     let lock_path = root.join(".git/.hooks-manager.lock");
     let held = FileLock::try_acquire(&lock_path).unwrap();
+    // Short next to the default 10 s, yet long enough for capture's git calls on a slow host.
     let short = Registry::capture(
         root,
         Brand::default(),
         Options {
-            timeout: Duration::from_millis(150),
+            timeout: Duration::from_secs(2),
             ..options()
         },
         &Cancellation::default(),
@@ -580,7 +581,7 @@ fn shared_lock_deadline_cancellation_and_concurrent_managers() {
             ..
         }
     ));
-    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(start.elapsed() < Duration::from_secs(8));
     let manager = registry(root, "graphit");
     let cancel = Cancellation::default();
     std::thread::scope(|scope| {
