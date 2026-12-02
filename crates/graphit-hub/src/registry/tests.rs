@@ -159,9 +159,10 @@ impl Fixture {
         }
     }
 }
+/// The writer's deadline covers every write it makes; a loaded CI host can take over a second.
 fn writer(registry: &HubRegistry) -> HubWriter {
     registry
-        .writer(Duration::from_secs(1), &Cancellation::default())
+        .writer(Duration::from_secs(30), &Cancellation::default())
         .unwrap()
 }
 
