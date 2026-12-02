@@ -214,8 +214,10 @@ fn set_embedding(fixture: &Fixture, enabled: bool, cancellation: &Cancellation) 
 }
 
 fn start_task_source(fixture: &Fixture, original: &RequestContext<'_>) -> ForegroundSource {
+    // The Browser's Broker replaced the local provider; its model peer still serves tasks.
     let provider = active_provider(&fixture.installation, &fixture.config, original)
         .unwrap()
+        .or_else(|| fixture.replaced_local.clone())
         .unwrap();
     let foreground = ForegroundSource::start_with_inventory(
         &fixture.installation,
@@ -228,6 +230,8 @@ fn start_task_source(fixture: &Fixture, original: &RequestContext<'_>) -> Foregr
     )
     .unwrap();
     assert!(foreground.tasks.is_some(), "actual Browser Task owner");
+    // The owner serves Web sign-in; the local provider takes the slot back for Task embeddings.
+    fixture.restore_local(Some(&foreground.auth));
     foreground
 }
 

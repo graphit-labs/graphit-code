@@ -362,7 +362,12 @@ pub fn search_service(
 ) -> Result<Option<Service>, ServiceUseError> {
     match issuer.service(caller, ServicePurpose::Embedding) {
         Ok(service) => Ok(Some(service)),
-        Err(ServiceUseError::Disabled) => Ok(None),
+        // No model serves the query: the service is off, or a Broker is configured and the
+        // installation is not signed in to it (nothing is active). Search answers lexically.
+        Err(
+            ServiceUseError::Disabled
+            | ServiceUseError::Profile(graphit_auth::profile::ProfileError::NoActive),
+        ) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -545,6 +550,26 @@ impl EmbeddingServiceError {
             Self::MissingHttp | Self::MissingLocal | Self::Unavailable => ModelErrorKind::Selection,
         }
     }
+}
+
+/// Whether `error` says the provider serves no embeddings at all (a Broker without the
+/// service). Indexing then makes no vectors and reports `models_unavailable`, never a failure.
+pub fn unavailable(error: &io::Error) -> bool {
+    let mut source = error.get_ref().map(|e| e as &(dyn Error + 'static));
+    while let Some(cause) = source {
+        if matches!(
+            cause.downcast_ref::<EmbeddingServiceError>(),
+            Some(EmbeddingServiceError::Unavailable)
+        ) {
+            return true;
+        }
+        // A wrapped `io::Error` hides its payload from `source`; step into it.
+        source = match cause.downcast_ref::<io::Error>() {
+            Some(inner) => inner.get_ref().map(|e| e as &(dyn Error + 'static)),
+            None => cause.source(),
+        };
+    }
+    false
 }
 
 pub(crate) fn service_kind(error: &ServiceUseError) -> ModelErrorKind {

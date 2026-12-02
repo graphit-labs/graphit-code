@@ -434,33 +434,30 @@ impl Client {
         let store = auth.issuer().store();
         let publication = store
             .mutate(|doc| {
-                for (name, mcp_resource) in [
-                    ("broker", None),
-                    ("incoming", Some(format!("{}/v1", broker.state.origin))),
-                ] {
-                    doc.add_provider(
-                        name.into(),
-                        ProviderConfig {
-                            kind: ProviderKind::Broker(BrokerService {
-                                endpoint: broker.state.origin.clone(),
-                                mcp_resource,
-                                allow_anonymous: false,
-                            }),
-                            embedding: AiService::Disabled,
-                            rerank: AiService::Disabled,
-                            s3: S3Location {
-                                bucket: None,
-                                region: None,
-                                endpoint: None,
-                                prefix: None,
-                                source: S3Source::BrokerScope,
-                            },
+                // One provider at a time: the installation's Broker serves Native and Incoming.
+                doc.add_provider(
+                    "broker".into(),
+                    ProviderConfig {
+                        kind: ProviderKind::Broker(BrokerService {
+                            endpoint: broker.state.origin.clone(),
+                            mcp_resource: None,
+                            allow_anonymous: false,
+                        }),
+                        embedding: AiService::Disabled,
+                        rerank: AiService::Disabled,
+                        s3: S3Location {
+                            bucket: None,
+                            region: None,
+                            endpoint: None,
+                            prefix: None,
+                            source: S3Source::BrokerScope,
                         },
-                        1,
-                    )?;
-                }
+                    },
+                    1,
+                )?;
                 doc.replace_broker_device_profile(
                     BrokerDeviceProfileData {
+                        service_credential: false,
                         name: "native".into(),
                         provider: "broker".into(),
                         issuer: broker.state.origin.clone(),
@@ -492,9 +489,9 @@ impl Client {
         // verifier is only a selector until it actually verifies the JWT.
         let incoming_verifier = {
             let snapshot = store.load().unwrap();
-            let provider = snapshot.document().provider("incoming").unwrap();
+            let provider = snapshot.document().provider("broker").unwrap();
             let ProviderKind::Broker(binding) = &provider.config().kind else {
-                panic!("configured Incoming Broker provider")
+                panic!("configured Broker provider")
             };
             verifier_cache()
                 .get_native(binding, provider.revision())
@@ -569,6 +566,7 @@ impl Client {
             .mutate(|doc| {
                 doc.replace_broker_device_profile(
                     BrokerDeviceProfileData {
+                        service_credential: false,
                         name: "native".into(),
                         provider: "broker".into(),
                         issuer: broker.state.origin.clone(),

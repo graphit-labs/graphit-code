@@ -34,7 +34,8 @@ fn access(state: &BrokerState, subject: &str, expired: bool) -> String {
     let now = now();
     transports::signed(
         state,
-        json!({"iss":state.origin,"sub":subject,"aud":["broker-api"],
+        // The Broker API and its MCP resource: a provider may name it for web MCP clients.
+        json!({"iss":state.origin,"sub":subject,"aud":["broker-api",format!("{}/v1", state.origin)],
             "client_id":"graphit-cli","token_use":"access","jti":"native-refresh",
             "iat":now-120,"exp":if expired {now-60} else {now+3600},
             "preferred_username":subject}),
@@ -138,7 +139,8 @@ pub(super) fn seed_native(client: &Client, broker: &Broker, expired: bool) -> u6
                     },
                 },
                 now() as i64,
-            )
+            )?;
+            doc.activate("native")
         })
         .unwrap();
     assert_eq!(result, graphit_auth::store::AuthPublicationEffect::Applied);

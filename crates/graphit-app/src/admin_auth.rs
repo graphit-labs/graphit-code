@@ -238,6 +238,9 @@ async fn execute(
         let limits = oauth_limits(content);
         let oauth = NativeOAuth::new(&verifier, limits).map_err(io::Error::other)?;
         let result = match command {
+            Command::Login(input) if input.service_credential.is_some() => {
+                auth_cli::broker::service_login(&input, &manager, now()?).await
+            }
             Command::Login(input) if input.device => {
                 let announcement = send.clone();
                 auth_cli::device::login(

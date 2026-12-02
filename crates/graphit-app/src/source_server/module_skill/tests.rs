@@ -750,6 +750,7 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
             )?;
             doc.replace_broker_device_profile(
                 BrokerDeviceProfileData {
+                    service_credential: false,
                     name: "native".into(),
                     provider: "broker".into(),
                     issuer: origin,
@@ -853,7 +854,7 @@ async fn synced_broker_skill_is_below_local_rules_and_deactivation_restores_defa
     phase.store(0, Ordering::Relaxed);
     sync().await.unwrap();
     assert_eq!(read(), "Broker graphit.");
-    let logout = store.mutate(|doc| doc.logout(None)).unwrap();
+    let logout = store.mutate(|doc| doc.logout(None, 1)).unwrap();
     assert_eq!(logout, graphit_auth::store::AuthPublicationEffect::Applied);
     phase.store(1, Ordering::Relaxed);
     assert_eq!(sync().await.unwrap()["status"], "local_provider");

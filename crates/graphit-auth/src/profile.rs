@@ -316,6 +316,8 @@ pub struct BrokerDeviceTokens {
     pub expires_at: i64,
 }
 /// Stored data only; verified identity and permission are separate producers.
+/// An access-only Broker sign-in: a Device grant, or a Broker service credential (`gb_sc_`)
+/// an administrator issued for this installation. Neither is ever refreshed.
 pub struct BrokerDeviceProfileData {
     pub name: String,
     pub provider: String,
@@ -324,6 +326,8 @@ pub struct BrokerDeviceProfileData {
     pub tokens: BrokerDeviceTokens,
     pub s3_disabled: bool,
     pub metadata: BrokerDeviceMetadata,
+    /// The access token is a service credential: opaque, verified by the Broker on each call.
+    pub service_credential: bool,
 }
 enum ProfileBody {
     Named(ProfileData),
@@ -350,6 +354,8 @@ pub(crate) struct BrokerCredentialsRef<'a> {
     pub(crate) expires_at: i64,
     pub(crate) s3_disabled: bool,
     pub(crate) device: bool,
+    /// An opaque service credential, not a JWT this machine can verify.
+    pub(crate) service_credential: bool,
 }
 impl BrokerCredentialsRef<'_> {
     /// Device grants store seconds; interactive logins store microseconds.
@@ -405,6 +411,7 @@ impl ProfileRecord {
                 expires_at: data.tokens.expires_at,
                 s3_disabled: data.s3_disabled,
                 device: true,
+                service_credential: data.service_credential,
             });
         }
         match &self.data()?.credentials {
@@ -420,6 +427,7 @@ impl ProfileRecord {
                 expires_at: tokens.expires_at,
                 s3_disabled: *s3_disabled,
                 device: false,
+                service_credential: false,
             }),
             ProfileCredentials::Local(_) => None,
         }
@@ -531,6 +539,9 @@ impl AuthDocument {
         codec::check(self.limits)?;
         self.revision.checked_add(1).ok_or(ProfileError::Limit)
     }
+    /// Configures the installation's one provider. Whatever was configured before (a Broker
+    /// or a local provider, under any name, this one included) is replaced, with its sign-in. A local provider is active at
+    /// once; a Broker becomes active when it is signed in to.
     pub fn add_provider(
         &mut self,
         name: String,
@@ -540,10 +551,6 @@ impl AuthDocument {
         let revision = self.next_revision()?;
         valid_time(now)?;
         codec::validate_provider_input(&name, &config, self.limits)?;
-        let i = self
-            .provider_index(&name)
-            .err()
-            .ok_or(ProfileError::Conflict)?;
         let record = ProviderRecord {
             name,
             revision,
@@ -552,14 +559,23 @@ impl AuthDocument {
             config,
         };
         codec::validate_change(self, codec::Change::Provider(&record))?;
-        reserve(
-            &mut self.providers,
-            self.limits.providers.min(self.limits.collection_entries),
-        )?;
-        self.providers.insert(i, record);
+        self.active_profile = None;
+        self.profiles.clear();
+        self.providers.clear();
+        self.web_hub_administrators.clear();
+        self.providers.push(record);
         self.revision = revision;
+        self.activate_local(now)?;
         Ok(())
     }
+    /// The configured provider, when it is a Broker.
+    pub fn broker(&self) -> Option<&ProviderRecord> {
+        self.providers
+            .iter()
+            .find(|p| matches!(p.config.kind, ProviderKind::Broker(_)))
+    }
+    /// Changes the configured provider. A Broker's sign-in no longer matches it and is
+    /// removed (sign in again); a local provider keeps its profile and stays active.
     pub fn update_provider(
         &mut self,
         name: &str,
@@ -582,50 +598,107 @@ impl AuthDocument {
             config,
         };
         codec::validate_change(self, codec::Change::Provider(&record))?;
+        let local = matches!(record.config.kind, ProviderKind::Local { .. });
         self.providers[i] = record;
         self.revision = revision;
+        let keep = local
+            && self.profiles.iter().all(|profile| {
+                profile
+                    .data()
+                    .is_some_and(|data| matches!(data.credentials, ProfileCredentials::Local(_)))
+            });
+        if keep {
+            for profile in &mut self.profiles {
+                profile.provider_revision = provider_revision;
+            }
+            if let Some(config) = self.providers.first().map(|p| p.config.clone()) {
+                for profile in &self.profiles {
+                    codec::validate_profile_body_input(&profile.data, &config, self.limits)?;
+                }
+            }
+        } else {
+            self.profiles.clear();
+            self.active_profile = None;
+        }
+        self.activate_local(now)?;
         Ok(())
     }
-    pub fn remove_provider(&mut self, name: &str, cascade: bool) -> Result<(), ProfileError> {
+    /// Removes the configured provider and its sign-in; the local provider takes its place and
+    /// is active at once.
+    pub fn remove_provider(&mut self, name: &str, now: i64) -> Result<(), ProfileError> {
         let revision = self.next_revision()?;
         let i = self
             .provider_index(name)
             .map_err(|_| ProfileError::Missing)?;
-        if !cascade && self.profiles.iter().any(|p| p.provider() == name) {
-            return Err(ProfileError::Conflict);
-        }
-        codec::validate_change(self, codec::Change::RemoveProvider(name, cascade))?;
-        if cascade {
-            if self
-                .active_profile
-                .as_deref()
-                .and_then(|n| self.profile(n))
-                .is_some_and(|p| p.provider() == name)
-            {
-                self.active_profile = None;
-            }
-            self.profiles.retain(|p| p.provider() != name);
-        }
+        codec::validate_change(self, codec::Change::RemoveProvider(name, true))?;
+        self.active_profile = None;
+        self.profiles.clear();
+        self.web_hub_administrators.clear();
         self.providers.remove(i);
         self.revision = revision;
+        self.activate_local(now)?;
         Ok(())
     }
-    /// Materializes only a provider. Never creates a profile, key, session or login.
+    /// Makes the local provider active when nothing else is: with no provider configured it
+    /// adds `local` (local models on the CPU, used only once installed), and a local provider
+    /// without a profile gets one named after it. Never downloads a model, never signs in
+    /// anywhere, and does nothing while a Broker is configured. Returns whether it activated a
+    /// profile.
+    pub fn activate_local(&mut self, now: i64) -> Result<bool, ProfileError> {
+        codec::check(self.limits)?;
+        if self.broker().is_some() || self.active().is_ok() {
+            return Ok(false);
+        }
+        self.ensure_default_local(now)?;
+        let Some(provider) = self.providers.first().map(|p| p.name.clone()) else {
+            return Err(ProfileError::Missing);
+        };
+        // A local provider that needs keys (a direct model API, a Broker binding or an S3
+        // bucket) stays inactive until `login` supplies them; validation runs before any change.
+        match self.replace_profile_data(
+            ProfileData {
+                name: provider.clone(),
+                provider: provider.clone(),
+                username: "local".into(),
+                organization: None,
+                teams: Vec::new(),
+                credentials: ProfileCredentials::Local(LocalCredentials {
+                    anonymous: false,
+                    mcp_key: None,
+                    broker_key: None,
+                    embedding_api_key: None,
+                    rerank_api_key: None,
+                    s3: None,
+                }),
+            },
+            now,
+        ) {
+            Ok(()) => {}
+            Err(ProfileError::InvalidDocument) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        self.activate(&provider)?;
+        Ok(true)
+    }
+    /// Adds the default `local` provider when no provider is configured. Never creates a
+    /// profile, key, session or login.
     pub fn ensure_default_local(&mut self, now: i64) -> Result<bool, ProfileError> {
         codec::check(self.limits)?;
-        if let Some(p) = self.provider("local") {
-            return match p.config.kind {
-                ProviderKind::Local { .. } => Ok(false),
-                ProviderKind::Broker(_) => Err(ProfileError::Conflict),
-            };
+        if !self.providers.is_empty() {
+            return Ok(false);
         }
         let execution = LocalExecution {
             device: LocalDevice::Cpu,
             device_id: 0,
         };
-        self.add_provider(
-            "local".into(),
-            ProviderConfig {
+        let revision = self.next_revision()?;
+        valid_time(now)?;
+        let record = ProviderRecord {
+            name: "local".into(),
+            revision,
+            created_at: now,
+            updated_at: now,
+            config: ProviderConfig {
                 kind: ProviderKind::Local {
                     allow_aws_credential_chain: false,
                     broker: None,
@@ -640,8 +713,10 @@ impl AuthDocument {
                     source: S3Source::LocalCredentials,
                 },
             },
-            now,
-        )?;
+        };
+        codec::validate_change(self, codec::Change::Provider(&record))?;
+        self.providers.push(record);
+        self.revision = revision;
         Ok(true)
     }
     /// Insert or replace a profile; the last write wins.
@@ -696,6 +771,12 @@ impl AuthDocument {
         if replace {
             self.profiles[index] = record;
         } else {
+            // One sign-in at a time: a new profile replaces the previous one.
+            if !self.profiles.is_empty() {
+                self.profiles.clear();
+                self.active_profile = None;
+            }
+            let index = 0;
             reserve(
                 &mut self.profiles,
                 self.limits.profiles.min(self.limits.collection_entries),
@@ -743,7 +824,14 @@ impl AuthDocument {
         self.revision = revision;
         Ok(())
     }
-    pub fn logout(&mut self, name: Option<&str>) -> Result<(), ProfileError> {
+    /// Signs out. Under a Broker nothing is active until the next sign-in; the local
+    /// provider gets a fresh profile without stored keys and stays active.
+    pub fn logout(&mut self, name: Option<&str>, now: i64) -> Result<(), ProfileError> {
+        self.sign_out(name)?;
+        self.activate_local(now)?;
+        Ok(())
+    }
+    fn sign_out(&mut self, name: Option<&str>) -> Result<(), ProfileError> {
         let revision = self.next_revision()?;
         let name = name
             .or(self.active_profile.as_deref())
@@ -1146,6 +1234,9 @@ fn validate_device_data(
     }
     if let Some(config) = config {
         match &config.kind {
+            // A service credential signs the installation in; web MCP clients still bring
+            // their own tokens for the provider's MCP resource.
+            ProviderKind::Broker(_) if data.service_credential => {}
             ProviderKind::Broker(broker) if broker.mcp_resource.is_none() => {}
             _ => return Err(ProfileError::InvalidDocument),
         }

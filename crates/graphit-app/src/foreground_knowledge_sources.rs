@@ -384,12 +384,15 @@ impl ForegroundKnowledgeSources {
                     request.snapshot(),
                     background,
                 )?;
-                metadata = Some(
-                    resources
-                        .metadata(&metadata_request)
-                        .await
-                        .map_err(io::Error::other)?,
-                );
+                metadata = match resources.metadata(&metadata_request).await {
+                    Ok(metadata) => Some(metadata),
+                    // The provider serves no embeddings (a Broker without the service): the
+                    // index has no vectors, which is not a failure.
+                    Err(crate::embedding_service::EmbeddingServiceError::Unavailable) => {
+                        return Ok(KnowledgeSemanticStatus::ModelsUnavailable);
+                    }
+                    Err(error) => return Err(io::Error::other(error)),
+                };
             }
             let metadata = metadata.as_ref().expect("metadata admitted for this FILE");
             let model = KnowledgeSemanticModel {

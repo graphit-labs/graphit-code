@@ -48,7 +48,7 @@ async fn actual_factory_reads_own_user_without_project_grant_or_userinfo_and_wit
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_and_project_configuration_do_not_enable_user_browser_reads() {
+async fn default_and_project_configuration_never_read_user_memory_without_sign_in() {
     let broker = Broker::new().await;
     let fixture = prepared(&broker).await;
     for source in [None, Some(ConfigSource::Project)] {
@@ -93,12 +93,9 @@ async fn default_and_project_configuration_do_not_enable_user_browser_reads() {
             .send()
             .await
             .unwrap();
-        // The local UI boundary refuses a POST without its request marker before any reader.
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            response.json::<serde_json::Value>().await.unwrap()["error"]["code"],
-            "local_origin_required"
-        );
+        // With the Broker configured the owner serves Web sign-in by default; without a
+        // signed-in session nothing reads USER memory.
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert!(!fixture.paths.root().join("users").exists());
         cancellation.cancel();
         running.await.unwrap().unwrap();

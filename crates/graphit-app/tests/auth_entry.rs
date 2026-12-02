@@ -84,7 +84,8 @@ impl Fixture {
     fn publish(&self, args: &[&str]) {
         let (exit, output, diagnostic) = self.run(args);
         assert_eq!(exit, ExitCode::SUCCESS, "{diagnostic}");
-        assert_eq!(output, "{\"status\":\"applied\"}\n");
+        let answer: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(answer["status"], "applied");
         assert!(diagnostic.is_empty());
     }
     fn executable(&self, args: &[&str]) -> tokio::process::Command {
@@ -123,33 +124,23 @@ fn installation_only_local_commands_keep_secrets_redacted_and_cleanup_each_owner
             "auth-entry-private-canary",
         ]);
     }
-    let listed = f.read(&["account", "list"]);
-    assert_eq!(listed["active"], "bob");
-    assert_eq!(listed["profiles"].as_array().unwrap().len(), 2);
-    assert!(!listed.to_string().contains("auth-entry-private-canary"));
-    assert!(!listed.to_string().contains("mcp_key"));
-    f.publish(&["account", "use", "alice"]);
-    assert_eq!(f.read(&["account", "show"])["profile"]["name"], "alice");
+    // One sign-in at a time: bob's replaced alice's.
+    let account = f.read(&["account", "show"]);
+    assert_eq!(account["profile"]["name"], "bob");
+    assert!(!account.to_string().contains("auth-entry-private-canary"));
+    assert!(!account.to_string().contains("mcp_key"));
     f.publish(&["logout"]);
-    assert!(f.read(&["account", "show"])["profile"].is_null());
-    f.publish(&[
-        "provider",
-        "update",
-        "workstation",
-        "--rerank-mode",
-        "disabled",
-    ]);
     assert_eq!(
-        f.read(&["provider", "show", "workstation"])["config"]["rerank"]["mode"],
+        f.read(&["account", "show"])["profile"]["name"],
+        "workstation"
+    );
+    f.publish(&["provider", "update", "--rerank-mode", "disabled"]);
+    assert_eq!(
+        f.read(&["provider", "show"])["provider"]["config"]["rerank"]["mode"],
         "disabled"
     );
-    f.publish(&["provider", "remove", "workstation", "--yes", "--cascade"]);
-    assert!(
-        f.read(&["provider", "list"])["providers"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    f.publish(&["provider", "remove", "--yes"]);
+    assert_eq!(f.read(&["provider", "show"])["provider"]["name"], "local");
 }
 
 #[test]
@@ -158,7 +149,7 @@ fn denied_and_stale_native_mutations_leave_authentication_document_unchanged() {
     f.publish(&["provider", "add", "workstation", "--type", "local"]);
     let before = std::fs::read(f.paths.auth_file()).unwrap();
     for args in [
-        vec!["account", "use", "missing-profile"],
+        vec!["provider", "update", "--type", "broker"],
         vec![
             "login",
             "--provider",
@@ -205,7 +196,7 @@ fn cancelled_and_expired_originals_do_not_initialize_an_installation() {
         let mut output = Vec::new();
         let mut diagnostic = Vec::new();
         let error = auth_entry::run(
-            command(&["provider", "list"]),
+            command(&["provider", "show"]),
             &f.paths,
             &f.policy,
             &original,
@@ -254,7 +245,7 @@ fn output_failure_keeps_applied_publication_and_cleans_owned_runtime() {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     assert!(!f.paths.root().join("daemon/mcp.key").exists());
     assert_eq!(
-        f.read(&["provider", "list"])["providers"][0]["name"],
+        f.read(&["provider", "show"])["provider"]["name"],
         "workstation"
     );
 }
@@ -275,7 +266,7 @@ fn cancelled_delivery_uses_fresh_finite_cleanup_and_allows_owned_reacquisition()
     let cancel = Cancellation::default();
     let original = f.policy.request_context(Instant::now(), &cancel).unwrap();
     let error = auth_entry::run(
-        command(&["provider", "list"]),
+        command(&["provider", "show"]),
         &f.paths,
         &f.policy,
         &original,
@@ -285,12 +276,7 @@ fn cancelled_delivery_uses_fresh_finite_cleanup_and_allows_owned_reacquisition()
     )
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Interrupted);
-    assert!(
-        f.read(&["provider", "list"])["providers"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(f.read(&["provider", "show"])["provider"].is_null());
 }
 
 #[test]
@@ -307,7 +293,7 @@ fn malformed_authentication_document_is_causal_and_owned_runtime_is_removed() {
     let mut output = Vec::new();
     let mut diagnostic = Vec::new();
     let exit = auth_entry::run(
-        command(&["provider", "list"]),
+        command(&["provider", "show"]),
         &f.paths,
         &f.policy,
         &original,
@@ -473,7 +459,9 @@ async fn compiled_native_refresh(ended_owner: bool) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(output.stdout, b"{\"status\":\"applied\"}\n");
+    let added: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(added["status"], "applied");
+    assert_eq!(added["provider"], "broker");
     let mut child = executable(&[
         "--non-interactive",
         "login",

@@ -571,6 +571,15 @@ impl ForegroundAstSources {
                     None,
                     None,
                 ),
+                // The provider serves no embeddings: the graph is published without vectors.
+                Err(error) if crate::embedding_service::unavailable(error) => inference_owner
+                    .observe_index(
+                        &inference_context,
+                        "ast.embeddings",
+                        "models_unavailable",
+                        None,
+                        None,
+                    ),
                 Err(error) => inference_owner.observe_index(
                     &inference_context,
                     "ast.embeddings",
@@ -587,6 +596,7 @@ impl ForegroundAstSources {
         publication.model_reconciled = model_reconciled;
         match inference {
             Ok(_) => Ok(publication),
+            Err(error) if crate::embedding_service::unavailable(&error) => Ok(publication),
             Err(error)
                 if error.kind() == io::ErrorKind::Interrupted
                     && background.is_cancelled()

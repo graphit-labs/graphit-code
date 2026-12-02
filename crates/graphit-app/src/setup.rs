@@ -30,26 +30,32 @@ pub(crate) struct InitArguments {
     /// Initial project name. Existing metadata is preserved.
     #[arg(long)]
     pub name: Option<String>,
-    /// A Graphit Broker URL. The Broker becomes this installation's provider instead of the
-    /// local one: init adds it, signs in, and every embedding and rerank call goes to the
-    /// Broker. No local model is set up.
+    /// A Graphit Broker URL. The Broker becomes this installation's one provider, replacing
+    /// the one configured now: init adds it, signs in, and every model call goes to the Broker.
+    /// No local model is used. Without it the local provider is the active one.
     #[arg(long, value_name = "URL")]
     pub broker: Option<String>,
     /// Provider and profile name for `--broker`.
     #[arg(long, default_value = "broker", requires = "broker")]
     pub broker_provider: String,
     /// Sign in to the Broker with a device code instead of the browser.
-    #[arg(long, requires = "broker")]
+    #[arg(long, requires = "broker", conflicts_with = "service_credential")]
     pub device: bool,
+    /// Sign the installation in with a Broker service credential read from this file (a
+    /// shared server): no browser, no refresh, valid until it expires or is revoked.
+    #[arg(
+        long = "service-credential-file",
+        value_name = "PATH",
+        requires = "broker",
+        value_parser = graphit_app::auth_cli::secret_file
+    )]
+    pub service_credential: Option<secrecy::SecretString>,
 }
 
 /// The Broker provider `init --broker` adds: the Broker's endpoint, with its embedding and
-/// rerank services. Under a Broker provider no model runs on this machine.
-pub(crate) fn broker_provider(
-    name: &str,
-    endpoint: &str,
-    update: bool,
-) -> graphit_app::auth_cli::Command {
+/// rerank services. It replaces the provider configured before; under a Broker no model runs
+/// on this machine.
+pub(crate) fn broker_provider(name: &str, endpoint: &str) -> graphit_app::auth_cli::Command {
     use graphit_app::auth_cli::{
         ProviderArguments, ProviderCommand, ProviderFields, ProviderType, ServiceMode,
     };
@@ -59,25 +65,22 @@ pub(crate) fn broker_provider(
         rerank_mode: Some(ServiceMode::Broker),
         ..ProviderFields::default()
     };
-    let command = if update {
-        ProviderCommand::Update {
-            name: name.to_owned(),
-            kind: Some(ProviderType::Broker),
-            fields,
-        }
-    } else {
-        ProviderCommand::Add {
-            name: name.to_owned(),
-            kind: ProviderType::Broker,
-            fields,
-        }
+    let command = ProviderCommand::Add {
+        name: name.to_owned(),
+        kind: ProviderType::Broker,
+        fields,
     };
     graphit_app::auth_cli::Command::Provider(Box::new(ProviderArguments { command }))
 }
 
 /// The sign-in `init --broker` runs; it activates the Broker profile.
-pub(crate) fn broker_login(name: &str, device: bool) -> graphit_app::auth_cli::Command {
+pub(crate) fn broker_login(
+    name: &str,
+    device: bool,
+    service_credential: Option<secrecy::SecretString>,
+) -> graphit_app::auth_cli::Command {
     graphit_app::auth_cli::Command::Login(Box::new(graphit_app::auth_cli::LoginArguments {
+        service_credential,
         device,
         profile: name.to_owned(),
         provider: name.to_owned(),
@@ -213,10 +216,11 @@ mod tests {
             .request_context(Instant::now(), &cancellation)
             .unwrap();
         let endpoint = "https://broker.example.com";
-        for update in [false, true] {
+        // Configuring the Broker twice replaces it with itself; the second answer names it.
+        for replaced in [None, Some("broker")] {
             let (mut output, mut diagnostic) = (Vec::new(), Vec::new());
             let code = graphit_app::auth_entry::run(
-                broker_provider("broker", endpoint, update),
+                broker_provider("broker", endpoint),
                 &paths,
                 &policy,
                 &original,
@@ -231,6 +235,9 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(&diagnostic)
             );
+            let answer: serde_json::Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(answer["replaced"].as_str(), replaced);
+            assert!(answer["active"].is_null());
         }
         let snapshot = graphit_auth::store::AuthStore::new(
             paths.root(),
@@ -239,8 +246,8 @@ mod tests {
         .unwrap()
         .load()
         .unwrap();
-        // The Broker is the only provider: the daemon creates the default local provider only
-        // when there is none, so it never appears.
+        // The Broker is the installation's one provider: the local provider is never active
+        // while it is configured.
         let providers = snapshot.document().providers();
         assert_eq!(providers.len(), 1);
         let broker = &providers[0];
@@ -262,7 +269,8 @@ mod tests {
                 .is_none()
         );
         // The sign-in that follows activates the Broker profile.
-        let graphit_app::auth_cli::Command::Login(login) = broker_login("broker", true) else {
+        let graphit_app::auth_cli::Command::Login(login) = broker_login("broker", true, None)
+        else {
             panic!("a login")
         };
         assert_eq!(

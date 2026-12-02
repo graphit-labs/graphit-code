@@ -3,8 +3,9 @@ use super::{CommandError, LoginArguments};
 use graphit_auth::{
     broker::oauth::{NativeOAuth, RemoteEffect},
     profile_manager::{
-        BrokerLoginError, BrokerLoginSelection, BrokerRefreshError, InteractiveLoginConfig,
-        InteractiveLoginError, NativeProfileManager,
+        BrokerLoginError, BrokerLoginSelection, BrokerRefreshError, BrokerServiceLogin,
+        BrokerServiceLoginError, InteractiveLoginConfig, InteractiveLoginError,
+        NativeProfileManager,
     },
     store::AuthPublicationEffect,
 };
@@ -16,6 +17,7 @@ pub enum Error {
     Interactive(InteractiveLoginError),
     Login(BrokerLoginError),
     Refresh(BrokerRefreshError),
+    Service(BrokerServiceLoginError),
     Announce(io::Error),
     Clock(io::Error),
 }
@@ -38,6 +40,7 @@ impl fmt::Display for Error {
             Self::Interactive(error) => error.fmt(f),
             Self::Login(error) => error.fmt(f),
             Self::Refresh(error) => error.fmt(f),
+            Self::Service(error) => error.fmt(f),
             Self::Announce(_) => f.write_str("could not announce native Broker authorization URL"),
             Self::Clock(_) => f.write_str("could not obtain publication timestamp"),
         }
@@ -50,6 +53,7 @@ impl std::error::Error for Error {
             Self::Interactive(error) => Some(error),
             Self::Login(error) => Some(error),
             Self::Refresh(error) => Some(error),
+            Self::Service(error) => Some(error),
             Self::Announce(error) | Self::Clock(error) => Some(error),
         }
     }
@@ -103,6 +107,39 @@ pub async fn login<'a>(
     let received = pending.receive().await.map_err(Error::Interactive)?;
     let now = now().map_err(Error::Clock)?;
     received.publish(now).await.map_err(Error::Login)
+}
+
+/// Sign the installation in with the service credential in `input`.
+pub async fn service_login(
+    input: &LoginArguments,
+    manager: &NativeProfileManager<'_>,
+    now: i64,
+) -> Result<AuthPublicationEffect, Error> {
+    validate(input)?;
+    let credential =
+        input
+            .service_credential
+            .clone()
+            .ok_or(Error::Command(CommandError::InvalidInput(
+                "service sign-in needs --service-credential-file",
+            )))?;
+    if input.device || input.s3_disabled {
+        return Err(Error::Command(CommandError::InvalidInput(
+            "a service credential takes no --device or --s3-disabled",
+        )));
+    }
+    manager
+        .install_broker_service(
+            BrokerServiceLogin {
+                provider: &input.provider,
+                profile: &input.profile,
+                credential,
+                allow_loopback_http: true,
+            },
+            now,
+        )
+        .await
+        .map_err(Error::Service)
 }
 
 /// Rotate the active Broker profile's tokens.

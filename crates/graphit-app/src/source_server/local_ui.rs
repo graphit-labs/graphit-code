@@ -68,12 +68,7 @@ impl LocalUi {
                 },
             }),
             Err(ProfileError::NoActive)
-                if self.broker_configured
-                    || config
-                        .get::<serde_json::Value>(&graphit_core::config::ConfigKey::new(
-                            "task.browser",
-                        )?)?
-                        .is_some() =>
+                if self.broker_configured || snapshot.document().broker().is_some() =>
             {
                 Ok(Mode::Broker)
             }

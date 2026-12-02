@@ -917,6 +917,9 @@ pub(crate) struct Fixture {
     config: ConfigSnapshot,
     policy: HubResourcePolicy,
     model_peer: Option<model_peer::ModelPeer>,
+    /// The local provider a Broker replaced in auth.json (`configure_browser`): the model
+    /// peer started from it stays attached, so Broker sessions can be shown never to use it.
+    replaced_local: Option<graphit_auth::profile::ProviderRecord>,
 }
 
 /// Reuses the foreground resource admission and wire client for HTTP search.
@@ -989,8 +992,12 @@ async fn browser_search_fixture_with_services(
     Vec<Memory>,
 ) {
     let mut fixture = Fixture::with_services(embedding, rerank);
+    // Browser settings only: the local provider stays the installation's while the local model
+    // embeds. The Web fixture then configures the Broker, which replaces it in auth.json, while
+    // the model peer started from the local provider stays attached, so a Broker session can be
+    // shown never to use it.
     if let Some(endpoint) = browser {
-        fixture.configure_browser(endpoint, knowledge_conversations);
+        fixture.browser_settings(endpoint, knowledge_conversations);
     }
     if embedding {
         if native {
@@ -1015,6 +1022,13 @@ async fn browser_search_fixture_with_services(
     let provider = active_provider(&fixture.installation, &fixture.config, &request)
         .unwrap()
         .unwrap();
+    // The owner starts with the Broker configured, so it serves Web sign-in with the Broker's
+    // user policy; the local provider then takes the slot back while the local model embeds.
+    // The Web fixture configures the Broker again, replacing it, and the model peer started
+    // from the local provider stays attached: a Broker session must never use it.
+    if let Some(endpoint) = browser {
+        fixture.configure_browser(endpoint, knowledge_conversations);
+    }
     let mut foreground = ForegroundSource::start_with_inventory(
         &fixture.installation,
         &fixture.inputs(),
@@ -1025,6 +1039,9 @@ async fn browser_search_fixture_with_services(
         Some(&provider),
     )
     .unwrap();
+    if browser.is_some() {
+        fixture.restore_local(Some(&foreground.auth));
+    }
     if rerank {
         foreground.project_control.as_mut().unwrap().environment = fixture.environment();
     }
@@ -1596,7 +1613,81 @@ impl Fixture {
         .unwrap();
         self.policy = HubResourcePolicy::resolve(&self.config).unwrap();
     }
+    fn browser_settings(&mut self, endpoint: &str, knowledge_conversations: bool) {
+        let _ = endpoint;
+        self.config = ConfigSnapshot::new(
+            self.installation.brand(),
+            [ConfigDocument::new(
+                self.installation.brand(),
+                ConfigSource::Global,
+                [
+                    (
+                        ConfigKey::new("broker.allow_loopback_http").unwrap(),
+                        json!(true),
+                    ),
+                    (
+                        ConfigKey::new("task.browser").unwrap(),
+                        json!({
+                            "allow_loopback_http":true,
+                            "knowledge_conversations":knowledge_conversations,
+                        }),
+                    ),
+                ],
+            )
+            .unwrap()],
+        )
+        .unwrap();
+    }
+    /// Gives the slot back to the local provider a Broker replaced, with its fixture sign-in.
+    fn restore_local(&self, running: Option<&DaemonAuth>) {
+        let Some(local) = self.replaced_local.clone() else {
+            return;
+        };
+        let own;
+        let store = match running {
+            Some(auth) => auth.issuer().store(),
+            None => {
+                own = AuthStore::new(self.installation.root(), ProfileLimits::default()).unwrap();
+                &own
+            }
+        };
+        let outcome = store
+            .mutate(|doc| {
+                doc.add_provider(local.name().to_owned(), local.config().clone(), 1)?;
+                doc.replace_profile_data(
+                    ProfileData {
+                        name: local.name().to_owned(),
+                        provider: local.name().to_owned(),
+                        username: "native fixture".into(),
+                        organization: None,
+                        teams: vec![],
+                        credentials: ProfileCredentials::Local(LocalCredentials {
+                            anonymous: false,
+                            mcp_key: Some(Secret::new(SecretString::from("fixture-local-only"))),
+                            broker_key: None,
+                            embedding_api_key: None,
+                            rerank_api_key: None,
+                            s3: None,
+                        }),
+                    },
+                    1,
+                )?;
+                doc.activate(local.name())
+            })
+            .unwrap();
+        assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
+    }
     fn configure_browser(&mut self, endpoint: &str, knowledge_conversations: bool) {
+        {
+            let cancellation = Cancellation::default();
+            let request = self
+                .policy
+                .request_context(Instant::now(), &cancellation)
+                .unwrap();
+            self.replaced_local = active_provider(&self.installation, &self.config, &request)
+                .unwrap()
+                .filter(|p| matches!(p.config().kind, ProviderKind::Local { .. }));
+        }
         use graphit_auth::profile::BrokerService;
         let cancellation = Cancellation::default();
         let identity = InstallationIdentityStore::new(&self.installation)
@@ -1652,15 +1743,7 @@ impl Fixture {
             publication,
             graphit_auth::store::AuthPublicationEffect::Applied
         );
-        self.config = ConfigSnapshot::new(self.installation.brand(), [ConfigDocument::new(
-            self.installation.brand(), ConfigSource::Global,
-            [(ConfigKey::new("broker.allow_loopback_http").unwrap(), json!(true)),
-             (ConfigKey::new("task.browser").unwrap(), json!({
-                "providers":["broker"], "project_endpoint":format!("{endpoint}/v1/project/access/authorize"),
-                "allow_loopback_http":true,
-                "knowledge_conversations":knowledge_conversations,
-            }))],
-        ).unwrap()]).unwrap();
+        self.browser_settings(endpoint, knowledge_conversations);
     }
     fn new() -> Self {
         Self::with_services(true, false)
@@ -1791,6 +1874,7 @@ impl Fixture {
             config,
             policy,
             model_peer: None,
+            replaced_local: None,
         }
     }
     fn inputs(&self) -> Vec<ProjectBootstrapInput<'_>> {
@@ -1882,8 +1966,31 @@ impl Fixture {
                 &own
             }
         };
+        // One provider at a time: a Broker replacing the local `cpu` provider leaves no local
+        // model and nothing active (removing `cpu` would bring the default local one back).
         let outcome = store
-            .mutate(|document| document.remove_provider("cpu", true))
+            .mutate(|document| {
+                document.add_provider(
+                    "elsewhere".into(),
+                    ProviderConfig {
+                        kind: ProviderKind::Broker(graphit_auth::profile::BrokerService {
+                            endpoint: "https://broker.example".into(),
+                            mcp_resource: None,
+                            allow_anonymous: false,
+                        }),
+                        embedding: AiService::Disabled,
+                        rerank: AiService::Disabled,
+                        s3: S3Location {
+                            bucket: None,
+                            region: None,
+                            endpoint: None,
+                            prefix: None,
+                            source: S3Source::BrokerScope,
+                        },
+                    },
+                    1,
+                )
+            })
             .unwrap();
         assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
     }

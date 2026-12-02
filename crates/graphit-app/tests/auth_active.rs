@@ -158,7 +158,8 @@ impl Fixture {
     async fn publish(&self, args: &[&str]) {
         let (code, out, err) = self.execute(args).await;
         assert_eq!(code, ExitCode::SUCCESS, "{err}");
-        assert_eq!(out, "{\"status\":\"applied\"}\n");
+        let answer: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(answer["status"], "applied");
         assert!(err.is_empty());
     }
     fn endpoint(&self) -> String {
@@ -245,16 +246,7 @@ async fn active_runtime_local_commands_preserve_same_key_cas_redaction_and_denia
             .header("x-graphit-auth-origin", origin)
             .bearer_auth(bearer)
             .header("content-type", "application/json")
-            .body(
-                serde_json::to_vec(&command(&[
-                    "provider",
-                    "remove",
-                    "admin-local",
-                    "--yes",
-                    "--cascade",
-                ]))
-                .unwrap(),
-            )
+            .body(serde_json::to_vec(&command(&["provider", "remove", "--yes"])).unwrap())
             .send()
             .await
             .unwrap();
@@ -276,8 +268,12 @@ async fn active_runtime_local_commands_preserve_same_key_cas_redaction_and_denia
         fs::read(f.paths.root().join("daemon/mcp.key")).unwrap(),
         key
     );
+    // Signing out of the local provider leaves it active with a fresh sign-in.
     f.publish(&["logout"]).await;
-    assert!(f.read(&["account", "show"]).await["profile"].is_null());
+    assert_eq!(
+        f.read(&["account", "show"]).await["profile"]["name"],
+        "admin-local"
+    );
     f.stop(stop, job).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -293,7 +289,8 @@ async fn compiled_cli_uses_active_owner_outside_project_without_key_rotation() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.stdout, b"{\"status\":\"applied\"}\n");
+    let added: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(added["status"], "applied");
     let out = f
         .executable(&[
             "login",
@@ -312,7 +309,7 @@ async fn compiled_cli_uses_active_owner_outside_project_without_key_rotation() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let out = f.executable(&["account", "list"]).await;
+    let out = f.executable(&["account", "show"]).await;
     assert!(out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains("compiled-private-canary"));
     assert_eq!(
@@ -328,7 +325,7 @@ async fn absent_discovery_and_cancelled_original_do_not_replace_active_owner() {
     let original = f.policy.request_context(Instant::now(), &cancel).unwrap();
     assert!(
         auth_active::run_if_active(
-            &command(&["provider", "list"]),
+            &command(&["provider", "show"]),
             &f.paths,
             &loopback_client(),
             f.policy.content().max_input_bytes,
@@ -345,7 +342,7 @@ async fn absent_discovery_and_cancelled_original_do_not_replace_active_owner() {
     let (stop, job) = f.start();
     cancel.cancel();
     let error = auth_active::run_if_active(
-        &command(&["provider", "list"]),
+        &command(&["provider", "show"]),
         &f.paths,
         &loopback_client(),
         f.policy.content().max_input_bytes,
@@ -713,7 +710,7 @@ async fn compiled_device_login_uses_active_http_and_shutdown_cancels_pending_pub
         fs::read(f.paths.root().join("daemon/mcp.key")).unwrap(),
         key
     );
-    let logout = f.executable(&["logout", "--profile", "device"]).await;
+    let logout = f.executable(&["logout"]).await;
     assert!(logout.status.success());
     assert_eq!(logout.stdout, b"{\"status\":\"applied\"}\n");
     assert!(f.read(&["account", "show"]).await["profile"].is_null());

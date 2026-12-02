@@ -197,7 +197,7 @@ impl Broker {
         callback
     }
     fn verifier(&self, f: &Fixture) -> BrokerVerifier {
-        let revision = f.read(&["provider", "show", "broker"])["provider_revision"]
+        let revision = f.read(&["provider", "show"])["provider"]["provider_revision"]
             .as_u64()
             .unwrap();
         BrokerVerifier::new(
@@ -437,7 +437,16 @@ async fn installation_only_native_login_uses_selected_broker_and_cleans_runtime(
                 "--mcp-key",
                 "standalone-local-fixture-key",
             ],
-            vec![
+        ] {
+            let answer: Value = serde_json::from_str(&run(&args, &mut unexpected)).unwrap();
+            assert_eq!(answer["status"], "applied");
+        }
+        let local: Value =
+            serde_json::from_str(&run(&["account", "show"], &mut unexpected)).unwrap();
+        assert_eq!(local["profile"]["name"], "local");
+        // The Broker replaces the local provider and its sign-in.
+        let added: Value = serde_json::from_str(&run(
+            &[
                 "provider",
                 "add",
                 "broker",
@@ -452,14 +461,14 @@ async fn installation_only_native_login_uses_selected_broker_and_cleans_runtime(
                 "--s3-credential-source",
                 "broker",
             ],
-        ] {
-            assert_eq!(run(&args, &mut unexpected), "{\"status\":\"applied\"}\n");
-        }
-        let local: Value =
-            serde_json::from_str(&run(&["account", "show"], &mut unexpected)).unwrap();
-        assert_eq!(local["profile"]["name"], "local");
+            &mut unexpected,
+        ))
+        .unwrap();
+        assert_eq!(added["replaced"], "local");
+        assert!(added["active"].is_null());
         let provider: Value =
-            serde_json::from_str(&run(&["provider", "show", "broker"], &mut unexpected)).unwrap();
+            serde_json::from_str(&run(&["provider", "show"], &mut unexpected)).unwrap();
+        let provider = provider["provider"].clone();
         let mut peer = None;
         assert_eq!(
             run(
@@ -495,9 +504,6 @@ async fn installation_only_native_login_uses_selected_broker_and_cleans_runtime(
         );
         assert_eq!(profile["broker_identity"]["subject"], "native-subject");
         assert_eq!(profile["s3_disabled"], true);
-        let accounts: Value =
-            serde_json::from_str(&run(&["account", "list"], &mut unexpected)).unwrap();
-        assert_eq!(accounts["profiles"].as_array().unwrap().len(), 2);
         assert!(!account.to_string().contains("access_token"));
         assert!(!account.to_string().contains("refresh-token"));
         (b, peer.unwrap())
@@ -519,46 +525,26 @@ async fn native_login_reauthenticates_same_profile_after_provider_revision() {
     let f = Fixture::new(true);
     let b = Broker::new().await;
     seed(&f, &b);
-    f.publish(&["provider", "add", "local", "--type", "local"], 2);
-    f.publish(
-        &[
-            "login",
-            "--provider",
-            "local",
-            "--profile",
-            "local",
-            "--username",
-            "local-operator",
-            "--mcp-key",
-            "local-reauth-fixture-key",
-        ],
-        3,
-    );
     let input = login_args();
     let mut prior_token_revision = None;
     for round in 0..2 {
         if round == 1 {
             let prior_provider_revision =
-                f.read(&["provider", "show", "broker"])["provider_revision"]
+                f.read(&["provider", "show"])["provider"]["provider_revision"]
                     .as_u64()
                     .unwrap();
             f.publish(
-                &["provider", "update", "broker", "--rerank-mode", "disabled"],
+                &["provider", "update", "--rerank-mode", "disabled"],
                 now().unwrap(),
             );
-            let stale = f.read(&["account", "show", "remote"]);
-            assert_eq!(
-                stale["profile"]["provider_revision"],
+            // The Broker's sign-in no longer matches the provider: it is removed.
+            assert!(f.read(&["account", "show"])["profile"].is_null());
+            assert_ne!(
+                f.read(&["provider", "show"])["provider"]["provider_revision"],
                 prior_provider_revision
             );
-            assert_ne!(
-                stale["profile"]["provider_revision"],
-                f.read(&["provider", "show", "broker"])["provider_revision"]
-            );
-            // Select the existing Local account without replacing the stale Broker profile.
-            f.publish(&["account", "use", "local"], now().unwrap());
         }
-        let provider_revision = f.read(&["provider", "show", "broker"])["provider_revision"]
+        let provider_revision = f.read(&["provider", "show"])["provider"]["provider_revision"]
             .as_u64()
             .unwrap();
         let verifier = b.verifier(&f);
@@ -584,23 +570,16 @@ async fn native_login_reauthenticates_same_profile_after_provider_revision() {
             .unwrap(),
         );
         peer.unwrap().await.unwrap();
-        let account = f.read(&["account", "show", "remote"]);
+        let account = f.read(&["account", "show"]);
         assert_eq!(account["profile"]["name"], "remote");
         assert_eq!(account["profile"]["active"], true);
         assert_eq!(account["profile"]["username"], "signed-native-user");
         assert_eq!(account["profile"]["provider_revision"], provider_revision);
         let current_token_revision = account["profile"]["token_revision"].as_u64().unwrap();
         if let Some(prior) = prior_token_revision {
-            assert_eq!(current_token_revision, prior + 1);
+            assert!(current_token_revision > prior);
         }
         prior_token_revision = Some(current_token_revision);
-        assert_eq!(
-            f.read(&["account", "list"])["profiles"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
     }
     assert_eq!(b.state.rotation.load(Ordering::SeqCst), 2);
 }
@@ -796,13 +775,7 @@ async fn provider_change_during_exchange_preserves_newer_document() {
     let update = async {
         b.state.started.notified().await;
         f.publish(
-            &[
-                "provider",
-                "update",
-                "broker",
-                "--embedding-mode",
-                "disabled",
-            ],
+            &["provider", "update", "--embedding-mode", "disabled"],
             now().unwrap(),
         );
         let document = f.bytes();
@@ -815,15 +788,10 @@ async fn provider_change_during_exchange_preserves_newer_document() {
     assert_eq!(error.remote_effect(), Some(RemoteEffect::MayHaveApplied));
     assert_eq!(f.bytes(), updated);
     assert_eq!(
-        f.read(&["provider", "show", "broker"])["config"]["embedding"]["mode"],
+        f.read(&["provider", "show"])["provider"]["config"]["embedding"]["mode"],
         "disabled"
     );
-    assert!(
-        f.read(&["account", "list"])["profiles"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(f.read(&["account", "show"])["profile"].is_null());
 }
 
 #[tokio::test]

@@ -53,75 +53,72 @@ pub fn execute(
 ) -> Result<CommandResult, CommandError> {
     let snapshot = manager.snapshot()?;
     let document_revision = snapshot.revision();
+    let configured = snapshot
+        .providers()
+        .next()
+        .map(|p| (p.name().to_owned(), p.revision()));
     let publication = match command {
         Command::Provider(arguments) => match arguments.command {
-            ProviderCommand::List => {
+            ProviderCommand::Show => {
+                let data = snapshot.providers().next().map(|p| {
+                    json!({"name": p.name(), "provider_revision": p.revision(), "created_at": p.created_at(), "updated_at": p.updated_at(), "config": provider(p.config())})
+                });
                 return Ok(CommandResult::Read(
-                    json!({"revision": document_revision, "providers": snapshot.providers().map(|p| json!({"name": p.name(), "revision": p.revision(), "config": provider(p.config())})).collect::<Vec<_>>()}),
-                ));
-            }
-            ProviderCommand::Show { name } => {
-                let p = snapshot
-                    .providers()
-                    .find(|p| p.name() == name)
-                    .ok_or(CommandError::NotFound)?;
-                return Ok(CommandResult::Read(
-                    json!({"revision": document_revision, "name": p.name(), "provider_revision": p.revision(), "created_at": p.created_at(), "updated_at": p.updated_at(), "config": provider(p.config())}),
+                    json!({"revision": document_revision, "provider": data}),
                 ));
             }
             ProviderCommand::Add { name, kind, fields } => {
                 let config = fields
                     .apply(Some(kind), None)
                     .map_err(CommandError::InvalidInput)?;
-                manager.add_provider(name, config, now)?
+                manager.add_provider(name.clone(), config, now)?;
+                // One provider at a time: say which one this replaced.
+                let replaced = configured.map(|(old, _)| old);
+                return Ok(CommandResult::Read(
+                    json!({"status": "applied", "provider": name, "replaced": replaced, "active": active_name(manager)?}),
+                ));
             }
-            ProviderCommand::Update { name, kind, fields } => {
-                let p = snapshot
-                    .providers()
-                    .find(|p| p.name() == name)
-                    .ok_or(CommandError::NotFound)?;
+            ProviderCommand::Update { kind, fields } => {
+                let p = snapshot.providers().next().ok_or(CommandError::NotFound)?;
+                let name = p.name().to_owned();
                 let config = fields
                     .apply(kind, Some(p.config()))
                     .map_err(CommandError::InvalidInput)?;
                 manager.update_provider(&name, config, now)?
             }
-            ProviderCommand::Remove { name, cascade, yes } => {
+            ProviderCommand::Remove { yes } => {
                 if !yes {
                     return Err(CommandError::InvalidInput(
                         "provider removal requires --yes",
                     ));
                 }
-                manager.remove_provider(&name, cascade)?
+                let (name, _) = configured.ok_or(CommandError::NotFound)?;
+                manager.remove_provider(&name, now)?;
+                return Ok(CommandResult::Read(
+                    json!({"status": "applied", "removed": name, "active": active_name(manager)?}),
+                ));
             }
         },
         Command::Account(arguments) => match arguments.command {
-            AccountCommand::List => {
-                return Ok(CommandResult::Read(
-                    json!({"revision": document_revision, "active": snapshot.active_name(), "profiles": snapshot.profiles().map(|p| profile(&p, snapshot.active_name())).collect::<Vec<_>>()}),
-                ));
-            }
-            AccountCommand::Show { profile: name } => {
-                let name = name.as_deref().or(snapshot.active_name());
-                let data = match name {
-                    Some(name) => profile(
-                        &snapshot
-                            .profiles()
-                            .find(|p| p.name() == name)
-                            .ok_or(CommandError::NotFound)?,
-                        snapshot.active_name(),
-                    ),
-                    None => Value::Null,
-                };
+            AccountCommand::Show => {
+                let data = snapshot
+                    .profiles()
+                    .next()
+                    .map(|p| profile(&p, snapshot.active_name()));
                 return Ok(CommandResult::Read(
                     json!({"revision": document_revision, "profile": data}),
                 ));
             }
-            AccountCommand::Use { profile } => manager.activate(&profile)?,
         },
         Command::Login(input) => {
             if input.device {
                 return Err(CommandError::InvalidInput(
                     "--device requires a Broker provider",
+                ));
+            }
+            if input.service_credential.is_some() {
+                return Err(CommandError::InvalidInput(
+                    "--service-credential-file requires a Broker provider",
                 ));
             }
             if input.s3_disabled {
@@ -183,13 +180,17 @@ pub fn execute(
                 "refresh requires the native Broker executor",
             ));
         }
-        Command::Logout(input) => manager.logout(input.profile.as_deref())?,
+        Command::Logout(_) => manager.logout(None, now)?,
     };
     Ok(CommandResult::Publication(publication))
 }
 
+/// The active profile after a publication.
+fn active_name(manager: &NativeProfileManager<'_>) -> Result<Option<String>, CommandError> {
+    Ok(manager.snapshot()?.active_name().map(str::to_owned))
+}
 fn profile(p: &graphit_auth::profile_manager::ProfileView<'_>, active: Option<&str>) -> Value {
-    json!({"name": p.name(), "provider": p.provider(), "username": p.username(), "organization": p.organization(), "teams": p.teams().map(|teams| teams.collect::<Vec<_>>()), "active": active == Some(p.name()), "revision": p.revision(), "provider_revision": p.provider_revision(), "token_revision": p.token_revision(), "created_at": p.created_at(), "updated_at": p.updated_at(), "broker_identity": p.broker_identity().map(|(issuer, subject)| json!({"issuer": endpoint(issuer), "subject": subject})), "anonymous": p.local_anonymous(), "s3_disabled": p.broker_s3_disabled()})
+    json!({"name": p.name(), "provider": p.provider(), "username": p.username(), "organization": p.organization(), "teams": p.teams().map(|teams| teams.collect::<Vec<_>>()), "active": active == Some(p.name()), "revision": p.revision(), "provider_revision": p.provider_revision(), "token_revision": p.token_revision(), "created_at": p.created_at(), "updated_at": p.updated_at(), "broker_identity": p.broker_identity().map(|(issuer, subject)| json!({"issuer": endpoint(issuer), "subject": subject})), "anonymous": p.local_anonymous(), "s3_disabled": p.broker_s3_disabled(), "service_credential": p.broker_service_credential()})
 }
 fn endpoint(raw: &str) -> Option<String> {
     let mut url = url::Url::parse(raw).ok()?;

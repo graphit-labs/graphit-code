@@ -2,6 +2,7 @@
 //! Every manager holds a principal with `ManageAuthProfiles`.
 mod broker_login;
 mod broker_refresh;
+mod broker_service;
 use crate::{
     AuthError, Permission, Principal, RoleIssuer,
     profile::{
@@ -17,6 +18,7 @@ pub use broker_login::{
     ReceivedInteractiveBrokerLogin,
 };
 pub use broker_refresh::{BrokerRefreshError, BrokerRefreshErrorKind};
+pub use broker_service::{BrokerServiceLogin, BrokerServiceLoginError};
 use graphit_hub::policy::RequestContext;
 use std::fmt;
 
@@ -97,21 +99,20 @@ impl<'a> NativeProfileManager<'a> {
     pub fn remove_provider(
         &self,
         name: &str,
-        cascade: bool,
-    ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(|doc| doc.remove_provider(name, cascade))
-    }
-    pub fn ensure_default_local(
-        &self,
         now: i64,
     ) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(|doc| doc.ensure_default_local(now).map(|_| ()))
+        self.publish(|doc| doc.remove_provider(name, now))
     }
-    pub fn activate(&self, name: &str) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(|doc| doc.activate(name))
+    /// Makes the local provider active when no Broker is configured and nothing is active.
+    pub fn activate_local(&self, now: i64) -> Result<AuthPublicationEffect, ProfileManagerError> {
+        self.publish(|doc| doc.activate_local(now).map(|_| ()))
     }
-    pub fn logout(&self, name: Option<&str>) -> Result<AuthPublicationEffect, ProfileManagerError> {
-        self.publish(|doc| doc.logout(name))
+    pub fn logout(
+        &self,
+        name: Option<&str>,
+        now: i64,
+    ) -> Result<AuthPublicationEffect, ProfileManagerError> {
+        self.publish(|doc| doc.logout(name, now))
     }
     /// Store the supplied Local credentials and activate the profile.
     pub fn install_local(
@@ -238,6 +239,12 @@ impl ProfileView<'_> {
             ProfileCredentials::Broker { s3_disabled, .. } => Some(*s3_disabled),
             ProfileCredentials::Local(_) => None,
         }
+    }
+    /// Signed in with a Broker service credential.
+    pub fn broker_service_credential(&self) -> bool {
+        self.record
+            .broker_device_data()
+            .is_some_and(|data| data.service_credential)
     }
     pub fn local_anonymous(&self) -> Option<bool> {
         match &self.record.data()?.credentials {
