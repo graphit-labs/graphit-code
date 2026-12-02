@@ -395,10 +395,10 @@ echo "$*" >> {calls}
 case "$*" in
   *"daemon foreground"*) exec /bin/sleep 300 ;;
   *"daemon status"*) echo '{{"state":"running"}}' ;;
-  *"--kind ast"*) echo '{{"status":"error","code":"remote_catalog_not_found"}}' >&2; exit 1 ;;
-  *"hub unpublish"*) echo '{{"status":"unpublished","retraction":{{"targeted_versions":["aaaaaaaaaaaa"]}}}}' ;;
   *"hub purge"*"--version 222222222222"*) echo '{{"status":"purged","purge":{{"purged_versions":["111111111111"],"kept_versions":["222222222222"]}}}}' ;;
   *"hub purge"*) echo '{{"status":"purged","purge":{{"purged_versions":["111111111111"],"kept_versions":[]}}}}' ;;
+  *"--kind ast"*) echo '{{"status":"error","code":"remote_catalog_not_found"}}' >&2; exit 1 ;;
+  *"hub unpublish"*) echo '{{"status":"unpublished","retraction":{{"targeted_versions":["aaaaaaaaaaaa"]}}}}' ;;
   *) exit 2 ;;
 esac
 "#,
