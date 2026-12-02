@@ -220,11 +220,13 @@ async fn assert_query(
         );
         assert_eq!(result.distances(context)?, &[vec![0.]]);
     }
+    // Vectors stay valid across descriptor metadata (model ID, revision); another vector ID
+    // names another embedding space.
     let mismatched = NativeNnModel {
-        vector_id: expected.vector_id,
+        vector_id: expected.vector_id.map(|byte| !byte),
         dimensions: expected.dimensions,
         model_id: expected.model_id,
-        revision: "unrelated-revision",
+        revision: expected.revision,
     };
     assert!(
         matches!(
@@ -241,7 +243,7 @@ async fn assert_query(
                 graphit_ast::native_nn::NativeNnError::SchemaMismatch
             ))
         ),
-        "available candidates must not hide an incompatible model descriptor"
+        "available candidates must not hide another vector space"
     );
     index.check_request(context)?;
     Ok(())
