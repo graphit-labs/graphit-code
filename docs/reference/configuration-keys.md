@@ -53,6 +53,7 @@ All booleans. `modules.ast`, `modules.knowledge`, `modules.memory`, `modules.tas
 | `ast.grammar` | empty | `extension=grammar` pairs, e.g. `.sql=antlr-postgresql` |
 | `ast.grammars_whitelist` | empty | Only these grammars (comma-separated) |
 | `ast.grammars_blacklist` | empty | Never these grammars; wins over the whitelist |
+| `ast.scip.enabled` | `true` | `false` turns SCIP off whether or not Docker is on `PATH` (indexing jobs set it) |
 | `ast.scip.parsers` | empty | `extension=docker-image` pairs for custom compiler indexers |
 | `ast.scip.version` | `v1` | Tag of the maintained Graphit indexer images |
 | `ast.queries_dir` | `.graphit/ast/queries` | Project folder for language profile overrides |
@@ -119,7 +120,7 @@ relative to the installation directory.
 | `indexing.work_dir` | `<installation>/indexing` | Clone cache and job directories |
 | `indexing.concurrency` | `1` | Jobs run at once (1–16) |
 | `indexing.job_timeout` | `1h` | Local limit per job; the Broker's deadline also applies |
-| `indexing.allowed_hosts` | `[]` | Extra allowlist of Git hosts; empty trusts the Broker's validation |
+| `indexing.allowed_hosts` | `[]` | Extra allowlist of Git hosts, also sent to the Broker so it leases only their repositories; empty trusts the Broker's validation and takes every repository |
 | `indexing.ssh.key_file` | — | The SSH key; empty uses OpenSSH's defaults and `~/.ssh/config` |
 | `indexing.ssh.known_hosts_file` | `~/.ssh/known_hosts` | Host keys, checked strictly |
 | `indexing.ssh.config_file` | `~/.ssh/config` if present | An ssh config for per-host keys |
