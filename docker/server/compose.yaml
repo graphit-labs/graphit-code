@@ -68,8 +68,8 @@ services:
     volumes:
       - graphit-worker-data:/home/graphit/.graphit
     healthcheck:
-      # The worker touches this file after every lease poll and heartbeat.
-      test: ["CMD-SHELL", "find /home/graphit/.graphit/indexing/health -mmin -3 | grep -q ."]
+      # In worker mode, status reports when the worker last reached the Broker.
+      test: ["CMD", "graphit", "--non-interactive", "daemon", "status"]
       interval: 60s
       start_period: 60s
 

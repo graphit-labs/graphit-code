@@ -15,6 +15,13 @@ struct Arguments {
     project_dir: Option<NativePath>,
     #[serde(default, deserialize_with = "present")]
     project_version: Option<String>,
+    /// `false` leaves the Hub project metadata (its name) untouched; indexing jobs of a
+    /// branch other than the default one publish this way.
+    #[serde(default = "write_metadata")]
+    project_metadata: bool,
+}
+fn write_metadata() -> bool {
+    true
 }
 fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
@@ -101,15 +108,19 @@ async fn execute(
         Ok(())
     };
     check()?;
-    let project_metadata = crate::hub_project_metadata::publish(
-        storage.store.as_ref(),
-        &storage.prefix,
-        (paths, *id),
-        limits.bytes,
-        request,
-        &check,
-    )
-    .await?;
+    let project_metadata = if input.project_metadata {
+        crate::hub_project_metadata::publish(
+            storage.store.as_ref(),
+            &storage.prefix,
+            (paths, *id),
+            limits.bytes,
+            request,
+            &check,
+        )
+        .await?
+    } else {
+        "skipped"
+    };
     let operation: io::Result<Value> = async {
         let receipt = match input.publication.artifact_type {
             graphit_hub::ArtifactType::Ast => {

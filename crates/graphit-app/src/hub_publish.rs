@@ -46,6 +46,8 @@ pub enum Command {
     PublishNative(PublishArguments),
     /// Retract remote catalog references while preserving payloads and local installations.
     Unpublish(UnpublishArguments),
+    /// Point a native artifact's latest at a version its catalog already holds (rollback).
+    SetLatest(SetLatestArguments),
     /// Install a published code index or documentation set as an installed context.
     InstallNative(crate::native_hub_install::InstallArguments),
 }
@@ -63,7 +65,7 @@ impl Command {
     }
     pub fn global(&self) -> bool {
         match self {
-            Self::InstallNative(_) | Self::Unpublish(_) => true,
+            Self::InstallNative(_) | Self::Unpublish(_) | Self::SetLatest(_) => true,
             Self::Sync(input) => input.global,
             Self::Forget(input) => {
                 input.scope != crate::remote_file_install::lifecycle::Scope::Project
@@ -137,6 +139,12 @@ impl Command {
                 }
                 prepare_unpublish(input, policy, original)
             }
+            Self::SetLatest(input) => {
+                if project.is_some() {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                prepare_set_latest(input, policy, original)
+            }
             Self::InstallNative(input) => {
                 if project.is_some() {
                     return Err(io::ErrorKind::InvalidInput.into());
@@ -160,13 +168,16 @@ pub struct UnpublishArguments {
     /// Literal artifact version; latest and release-prefix selection are not accepted.
     #[arg(
         long,
-        required_unless_present = "all_versions",
-        conflicts_with = "all_versions"
+        required_unless_present_any = ["all_versions", "retain"],
+        conflicts_with_all = ["all_versions", "retain"]
     )]
     pub version: Option<String>,
     /// Retract every version observed in the current artifact catalog.
-    #[arg(long, conflicts_with = "version")]
+    #[arg(long, conflicts_with_all = ["version", "retain"])]
     pub all_versions: bool,
+    /// Retract every version except the newest N and the current latest.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    pub retain: Option<u32>,
     /// Require this current version hash before changing the catalog.
     #[arg(long, requires = "version", conflicts_with = "all_versions")]
     pub expected_sha256: Option<String>,
@@ -178,24 +189,83 @@ fn prepare_unpublish(
 ) -> io::Result<CallToolRequestParams> {
     use crate::hub_unpublish::{Arguments, Target};
     original.check()?;
-    let target = match (input.version, input.all_versions, input.expected_sha256) {
-        (Some(version), false, expected_sha256) => Target::Version {
+    let target = match (
+        input.version,
+        input.all_versions,
+        input.retain,
+        input.expected_sha256,
+    ) {
+        (Some(version), false, None, expected_sha256) => Target::Version {
             version,
             expected_sha256,
         },
-        (None, true, None) => Target::Artifact {},
+        (None, true, None, None) => Target::Artifact {},
+        (None, false, Some(keep), None) => Target::Retain { keep },
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
-    let arguments = Arguments {
-        provider: input.provider,
-        producer: input
-            .producer
-            .parse()
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
-        artifact_type: input.kind,
-        id: input.id,
-        target,
-    };
+    catalog_edit(
+        "graphit_hub_unpublish",
+        Arguments {
+            provider: input.provider,
+            producer: input
+                .producer
+                .parse()
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
+            artifact_type: input.kind,
+            id: input.id,
+            target,
+        },
+        policy,
+        original,
+    )
+}
+
+#[derive(clap::Args)]
+pub struct SetLatestArguments {
+    #[arg(long)]
+    pub provider: String,
+    #[arg(long)]
+    pub producer: String,
+    #[arg(long, value_parser = crate::cli_catalog::hub_type())]
+    pub kind: ArtifactType,
+    #[arg(long)]
+    pub id: String,
+    /// A literal version the catalog already holds.
+    #[arg(long)]
+    pub version: String,
+}
+fn prepare_set_latest(
+    input: SetLatestArguments,
+    policy: &HubResourcePolicy,
+    original: &RequestContext<'_>,
+) -> io::Result<CallToolRequestParams> {
+    use crate::hub_unpublish::{Arguments, Target};
+    original.check()?;
+    catalog_edit(
+        "graphit_hub_set_latest",
+        Arguments {
+            provider: input.provider,
+            producer: input
+                .producer
+                .parse()
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?,
+            artifact_type: input.kind,
+            id: input.id,
+            target: Target::Latest {
+                version: input.version,
+            },
+        },
+        policy,
+        original,
+    )
+}
+/// The admin tool call for a catalog edit, validated and within the input budget.
+fn catalog_edit(
+    tool: &'static str,
+    arguments: crate::hub_unpublish::Arguments,
+    policy: &HubResourcePolicy,
+    original: &RequestContext<'_>,
+) -> io::Result<CallToolRequestParams> {
     arguments.validate(policy)?;
     let arguments = serde_json::to_value(arguments).map_err(io::Error::other)?;
     if serde_json::to_vec(&arguments)
@@ -206,7 +276,7 @@ fn prepare_unpublish(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     original.check()?;
-    Ok(CallToolRequestParams::new("graphit_hub_unpublish")
+    Ok(CallToolRequestParams::new(tool)
         .with_arguments(arguments.as_object().expect("serialized arguments").clone()))
 }
 
@@ -230,6 +300,10 @@ pub struct PublishArguments {
     pub author: Option<String>,
     #[arg(long)]
     pub project_dir: Option<PathBuf>,
+    /// Leave the Hub project's metadata (its name) as it is: a branch other than the
+    /// default one must not rename the project.
+    #[arg(long)]
+    pub skip_project_metadata: bool,
 }
 pub fn prepare(
     arguments: &PublishArguments,
@@ -262,6 +336,9 @@ pub fn prepare(
         .ok_or(io::ErrorKind::InvalidInput)?;
     let path = NativePath::new(std::fs::canonicalize(project)?)?;
     let mut args = json!({"publication":metadata,"project_dir":path});
+    if arguments.skip_project_metadata {
+        args["project_metadata"] = json!(false);
+    }
     if let Some(version) = version {
         args["project_version"] = json!(version);
     }
@@ -384,6 +461,7 @@ mod tests {
             tag: vec![],
             author: None,
             project_dir: Some(project.path().to_owned()),
+            skip_project_metadata: false,
         };
         let request = prepare(&args, Some("feature/project"), &policy, &original).unwrap();
         let request = request.arguments.unwrap();
@@ -433,6 +511,25 @@ mod tests {
         let mut args = base.to_vec();
         args.extend(["--all-versions", "--project-dir", "/unused"]);
         assert!(HubCli::try_parse_from(args).is_err());
+        // Retention keeps 1..=1000 versions and excludes the other targets.
+        for (extra, ok) in [
+            (&["--retain", "3"][..], true),
+            (&["--retain", "0"][..], false),
+            (&["--retain", "3", "--all-versions"][..], false),
+            (&["--retain", "3", "--version", "release/1"][..], false),
+        ] {
+            let mut args = base.to_vec();
+            args.extend(extra);
+            assert_eq!(HubCli::try_parse_from(args).is_ok(), ok, "{extra:?}");
+        }
+        let mut args = base.to_vec();
+        args[1] = "set-latest";
+        assert!(HubCli::try_parse_from(args.clone()).is_err());
+        args.extend(["--version", "release/1"]);
+        let Command::SetLatest(input) = HubCli::try_parse_from(args).unwrap().command else {
+            panic!("set-latest");
+        };
+        assert_eq!(input.version, "release/1");
     }
     #[test]
     fn unpublish_preflight_is_global_and_preserves_literal_version_and_hash() {
@@ -515,6 +612,7 @@ mod tests {
             id: "team/tool".into(),
             version: Some("latest".into()),
             all_versions: false,
+            retain: None,
             expected_sha256: None,
         };
         assert!(

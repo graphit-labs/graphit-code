@@ -30,6 +30,8 @@ pub struct CacheLimits {
 
 /// Local git operations are short; network ones use `fetch_timeout`.
 const LOCAL: Duration = Duration::from_secs(120);
+/// How often the fetch watchdog measures the clone.
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
 pub struct Cache {
     root: PathBuf,
@@ -164,6 +166,37 @@ pub fn disk_usage(path: &Path) -> io::Result<u64> {
     Ok(total)
 }
 
+/// Measures `dir` every `interval` until it grows by more than `limit` over `before`, then
+/// cancels `stop` and returns `true`. `outer` cancelling also cancels `stop`. Runs until
+/// aborted otherwise.
+async fn watch_growth(
+    dir: PathBuf,
+    before: u64,
+    limit: u64,
+    interval: Duration,
+    stop: Cancellation,
+    outer: Cancellation,
+) -> bool {
+    loop {
+        tokio::select! {
+            () = outer.cancelled() => {
+                stop.cancel();
+                return false;
+            }
+            () = tokio::time::sleep(interval) => {}
+        }
+        let measured = dir.clone();
+        let used = tokio::task::spawn_blocking(move || disk_usage(&measured))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        if used.is_some_and(|used| used.saturating_sub(before) > limit) {
+            stop.cancel();
+            return true;
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct MarkerDocument {
     id: String,
@@ -269,10 +302,12 @@ impl Locked<'_> {
         }))
     }
 
-    /// Fetches every branch (`None`) or one, pruning deleted branches on a full fetch, then
-    /// refuses a fetch that grew the cache by more than `max_fetch_bytes`.
+    /// Fetches every branch (`None`) or one, pruning deleted branches on a full fetch. A
+    /// watchdog measures the clone while git runs and stops a fetch that grows it by more than
+    /// `max_fetch_bytes`; the size is checked again once git ends.
     pub async fn fetch(&self, branch: Option<&str>, cancel: &Cancellation) -> Result<(), GitError> {
-        let before = disk_usage(&self.dir()).map_err(git_error)?;
+        let dir = self.dir();
+        let before = disk_usage(&dir).map_err(git_error)?;
         let refspec = match branch {
             Some(branch) => format!("+refs/heads/{branch}:refs/heads/{branch}"),
             None => "+refs/heads/*:refs/heads/*".to_owned(),
@@ -282,16 +317,32 @@ impl Locked<'_> {
             args.push("--prune");
         }
         args.extend(["origin", &refspec]);
-        self.git(&Self::os(&args), self.cache.limits.fetch_timeout, cancel)
-            .await?;
-        let after = disk_usage(&self.dir()).map_err(git_error)?;
-        if after.saturating_sub(before) > self.cache.limits.max_fetch_bytes {
-            let _ = std::fs::remove_dir_all(self.dir());
+        let limit = self.cache.limits.max_fetch_bytes;
+        let stop = Cancellation::default();
+        let watchdog = tokio::spawn(watch_growth(
+            dir.clone(),
+            before,
+            limit,
+            WATCH_INTERVAL,
+            stop.clone(),
+            cancel.clone(),
+        ));
+        let fetched = self
+            .git(&Self::os(&args), self.cache.limits.fetch_timeout, &stop)
+            .await;
+        watchdog.abort();
+        let grew = watchdog.await.unwrap_or(false);
+        let after = disk_usage(&dir).map_err(git_error)?;
+        if grew || after.saturating_sub(before) > limit {
+            let _ = std::fs::remove_dir_all(&dir);
             return Err(GitError {
                 code: "fetch_too_large",
-                message: format!("the fetch added {} bytes", after - before),
+                message: format!(
+                    "the fetch grew the clone by more than {limit} bytes and was stopped"
+                ),
             });
         }
+        fetched?;
         let _ = self
             .git(&Self::os(&["gc", "--auto", "--quiet"]), LOCAL, cancel)
             .await;
@@ -424,6 +475,47 @@ mod tests {
         assert!(parse_marker(br#"{"name":"demo"}"#).is_none());
         assert!(parse_marker(br#"{"id":"nope"}"#).is_none());
         assert!(parse_marker(b"not json").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_watchdog_stops_a_fetch_that_outgrows_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Cancellation::default();
+        let watch = tokio::spawn(watch_growth(
+            dir.path().to_owned(),
+            0,
+            1024,
+            Duration::from_millis(20),
+            stop.clone(),
+            Cancellation::default(),
+        ));
+        // Growth within the limit is left alone.
+        std::fs::write(dir.path().join("small"), vec![0u8; 512]).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!stop.is_cancelled());
+        // A pack that outgrows it stops the fetch.
+        std::fs::write(dir.path().join("tmp_pack"), vec![0u8; 4096]).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), watch)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert!(stop.is_cancelled());
+        // Cancelling the job cancels the fetch too, without counting as growth.
+        let outer = Cancellation::default();
+        let stop = Cancellation::default();
+        let watch = tokio::spawn(watch_growth(
+            dir.path().to_owned(),
+            u64::MAX / 2,
+            1,
+            Duration::from_secs(60),
+            stop.clone(),
+            outer.clone(),
+        ));
+        outer.cancel();
+        assert!(!watch.await.unwrap());
+        assert!(stop.is_cancelled());
     }
 
     #[test]

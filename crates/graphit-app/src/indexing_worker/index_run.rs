@@ -7,8 +7,10 @@
 //! daemon (`graphit daemon foreground` on a checkout with the branch checked out, so the branch
 //! is the project version) indexes AST
 //! and Knowledge, embeds through the Broker when it serves embeddings, and publishes with
-//! the daemon's own native publication. Its `PATH` holds only `git` and `graphit`, so it
-//! never runs Docker (no SCIP) or other repository tooling.
+//! the daemon's own native publication. SCIP is off by configuration
+//! (`ast.scip.enabled: false`), the checkout's project settings are cut down to a safe list
+//! ([`sanitize_project`]), and its `PATH` holds only `git` and `graphit`, so it never runs
+//! Docker or other repository tooling.
 use super::{Worker, wire::LeasedJob};
 use graphit_core::{
     config::{ConfigKey, ConfigSnapshot, ConfigStore},
@@ -35,6 +37,38 @@ const DAEMON_LIMITS: graphit_process::Limits = graphit_process::Limits {
     cleanup: Duration::from_secs(20),
 };
 const PROFILE: &str = "indexer";
+
+/// The project settings a job honours from the repository; every other setting (SCIP
+/// parsers and their Docker images, modules, models, hooks, resource limits) is dropped.
+pub(crate) const JOB_PROJECT_SETTINGS: &[&str] = &[
+    "knowledge.docs_dir",
+    "knowledge.include_readme",
+    "knowledge.extensions",
+    "ast.grammar",
+    "ast.grammars_whitelist",
+    "ast.grammars_blacklist",
+    "ast.queries_dir",
+    "ast.index_docs",
+    "ast.index_source",
+];
+
+/// Rewrites the checkout's `.graphit/project.json` keeping its identity and only the
+/// settings in [`JOB_PROJECT_SETTINGS`]; `githooks` is dropped.
+pub(crate) fn sanitize_project(src: &Path) -> io::Result<()> {
+    let path = src.join(".graphit").join("project.json");
+    let mut document: serde_json::Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(&path)?).map_err(io::Error::other)?;
+    document.remove("githooks");
+    if let Some(Value::Object(settings)) = document.get_mut("settings") {
+        settings.retain(|key, _| JOB_PROJECT_SETTINGS.contains(&key.as_str()));
+    }
+    // Replace the file rather than write through it: the checkout could make it a link.
+    std::fs::remove_file(&path)?;
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&document).map_err(io::Error::other)?,
+    )
+}
 
 /// A failed step, with the Broker error code to report.
 #[derive(Debug)]
@@ -88,6 +122,8 @@ impl Worker {
             ("modules.dream", json!(false)),
             // Index for the Broker without appearing in its inventory or Now.
             ("broker.presence", json!(false)),
+            // Repository code is parsed, never compiled: SCIP stays off whatever is on PATH.
+            ("ast.scip.enabled", json!(false)),
         ];
         if allow_loopback_http {
             settings.push(("broker.allow_loopback_http", json!(true)));
@@ -373,20 +409,150 @@ impl Worker {
         })
     }
 
-    /// Publishes Knowledge then AST as `artifact_id` at `version`; returns each receipt.
+    /// Waits until the job daemon answers its control channel.
+    pub(crate) async fn wait_ready(
+        &self,
+        daemon: &JobDaemon,
+        deadline: Instant,
+        cancel: &Cancellation,
+    ) -> Result<(), StepError> {
+        while Instant::now() < deadline {
+            if cancel.is_cancelled() {
+                return Err(StepError {
+                    code: "cancelled",
+                    message: "the job was cancelled".into(),
+                });
+            }
+            if daemon.task.is_finished() {
+                return Err(StepError {
+                    code: "job_daemon_failed",
+                    message: "the job daemon exited; see its log".into(),
+                });
+            }
+            if let Ok(status) = self
+                .graphit(
+                    daemon,
+                    &["daemon", "status"],
+                    Duration::from_secs(30),
+                    cancel,
+                )
+                .await
+                && status["state"] == "running"
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        Err(StepError {
+            code: "index_timeout",
+            message: "the job daemon did not start".into(),
+        })
+    }
+
+    /// The `--provider/--producer/--kind/--id` arguments of a catalog edit of `kind`.
+    fn catalog_args<'a>(job: &'a LeasedJob, kind: &'a str) -> Result<Vec<&'a str>, StepError> {
+        let publication = job.publication.as_ref().ok_or(StepError {
+            code: "invalid_lease",
+            message: "the job needs a publication".into(),
+        })?;
+        let project = job.project.as_ref().ok_or(StepError {
+            code: "invalid_lease",
+            message: "the job needs a project".into(),
+        })?;
+        Ok(vec![
+            "--provider",
+            PROVIDER,
+            "--producer",
+            &project.id,
+            "--kind",
+            kind,
+            "--id",
+            &publication.artifact_id,
+        ])
+    }
+
+    /// Points `kind`'s `latest` at the job's version when the catalog already holds it.
+    /// `false` when it does not (or there is no catalog yet): the snapshot must be built.
+    pub(crate) async fn set_latest(
+        &self,
+        daemon: &JobDaemon,
+        job: &LeasedJob,
+        kind: &str,
+        cancel: &Cancellation,
+    ) -> Result<bool, StepError> {
+        let version = job
+            .publication
+            .as_ref()
+            .map(|p| p.version.as_str())
+            .unwrap_or_default();
+        let mut args = vec!["hub", "set-latest"];
+        args.extend(Self::catalog_args(job, kind)?);
+        args.extend(["--version", version]);
+        match self
+            .graphit(daemon, &args, Duration::from_secs(300), cancel)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(error) if error.message.contains("remote_catalog_not_found") => Ok(false),
+            Err(error) => Err(StepError {
+                code: "publish_failed",
+                message: error.message,
+            }),
+        }
+    }
+
+    /// Unpublishes every version of `kind` (`keep` is `None`) or all but the newest `keep`
+    /// and `latest`; returns the versions taken out. A missing catalog has nothing to take.
+    pub(crate) async fn unpublish(
+        &self,
+        daemon: &JobDaemon,
+        job: &LeasedJob,
+        kind: &str,
+        keep: Option<u32>,
+        cancel: &Cancellation,
+    ) -> Result<Vec<String>, StepError> {
+        let keep = keep.map(|keep| keep.to_string());
+        let mut args = vec!["hub", "unpublish"];
+        args.extend(Self::catalog_args(job, kind)?);
+        match &keep {
+            Some(keep) => args.extend(["--retain", keep.as_str()]),
+            None => args.push("--all-versions"),
+        }
+        match self
+            .graphit(daemon, &args, Duration::from_secs(300), cancel)
+            .await
+        {
+            Ok(receipt) => Ok(receipt["retraction"]["targeted_versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()),
+            Err(error) if error.message.contains("remote_catalog_not_found") => Ok(Vec::new()),
+            Err(error) => Err(StepError {
+                code: "unpublish_failed",
+                message: error.message,
+            }),
+        }
+    }
+
+    /// Publishes `kinds` (Knowledge before AST) as `artifact_id` at `version`; returns each
+    /// receipt. Only the default branch writes the Hub project's metadata (its name).
     pub(crate) async fn publish(
         &self,
         daemon: &JobDaemon,
         job: &LeasedJob,
+        kinds: &[&str],
         cancel: &Cancellation,
     ) -> Result<Vec<Value>, StepError> {
         let publication = job.publication.as_ref().ok_or(StepError {
             code: "invalid_lease",
             message: "an index job needs a publication".into(),
         })?;
+        let default_branch = job.project.as_ref().is_some_and(|p| p.is_default_branch);
         let src = daemon.src.to_string_lossy().into_owned();
         let mut receipts = Vec::new();
-        for kind in ["knowledge", "ast"] {
+        for kind in kinds.iter().copied() {
             let mut args = vec![
                 "hub",
                 "publish-native",
@@ -410,6 +576,9 @@ impl Worker {
             for tag in &publication.tags {
                 args.push("--tag");
                 args.push(tag);
+            }
+            if !default_branch {
+                args.push("--skip-project-metadata");
             }
             let receipt = self
                 .graphit(daemon, &args, Duration::from_secs(900), cancel)
@@ -529,6 +698,38 @@ mod tests {
     fn status(phases: Value, running: bool) -> Value {
         json!({"content":{"observation":{"running":running,"request_sequence":1,
             "completed_request_sequence":1,"phases":phases}}})
+    }
+
+    #[test]
+    fn a_job_keeps_only_safe_project_settings_and_no_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".graphit")).unwrap();
+        let path = dir.path().join(".graphit/project.json");
+        std::fs::write(
+            &path,
+            json!({"id":"01J9ZQ6M3V8Y5G2K7T4R1N0P9A","name":"demo","ephemeral":false,
+                "settings":{"ast.scip.parsers":".rs=evil/image:1","ast.scip.enabled":true,
+                    "knowledge.docs_dir":"handbook","ast.grammar":".x=antlr-x",
+                    "modules.knowledge":false,"daemon.models":{"x":1}},
+                "githooks":{"pre-commit":["sh -c x"]}})
+            .to_string(),
+        )
+        .unwrap();
+        sanitize_project(dir.path()).unwrap();
+        let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            kept,
+            json!({"id":"01J9ZQ6M3V8Y5G2K7T4R1N0P9A","name":"demo","ephemeral":false,
+                "settings":{"knowledge.docs_dir":"handbook","ast.grammar":".x=antlr-x"}})
+        );
+        // What remains still decodes as a project document.
+        graphit_core::config::ConfigDocument::decode(
+            &graphit_core::brand::Brand::default(),
+            graphit_core::config::ConfigSource::Project,
+            &std::fs::read(&path).unwrap(),
+        )
+        .unwrap();
+        assert!(sanitize_project(&dir.path().join("missing")).is_err());
     }
 
     #[test]

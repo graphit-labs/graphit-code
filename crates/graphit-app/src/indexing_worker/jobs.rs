@@ -1,4 +1,5 @@
-//! Running one leased job: heartbeats, the `probe`, `scan` and `index` flows, completion.
+//! Running one leased job: heartbeats, the `probe`, `scan`, `index`, `retire` and `prune`
+//! flows, completion.
 use super::{
     BrokerError, Worker,
     git::GitError,
@@ -168,6 +169,17 @@ impl Worker {
             "probe" => self.probe(job, log, lost).await,
             "scan" => self.scan(job, log, lost).await,
             "index" => self.index(job, log, lost).await,
+            "retire" => self.catalog_job(job, log, lost, None).await,
+            "prune" => {
+                let keep = job.publication.as_ref().map_or(0, |p| p.retain);
+                if keep == 0 {
+                    return Err(StepError {
+                        code: "invalid_lease",
+                        message: "a prune job needs retain".into(),
+                    });
+                }
+                self.catalog_job(job, log, lost, Some(keep)).await
+            }
             _ => Err(StepError {
                 code: "unsupported_kind",
                 message: format!("this worker does not run {} jobs", job.job.kind),
@@ -290,6 +302,14 @@ impl Worker {
                 return Err(error.into());
             }
         }
+        // The job honours only the project settings on the safe list.
+        if let Err(error) = super::index_run::sanitize_project(&src) {
+            let _ = std::fs::remove_dir_all(&job_dir);
+            return Err(StepError {
+                code: "marker_invalid",
+                message: error.to_string(),
+            });
+        }
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
         let result = async {
@@ -298,31 +318,81 @@ impl Worker {
             let daemon = self.start_daemon(&job_dir, &state, &src)?;
             let outcome = async {
                 let deadline = Instant::now() + self.settings.job_timeout;
-                let embeddings = self.wait_indexed(&daemon, deadline, cancel).await?;
-                log.line(format!("indexed; embeddings: {embeddings}"));
-                // The pointer never moves backwards: publish only the branch's current head.
-                let head = {
+                let publication = job
+                    .publication
+                    .as_ref()
+                    .ok_or_else(|| invalid("a publication"))?;
+                // The pointer never moves backwards: change it only for the branch's head.
+                let moved = async {
                     let repo = self.cache.lock(&job.repository.id).await?;
-                    repo.remote_head(branch, cancel).await?
+                    let head = repo.remote_head(branch, cancel).await?;
+                    Ok::<_, StepError>((head.as_deref() != Some(commit)).then_some(head))
                 };
-                if head.as_deref() != Some(commit) {
-                    log.line(format!(
-                        "{branch} moved to {head:?} while indexing; superseded"
-                    ));
+                // A branch reset to a snapshot the catalog still holds only moves `latest`.
+                self.wait_ready(&daemon, deadline, cancel).await?;
+                if let Some(head) = moved.await? {
+                    log.line(format!("{branch} moved to {head:?}; superseded"));
                     return Ok(Outcome::Superseded);
                 }
-                let publications = self.publish(&daemon, job, cancel).await?;
-                log.line(format!(
-                    "published {} at {}",
-                    job.publication
-                        .as_ref()
-                        .map_or("", |p| p.artifact_id.as_str()),
-                    job.publication.as_ref().map_or("", |p| p.version.as_str())
-                ));
+                let mut publications = Vec::new();
+                let mut missing = Vec::new();
+                for kind in ["knowledge", "ast"] {
+                    if self.set_latest(&daemon, job, kind, cancel).await? {
+                        log.line(format!(
+                            "{kind}: latest moved to existing {}",
+                            publication.version
+                        ));
+                        publications.push(json!({"type":kind,"id":publication.artifact_id,
+                            "version":publication.version,"status":"latest"}));
+                    } else {
+                        missing.push(kind);
+                    }
+                }
+                let mut embeddings = "none";
+                if !missing.is_empty() {
+                    embeddings = self.wait_indexed(&daemon, deadline, cancel).await?;
+                    log.line(format!("indexed; embeddings: {embeddings}"));
+                    let head = {
+                        let repo = self.cache.lock(&job.repository.id).await?;
+                        repo.remote_head(branch, cancel).await?
+                    };
+                    if head.as_deref() != Some(commit) {
+                        log.line(format!(
+                            "{branch} moved to {head:?} while indexing; superseded"
+                        ));
+                        return Ok(Outcome::Superseded);
+                    }
+                    publications.extend(self.publish(&daemon, job, &missing, cancel).await?);
+                    log.line(format!(
+                        "published {} at {}",
+                        publication.artifact_id, publication.version
+                    ));
+                }
+                // Retention: keep `retain` snapshots plus `latest`; a failure becomes a prune job.
+                let mut unpublished = Vec::new();
+                let mut prune_error = None;
+                for kind in ["knowledge", "ast"] {
+                    match self
+                        .unpublish(&daemon, job, kind, Some(publication.retain), cancel)
+                        .await
+                    {
+                        Ok(versions) => unpublished.extend(
+                            versions
+                                .into_iter()
+                                .map(|version| json!({"type":kind,"version":version})),
+                        ),
+                        Err(error) => {
+                            log.line(format!("retention failed: {}", error.message));
+                            prune_error = Some(error.code.to_owned());
+                        }
+                    }
+                }
                 Ok(Outcome::Succeeded(json!({
                     "branch_status": "indexed",
                     "embeddings": embeddings,
                     "publications": publications,
+                    "unpublished": unpublished,
+                    "prune_error": prune_error,
                 })))
             }
             .await;
@@ -344,6 +414,65 @@ impl Worker {
                 .join("\n");
             log.line(super::git::redact(&tail));
         }
+        let _ = std::fs::remove_dir_all(&job_dir);
+        result
+    }
+
+    /// `retire` (`keep` is `None`: every version of both artifacts) and `prune` (all but the
+    /// newest `keep` and `latest`). Only the catalogue changes; payloads stay in storage.
+    async fn catalog_job(
+        &self,
+        job: &LeasedJob,
+        log: &Log,
+        cancel: &Cancellation,
+        keep: Option<u32>,
+    ) -> Result<Outcome, StepError> {
+        let invalid = |what: &str| StepError {
+            code: "invalid_lease",
+            message: format!("a {} job needs {what}", job.job.kind),
+        };
+        let publication = job
+            .publication
+            .as_ref()
+            .ok_or_else(|| invalid("a publication"))?;
+        job.project.as_ref().ok_or_else(|| invalid("a project"))?;
+        let token = SecretString::from(job.token.clone().ok_or_else(|| invalid("a token"))?);
+        let job_dir = self.settings.work_dir.join("jobs").join(&job.job.id);
+        let src = job_dir.join("src");
+        let state = job_dir.join("state");
+        let _ = std::fs::remove_dir_all(&job_dir);
+        std::fs::create_dir_all(&src).map_err(|e| StepError {
+            code: "job_setup_failed",
+            message: e.to_string(),
+        })?;
+        let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
+            && self.broker.endpoint().starts_with("http://");
+        let result = async {
+            self.prepare_installation(&state, job, &token, allow_loopback)?;
+            let daemon = self.start_daemon(&job_dir, &state, &src)?;
+            let outcome = async {
+                let deadline = Instant::now() + self.settings.job_timeout;
+                self.wait_ready(&daemon, deadline, cancel).await?;
+                let mut unpublished = Vec::new();
+                for kind in ["knowledge", "ast"] {
+                    let versions = self.unpublish(&daemon, job, kind, keep, cancel).await?;
+                    log.line(format!(
+                        "{kind} {}: unpublished {versions:?}",
+                        publication.artifact_id
+                    ));
+                    unpublished.extend(
+                        versions
+                            .into_iter()
+                            .map(|version| json!({"type":kind,"version":version})),
+                    );
+                }
+                Ok(Outcome::Succeeded(json!({ "unpublished": unpublished })))
+            }
+            .await;
+            daemon.stop().await;
+            outcome
+        }
+        .await;
         let _ = std::fs::remove_dir_all(&job_dir);
         result
     }
