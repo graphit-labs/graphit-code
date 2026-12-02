@@ -363,12 +363,33 @@ impl Cache {
                         )
                         .await?;
                 }
-                report.checked_out.push(format!("{shown} at {pinned}"));
+                let files = checked_out_files(&target);
+                report
+                    .checked_out
+                    .push(format!("{shown} at {pinned} ({files} files)"));
                 pending.push((target, pinned, resolved, depth + 1));
             }
         }
         Ok(report)
     }
+}
+
+/// Regular files a submodule checkout adds to the job's checkout, `.git` aside.
+fn checked_out_files(root: &Path) -> usize {
+    let mut count = 0;
+    let mut stack = vec![root.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && entry.file_name() != ".git" => {
+                    stack.push(entry.path());
+                }
+                Ok(kind) if kind.is_file() => count += 1,
+                _ => {}
+            }
+        }
+    }
+    count
 }
 
 /// `target` is below `root` and no existing component between them is a link.

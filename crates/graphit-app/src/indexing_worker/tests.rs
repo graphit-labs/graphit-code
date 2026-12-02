@@ -697,6 +697,14 @@ async fn partial_clones_check_out_same_host_submodules_recursively() {
         "deep\n"
     );
     assert_eq!(report.checked_out.len(), 2, "{report:?}");
+    // lib.rs and .gitmodules; deep.txt is counted for deep.
+    assert!(
+        report
+            .checked_out
+            .iter()
+            .any(|line| line.starts_with("vendor/lib at ") && line.ends_with("(2 files)")),
+        "{report:?}"
+    );
     assert!(
         report
             .skipped
