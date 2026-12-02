@@ -256,6 +256,19 @@ pub(crate) fn auth_snapshot(
     store.load().map_err(io_error)
 }
 
+/// What selects the installation's embedding space: the active profile, its provider and that
+/// provider's revision. Token refreshes do not change it; sign-in, sign-out, `account use` and
+/// `provider update` do.
+fn embedding_selection(store: &graphit_auth::store::AuthStore) -> Option<(String, String, u64)> {
+    let snapshot = store.load().ok()?;
+    let (provider, profile) = snapshot.document().active().ok()?;
+    Some((
+        profile.name().to_owned(),
+        provider.name().to_owned(),
+        provider.revision(),
+    ))
+}
+
 fn active_provider(
     installation: &InstallationPaths,
     config: &ConfigSnapshot,
@@ -2796,6 +2809,11 @@ impl ForegroundSource {
         }
 
         let model_changes = Arc::clone(&self.model_changes);
+        // Signing in or out, or switching provider, changes the installation's embedding space:
+        // reselect the models, which republishes them and rescans every project so each module
+        // re-embeds what is not in the new space (see `embedding_selection`).
+        let mut auth_changes = self.auth.issuer().store().subscribe();
+        let mut selection = embedding_selection(self.auth.issuer().store());
         let (result, selected_branch) = loop {
             tokio::select! {
                 biased;
@@ -2854,6 +2872,15 @@ impl ForegroundSource {
                     let stopped = server.shutdown().await;
                     let joined = served.await;
                     break (observed.and(stopped).and(joined), "external_watcher")
+                }
+                changed = auth_changes.changed() => {
+                    if changed.is_ok() {
+                        let observed = embedding_selection(self.auth.issuer().store());
+                        if observed != selection {
+                            selection = observed;
+                            model_changes.notify_one();
+                        }
+                    }
                 }
                 () = model_changes.notified() => {
                     let result = {

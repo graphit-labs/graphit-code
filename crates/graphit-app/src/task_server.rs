@@ -782,7 +782,11 @@ async fn execute_task_read(
             service,
         )
         .await
-        .map(|read| graphit_records::task_protocol::ReadResponse::Find(read.into()));
+        .map(|(read, semantic)| {
+            let mut page: graphit_records::task_protocol::Page<_> = read.into();
+            page.semantic = semantic;
+            graphit_records::task_protocol::ReadResponse::Find(page)
+        });
     }
     execute_read(
         input,

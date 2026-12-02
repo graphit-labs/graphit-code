@@ -139,3 +139,27 @@ fn one_refresh_per_profile_at_a_time() {
     drop(first);
     assert!(store.try_refresh("me").is_some());
 }
+
+#[test]
+fn subscribers_see_applied_publications_only() {
+    let temp = TempDir::new().unwrap();
+    let store = store(&temp);
+    let mut changes = store.subscribe();
+    assert!(!changes.has_changed().unwrap());
+    store
+        .mutate(|doc| doc.add_provider("local".into(), config(0), 1))
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    let seen = *changes.borrow_and_update();
+    // An identical document and a failed mutation publish nothing.
+    store.mutate(|_| Ok(())).unwrap();
+    store
+        .mutate(|doc| doc.add_provider("local".into(), config(1), 2))
+        .unwrap_err();
+    assert!(!changes.has_changed().unwrap());
+    store
+        .mutate(|doc| doc.update_provider("local", config(1), 3))
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(*changes.borrow_and_update(), seen + 1);
+}

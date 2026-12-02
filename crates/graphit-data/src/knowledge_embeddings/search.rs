@@ -331,8 +331,19 @@ pub(super) async fn vector_search_guarded(
         distance: Option<f32>,
         rrf: f64,
     }
+    let embedded = current_inputs
+        .iter()
+        .filter(|input| compatible_input(view.stored, identity, input))
+        .count();
+    let coverage = graphit_core::embedding_coverage::EmbeddingCoverage::new(
+        embedded as u64,
+        current_inputs.len() as u64,
+    );
+    // Callers that want lexical ranking to cover pages without a vector in this space (after a
+    // provider change, for example) ask again in hybrid mode when `coverage` is incomplete.
+    let fused = query.mode == Mode::Hybrid;
     let mut ranked: BTreeMap<String, Scores> = BTreeMap::new();
-    if query.mode == Mode::Hybrid {
+    if fused {
         let lexical = search::rank_lexical(
             original,
             &scan,
@@ -404,24 +415,27 @@ pub(super) async fn vector_search_guarded(
             check()?;
             let entry = ranked.entry(hit.slug).or_default();
             entry.distance = Some(hit.distance);
-            if query.mode == Mode::Hybrid {
+            if fused {
                 entry.rrf += 1.0 / (60.0 + (rank + 1) as f64);
             }
         }
     }
-    if query.mode == Mode::Semantic && ranked.values().any(|score| score.distance.is_none()) {
+    if !fused && ranked.values().any(|score| score.distance.is_none()) {
         return Err(E::Capture(KnowledgeEmbeddingError::InvalidStored(
             "semantic rank",
         )));
     }
     let mut ranked: Vec<_> = ranked.into_iter().collect();
-    ranked.sort_unstable_by(|a, b| match query.mode {
-        Mode::Hybrid => b.1.rrf.total_cmp(&a.1.rrf).then_with(|| a.0.cmp(&b.0)),
-        Mode::Semantic => match (a.1.distance, b.1.distance) {
-            (Some(a), Some(b)) => a.total_cmp(&b),
-            _ => std::cmp::Ordering::Equal,
+    ranked.sort_unstable_by(|a, b| {
+        if fused {
+            b.1.rrf.total_cmp(&a.1.rrf).then_with(|| a.0.cmp(&b.0))
+        } else {
+            match (a.1.distance, b.1.distance) {
+                (Some(a), Some(b)) => a.total_cmp(&b),
+                _ => std::cmp::Ordering::Equal,
+            }
+            .then_with(|| a.0.cmp(&b.0))
         }
-        .then_with(|| a.0.cmp(&b.0)),
     });
     if query.page.top_k > 0 {
         ranked.truncate(query.page.top_k);
@@ -453,8 +467,7 @@ pub(super) async fn vector_search_guarded(
             title: hit.title,
             lexical_score: score.lexical,
             semantic_distance: score.distance,
-            rrf_score: (query.mode == Mode::Hybrid
-                && readiness == KnowledgeEmbeddingSearchReadiness::Ready)
+            rrf_score: (fused && readiness == KnowledgeEmbeddingSearchReadiness::Ready)
                 .then_some(score.rrf),
             preview: hit.preview,
         })
@@ -476,6 +489,7 @@ pub(super) async fn vector_search_guarded(
         generation: generation.clone(),
         semantic_generation,
         readiness,
+        coverage,
         state,
         hits,
         total,

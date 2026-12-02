@@ -8,7 +8,7 @@ use crate::memory_store::{
     lexical_search,
 };
 use graphit_auth::Principal;
-use graphit_core::file_io::SnapshotContext;
+use graphit_core::{embedding_coverage::EmbeddingCoverage, file_io::SnapshotContext};
 use graphit_data::lance_branch_store::JsonFtsIndexState;
 use serde::Serialize;
 use std::sync::Arc;
@@ -57,6 +57,32 @@ impl NativeUserMemoryStore {
             .search_hybrid(original, admission, query, query_vector)
             .await
     }
+
+    /// [`Self::search_hybrid`] with the share of eligible Memories that have a
+    /// vector in `identity`'s space.
+    pub async fn search_hybrid_covered(
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query: MemoryHybridQuery,
+        query_vector: &[f32],
+        limits: MemoryStoreReadLimits,
+    ) -> Result<(UserMemoryHybridSearchRead, EmbeddingCoverage), MemoryStoreError> {
+        native::check_read(original, admission)?;
+        let super::UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
+            NativeUserMemoryStore::capture_embeddings(original, admission, identity, limits)
+                .await?
+        else {
+            return Ok((
+                UserMemoryHybridSearchRead::NoCorpus,
+                EmbeddingCoverage::default(),
+            ));
+        };
+        let read = corpus
+            .search_hybrid(original, admission, query, query_vector)
+            .await?;
+        Ok((read, corpus.coverage().unwrap_or_default()))
+    }
 }
 impl super::UserMemoryEmbeddingCorpus {
     pub async fn search_hybrid(
@@ -98,15 +124,20 @@ impl super::UserMemoryEmbeddingCorpus {
                 limits,
             },
             identity,
-            query_vector,
+            Some(query_vector),
             &options.filter,
             options.include_deleted_history,
             candidates,
             &before,
         )
         .await?;
+        self.record_coverage(ranked.coverage);
         let mut semantic = ranked.semantic;
-        if let Some(reason) = ranked.unavailable.filter(|_| semantic.is_empty()) {
+        // Lexical ranking covers the Memories without a vector in this space yet.
+        if let Some(reason) = ranked
+            .unavailable
+            .filter(|_| semantic.is_empty() && ranked.lexical.is_empty())
+        {
             return Ok(UserMemoryHybridSearchRead::Unavailable { generation, reason });
         }
         semantic.sort_by(|a, b| {

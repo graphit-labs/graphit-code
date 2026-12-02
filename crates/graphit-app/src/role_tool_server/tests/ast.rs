@@ -179,7 +179,8 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
     assert_eq!(search["result"]["status"], "available");
     assert_eq!(search["result"]["results"][0]["name"], "nebula");
     assert!(search["result"].get("graph_generation").is_none());
-    for (mode, status) in [("semantic", "index_absent"), ("hybrid", "available")] {
+    // Without any vector, semantic and hybrid queries are answered by lexical ranking.
+    for (mode, status) in [("semantic", "available"), ("hybrid", "available")] {
         let value = call(
             &client,
             "graphit_ast_search",
@@ -188,7 +189,8 @@ async fn role_ast_schema_query_fts_and_explicit_model_absence_use_real_project()
         )
         .await;
         assert_eq!(value["result"]["status"], status);
-        if mode == "hybrid" {
+        assert_eq!(value["result"]["results"][0]["name"], "nebula");
+        {
             assert_eq!(value["result"]["vector_status"], "index_absent");
             assert!(value["result"].get("graph_generation").is_none());
         }

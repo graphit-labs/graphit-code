@@ -1,6 +1,7 @@
 //! Task query inference uses the configured provider; corpus authority stays with the caller.
 use super::*;
 use graphit_auth::{Principal, Service};
+use graphit_core::embedding_coverage::EmbeddingCoverage;
 use graphit_daemon::model_service::{EmbedInput, EmbedOperation};
 use graphit_records::task_store::{
     NativeTaskStore, TASK_DOCUMENT_RECIPE, TaskEmbeddingIdentity, TaskLexicalQuery,
@@ -16,7 +17,7 @@ pub(crate) async fn run(
     max_query_bytes: NonZeroUsize,
     resources: Option<&crate::foreground_memory_jobs::MemoryJobResources>,
     service: Option<&Service>,
-) -> Result<TaskLexicalSearchRead, Failure> {
+) -> Result<(TaskLexicalSearchRead, Option<EmbeddingCoverage>), Failure> {
     if input.mode == TaskSearchMode::Fts {
         return NativeTaskStore::search_lexical(
             original.snapshot(),
@@ -26,6 +27,7 @@ pub(crate) async fn run(
             max_query_bytes,
         )
         .await
+        .map(|read| (read, None))
         .map_err(Failure::store);
     }
     if input.text.trim().is_empty() || input.text.len() > max_query_bytes.get() {
@@ -73,7 +75,8 @@ pub(crate) async fn run(
         }
         output.vectors.pop().expect("one validated vector")
     };
-    let result = NativeTaskStore::search_semantic(
+    // While documents wait for a vector in this space, the store fuses lexical ranking in.
+    let (result, coverage) = NativeTaskStore::search_semantic_covered(
         original.snapshot(),
         admission,
         identity,
@@ -84,7 +87,7 @@ pub(crate) async fn run(
     )
     .await
     .map_err(Failure::store)?;
-    Ok(result)
+    Ok((result, Some(coverage)))
 }
 
 fn model_failure(error: crate::embedding_service::EmbeddingServiceError) -> Failure {

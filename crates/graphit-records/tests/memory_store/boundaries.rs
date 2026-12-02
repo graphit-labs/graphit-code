@@ -338,7 +338,7 @@ async fn embedding_stream_boundaries_recheck_cancel() {
                         memory_api::MEMORY_DOCUMENT_RECIPE.into(),
                     )
                     .unwrap(),
-                    &[1., 0.],
+                    Some(&[1., 0.]),
                     &MemoryListFilter::default(),
                     false,
                     std::collections::HashMap::new(),

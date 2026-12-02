@@ -25,10 +25,27 @@ pub(in crate::user_memory_store) struct CorpusState {
     pub limits: MemoryStoreReadLimits,
     pub ids: Vec<MemoryId>,
     pub emitted: HashMap<(MemoryId, u64), [u8; 32]>,
+    pub coverage: std::sync::Mutex<Option<graphit_core::embedding_coverage::EmbeddingCoverage>>,
     next_id: usize,
     next_revision: u64,
 }
 impl UserMemoryEmbeddingCorpus {
+    /// The coverage observed by this corpus's last search.
+    pub fn coverage(&self) -> Option<graphit_core::embedding_coverage::EmbeddingCoverage> {
+        self.state
+            .coverage
+            .lock()
+            .ok()
+            .and_then(|coverage| *coverage)
+    }
+    pub(in crate::user_memory_store) fn record_coverage(
+        &self,
+        coverage: graphit_core::embedding_coverage::EmbeddingCoverage,
+    ) {
+        if let Ok(mut observed) = self.state.coverage.lock() {
+            *observed = Some(coverage);
+        }
+    }
     /// Whether the captured corpus contains no logical Memory IDs.
     pub fn is_empty(&self) -> bool {
         self.state.ids.is_empty()
@@ -198,6 +215,7 @@ impl NativeUserMemoryStore {
                 limits,
                 ids,
                 emitted: HashMap::new(),
+                coverage: std::sync::Mutex::new(None),
                 next_id: 0,
                 next_revision: 0,
             }),

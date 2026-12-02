@@ -205,7 +205,158 @@ pub(crate) struct Query {
     pub wait_ms: u64,
     pub module: Option<IndexModule>,
 }
+/// The installation's embedding space and, per module the caller may read, how much of the
+/// project has vectors in it. After sign-in, sign-out or a provider switch the background
+/// services re-embed what is in another space; `state` is `reembedding` until they finish.
+/// Observations never fail the status: an unreadable module reports `unobserved`.
+async fn embedding_status(
+    resources: Option<&crate::foreground_memory_jobs::MemoryJobResources>,
+    caller: &graphit_auth::Principal,
+    original: &graphit_hub::policy::RequestContext<'_>,
+    policy: &crate::task_server::TaskPolicy,
+) -> serde_json::Value {
+    use graphit_auth::Permission;
+    use graphit_core::{embedding_coverage::EmbeddingCoverage, module_settings::Module};
+    use serde_json::json;
+    let Some(resources) = resources else {
+        return json!({"state":"no_model","space":null,"modules":{}});
+    };
+    let cancellation = graphit_core::file_lock::Cancellation::default();
+    let metadata = match crate::foreground_memory_jobs::background_embedding_request(
+        &resources.policy,
+        original.snapshot(),
+        &cancellation,
+    ) {
+        Ok(request) => resources.metadata(&request).await,
+        Err(error) => Err(error.into()),
+    };
+    let metadata = match metadata {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            return json!({"state":"no_model","space":null,"modules":{},
+                "reason":format!("{:?}", error.kind())});
+        }
+    };
+    let space = json!({"model":metadata.model,"revision":metadata.revision,
+        "space_id":hex::encode(metadata.vector_id),"dimensions":metadata.dimensions});
+    let observed = |value: Option<EmbeddingCoverage>| match value {
+        Some(coverage) => json!(coverage),
+        None => json!({"state":"no_corpus"}),
+    };
+    let unobserved = || json!({"state":"unobserved"});
+    let mut modules = serde_json::Map::new();
+    let mut incomplete = false;
+    let mut note = |name: &str, value: Option<Option<EmbeddingCoverage>>| {
+        incomplete |= matches!(value, Some(Some(coverage)) if coverage.incomplete());
+        modules.insert(name.to_owned(), value.map_or_else(unobserved, &observed));
+    };
+    let dimensions = u32::try_from(metadata.dimensions)
+        .ok()
+        .and_then(std::num::NonZeroU32::new);
+    if caller.has(Permission::Read(Module::Memory))
+        && let Some(dimensions) = dimensions
+    {
+        let coverage = match (
+            graphit_records::memory_store::MemoryEmbeddingIdentity::new(
+                metadata.vector_id,
+                dimensions,
+                graphit_records::memory_store::MEMORY_DOCUMENT_RECIPE.into(),
+            ),
+            crate::foreground_memory::limits(policy),
+        ) {
+            (Ok(identity), Ok(limits)) => {
+                graphit_records::memory_store::NativeMemoryStore::embedding_coverage(
+                    original.snapshot(),
+                    caller,
+                    identity,
+                    limits,
+                )
+                .await
+                .ok()
+            }
+            _ => None,
+        };
+        note("memory", coverage);
+    }
+    if caller.has(Permission::Read(Module::Task))
+        && let Some(dimensions) = dimensions
+    {
+        let coverage = match graphit_records::task_store::TaskEmbeddingIdentity::new(
+            metadata.vector_id,
+            dimensions,
+            graphit_records::task_store::TASK_DOCUMENT_RECIPE.into(),
+        ) {
+            Ok(identity) => graphit_records::task_store::NativeTaskStore::embedding_coverage(
+                original.snapshot(),
+                caller,
+                &identity,
+                policy.read,
+            )
+            .await
+            .ok(),
+            Err(_) => None,
+        };
+        note("task", coverage);
+    }
+    if caller.has(Permission::Read(Module::Knowledge)) {
+        let coverage = match crate::foreground_knowledge::limits(policy) {
+            Ok(limits) => crate::knowledge_semantic::knowledge_coverage(
+                original.snapshot(),
+                caller,
+                &metadata,
+                limits,
+            )
+            .await
+            .ok(),
+            Err(_) => None,
+        };
+        note("knowledge", coverage);
+    }
+    if caller.has(Permission::Read(Module::Ast))
+        && let Ok(project) = caller.project()
+    {
+        let coverage = match crate::ast_semantic::native_nn_model(&metadata) {
+            Ok(model) => ast_coverage(resources, project, &model, original)
+                .await
+                .ok(),
+            Err(_) => None,
+        };
+        note("ast", coverage);
+    }
+    json!({"state":if incomplete {"reembedding"} else {"complete"},"space":space,"modules":modules})
+}
+
+async fn ast_coverage(
+    resources: &crate::foreground_memory_jobs::MemoryJobResources,
+    project: graphit_auth::ProjectSelection<'_>,
+    model: &graphit_ast::native_nn::NativeNnModel<'_>,
+    original: &graphit_hub::policy::RequestContext<'_>,
+) -> io::Result<Option<graphit_core::embedding_coverage::EmbeddingCoverage>> {
+    use graphit_ast::native_nn_index_locator::{NativeNnIndexPresence, open_local_native_nn_index};
+    let corpus = match open_local_native_nn_index(
+        resources.auth.installation(),
+        project,
+        original.snapshot(),
+    )
+    .await
+    .map_err(io::Error::other)?
+    {
+        NativeNnIndexPresence::Absent => return Ok(None),
+        NativeNnIndexPresence::Available(corpus) => corpus,
+    };
+    let snapshot = corpus
+        .snapshot(original.snapshot())
+        .map_err(io::Error::other)?
+        .clone();
+    let search = graphit_ast::entity_search::EntitySearch::from_corpus(
+        snapshot,
+        Arc::clone(original.snapshot()),
+    )?;
+    search.coverage(model).await.map(Some)
+}
+
 /// `caller` is already in the PROJECT of `key`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn query(
     control: &Arc<IndexControl>,
     key: &SupervisionKey,
@@ -214,6 +365,7 @@ pub(crate) async fn query(
     caller: &graphit_auth::Principal,
     original: &graphit_hub::policy::RequestContext<'_>,
     policy: &crate::task_server::TaskPolicy,
+    resources: Option<&crate::foreground_memory_jobs::MemoryJobResources>,
 ) -> Result<serde_json::Value, serde_json::Value> {
     use graphit_auth::Permission;
     use graphit_core::module_settings::Module;
@@ -322,6 +474,10 @@ pub(crate) async fn query(
     original
         .check()
         .map_err(|_| error("request_cancelled_or_expired"))?;
+    let embeddings = embedding_status(resources, caller, original, policy).await;
+    original
+        .check()
+        .map_err(|_| error("request_cancelled_or_expired"))?;
     let processed = accepted.is_some_and(|ticket| observed.completed_request_sequence >= ticket);
     let failed = observed.last_batch_error.is_some()
         || observed
@@ -329,6 +485,6 @@ pub(crate) async fn query(
             .values()
             .any(|phase| phase.state == "failed");
     Ok(
-        json!({"project_id":key.id,"project_version":key.version,"accepted":accepted.is_some(),"request_sequence":accepted,"processed":processed,"timed_out":timed_out,"outcome":if !processed{"observed"}else if failed{"failed"}else{"processed"},"supervisor_available":control.available(key),"requested_module":input.module,"scheduled_scope":"project","path_requests_supported":false,"state":if observed.running{"running"}else if observed.request_sequence>observed.completed_request_sequence{"pending"}else if failed{"failed"}else if observed.phases.values().all(|phase|phase.state=="no_corpus"){"no_corpus"}else if observed.phases.values().any(|phase|phase.state=="completed"){"completed"}else{"unobserved"},"corpora":corpora,"observation":observed}),
+        json!({"project_id":key.id,"project_version":key.version,"accepted":accepted.is_some(),"request_sequence":accepted,"processed":processed,"timed_out":timed_out,"outcome":if !processed{"observed"}else if failed{"failed"}else{"processed"},"supervisor_available":control.available(key),"requested_module":input.module,"scheduled_scope":"project","path_requests_supported":false,"state":if observed.running{"running"}else if observed.request_sequence>observed.completed_request_sequence{"pending"}else if failed{"failed"}else if observed.phases.values().all(|phase|phase.state=="no_corpus"){"no_corpus"}else if observed.phases.values().any(|phase|phase.state=="completed"){"completed"}else{"unobserved"},"corpora":corpora,"embeddings":embeddings,"observation":observed}),
     )
 }

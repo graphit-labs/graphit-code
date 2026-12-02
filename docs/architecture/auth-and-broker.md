@@ -114,6 +114,24 @@ owner and roles, the user's own Broker provider and token for Web and Incoming u
 provider or a Broker session the binding is always the Broker (or the service is disabled), never
 local or direct models, and there is no fallback.
 
+### Embedding space: installation and sessions
+
+Indexes belong to the installation and have one embedding space, the one of the installation's
+active profile; background indexing always runs as the installation principal. `AuthStore`
+counts its applied publications (`subscribe`), and the daemon compares the active profile,
+provider and provider revision after each one (`embedding_selection` in `foreground_source.rs`).
+When they change (sign-in, sign-out, `account use`, `provider update`) it reselects the models,
+republishes them and rescans every project. Each module compares the stored vector identity with
+the new space: vectors of another space stop being searched and are re-embedded through the new
+provider, compatible ones are kept. Token refreshes do not count as a change.
+
+A Web or Incoming principal is the Broker's: its query embeddings and rerank go to its own Broker
+with its own token. It searches the installation's indexes, so its results are complete when the
+installation is signed in to the same Broker (the same `space_id`). An installation on another
+provider is not switched by a web sign-in: background re-embedding needs a credential that lives
+as long as the installation, and several users of several Brokers would contend for one index.
+Such a session gets coverage `none` and lexical results instead (`docs/guides/ai-models.md`).
+
 ## Permissions
 
 `policy.rs` defines the grants:

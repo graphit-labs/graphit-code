@@ -92,8 +92,57 @@ the remote model changes so old and new vectors are not mixed.
   unavailable and `--mode fts` still works. If it does not offer rerank, there is no rerank.
 
 Vectors carry the identity of the space that made them (the Broker's `space_id`, or the local or
-direct model and revision). A query is embedded by the same provider; vectors from another space
-are not compared, and switching provider re-embeds on the next index pass.
+direct model and revision). A query is embedded by the same provider, and vectors from another
+space are never compared with it.
+
+## Signing in, signing out and switching provider
+
+The installation has one embedding space: the one of its active profile. Signing in to a Broker
+(`graphit login`, `graphit init --broker`), signing out, `graphit account use` and
+`graphit provider update` change it, and the running daemon follows at once, without a restart:
+
+1. **Invalidation.** Vectors of another space are no longer used. Vectors already in the new
+   space (the same Broker `space_id`, or the same local model) are kept.
+2. **Re-embedding.** The background services re-embed, through the new provider, everything that
+   is pending or was in another space: code, Knowledge, Memory and Tasks. Signing out, or
+   switching back to a local provider, re-embeds with the local models when they are installed
+   and selected; when they are not, there are no vectors.
+3. **Progressive search.** Semantic search keeps working while this runs. It ranks what already
+   has a vector in the new space, lexical ranking covers the rest (a `semantic` query is then
+   answered as `hybrid`), and the answer says so:
+
+   ```json
+   "semantic": {"state": "partial", "embedded": 1840, "total": 2412}
+   ```
+
+   `state` is `complete`, `partial` or `none`. Spaces are never mixed.
+
+Progress shows in `graphit index status` (the `embeddings` member: the space's model and
+`space_id`, `state` `reembedding` or `complete`, and per module `embedded` of `total`) and in the
+web UI under **Status → Indexing**.
+
+### Web UI users and remote MCP clients
+
+A browser user or MCP client signed in through a Broker uses that Broker for every call it makes,
+including the embedding of its search queries and rerank. The indexes are the installation's, in
+the installation's space. When the installation is signed in to the same Broker, which is the
+normal setup (`graphit init --broker`, or `graphit login` before `graphit ui`), the session
+searches the indexes fully. When the installation runs another provider, for example a server
+that lists the Broker only for web sign-in, the session's queries are in another space: semantic
+search reports `none` and answers with lexical ranking. Sign the installation in to that Broker
+to give those users semantic search. Graphit keeps one index per project, in one space.
+
+## Start with a Broker
+
+```bash
+graphit init --broker https://broker.example.com            # opens the browser to sign in
+graphit init --broker https://broker.example.com --device   # code sign-in, no browser
+```
+
+`--broker` adds a Broker provider (named `broker`, or `--broker-provider <name>`) with the
+Broker's embedding and rerank, signs in and makes it the active provider before the daemon starts.
+No local provider or model is set up. Without a Broker, the installation starts with the local
+provider.
 
 ## Completion: Knowledge Ask
 

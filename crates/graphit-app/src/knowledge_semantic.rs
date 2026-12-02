@@ -733,6 +733,60 @@ pub(crate) struct KnowledgeSearchExecution {
     pub(crate) selected_slugs: Vec<String>,
 }
 
+/// Current Knowledge pages, and how many have a vector in `metadata`'s space.
+pub(crate) async fn knowledge_coverage(
+    original: &Arc<SnapshotContext>,
+    read: &Principal,
+    metadata: &EmbeddingMetadata,
+    limits: KnowledgeIndexReadLimits,
+) -> Result<Option<graphit_core::embedding_coverage::EmbeddingCoverage>, KnowledgeSemanticError> {
+    check_read(original, read)?;
+    let corpus = match capture_knowledge_embedding_corpus(original, read, limits).await? {
+        KnowledgeEmbeddingRead::NoCorpus => return Ok(None),
+        KnowledgeEmbeddingRead::Published(corpus) => corpus,
+    };
+    let mut observed_inputs = Vec::new();
+    let mut identity = None;
+    while let Some(documents) = corpus.next_documents(original, read).await? {
+        check_read(original, read)?;
+        let projection = prepare_knowledge_embedding_projection(
+            original,
+            &corpus,
+            &documents,
+            metadata.vector_id,
+            metadata.dimensions,
+        )?;
+        identity.get_or_insert_with(|| projection.identity().clone());
+        observed_inputs.extend(
+            projection
+                .current_inputs()
+                .map(|input| (input.slug.to_owned(), input.input_fingerprint)),
+        );
+    }
+    let identity = match identity {
+        Some(identity) => identity,
+        None => prepare_knowledge_embedding_projection(
+            original,
+            &corpus,
+            &[],
+            metadata.vector_id,
+            metadata.dimensions,
+        )?
+        .identity()
+        .clone(),
+    };
+    let inputs: Vec<_> = observed_inputs
+        .iter()
+        .map(|(slug, fingerprint)| KnowledgeEmbeddingInput {
+            slug,
+            input_fingerprint: *fingerprint,
+        })
+        .collect();
+    Ok(Some(knowledge_embedding_coverage(
+        original, read, &corpus, &identity, &inputs,
+    )?))
+}
+
 /// Keep the same validated Source pin alive until selected Ask pages are obtained.
 pub(crate) async fn query_knowledge_search_capture<E, F, C>(
     original: &Arc<SnapshotContext>,
@@ -810,23 +864,38 @@ where
         None
     };
     check_read(original, read)?;
-    let mut page = graphit_knowledge::search::query_native_knowledge_vector_search(
-        original,
-        read,
-        &corpus,
-        &identity,
-        &inputs,
-        graphit_data::knowledge_search::KnowledgeVectorSearchQuery {
-            page: options.page,
-            mode: options.mode,
-            vector: output.as_ref().map(|output| output[0].as_slice()),
-            metric: options.metric,
-        },
-        options.limits,
-        options.preview,
-    )
-    .await
-    .map_err(|error| KnowledgeSemanticError::Search(Box::new(error)))?;
+    let vector = output.as_ref().map(|output| output[0].as_slice());
+    let search = |mode| {
+        graphit_knowledge::search::query_native_knowledge_vector_search(
+            original,
+            read,
+            &corpus,
+            &identity,
+            &inputs,
+            graphit_data::knowledge_search::KnowledgeVectorSearchQuery {
+                page: options.page,
+                mode,
+                vector,
+                metric: options.metric,
+            },
+            options.limits,
+            options.preview,
+        )
+    };
+    let mut mode = options.mode;
+    let mut page = search(mode)
+        .await
+        .map_err(|error| KnowledgeSemanticError::Search(Box::new(error)))?;
+    // While pages wait for a vector in this space (after a provider change, for example),
+    // lexical ranking covers them: the semantic query is answered as hybrid.
+    if mode == graphit_data::knowledge_search::KnowledgeVectorSearchMode::Semantic
+        && page.coverage.incomplete()
+    {
+        mode = graphit_data::knowledge_search::KnowledgeVectorSearchMode::Hybrid;
+        page = search(mode)
+            .await
+            .map_err(|error| KnowledgeSemanticError::Search(Box::new(error)))?;
+    }
     let mut selection = Vec::new();
     if select_pages {
         selection.extend(
@@ -845,8 +914,8 @@ where
                 &inputs,
                 graphit_data::knowledge_search::KnowledgeVectorSearchQuery {
                     page: query,
-                    mode: options.mode,
-                    vector: output.as_ref().map(|output| output[0].as_slice()),
+                    mode,
+                    vector,
                     metric: options.metric,
                 },
                 options.limits,

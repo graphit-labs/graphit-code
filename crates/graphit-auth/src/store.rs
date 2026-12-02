@@ -69,6 +69,9 @@ pub struct AuthStore {
     cache: RwLock<Option<AuthSnapshot>>,
     write: Mutex<()>,
     refreshing: Mutex<BTreeSet<String>>,
+    /// Counts applied publications, so owners can react to sign-in, sign-out and
+    /// provider changes without polling the file.
+    changes: tokio::sync::watch::Sender<u64>,
 }
 impl AuthStore {
     /// `root` is the installation's global directory holding auth.json.
@@ -80,7 +83,12 @@ impl AuthStore {
             cache: RwLock::new(None),
             write: Mutex::new(()),
             refreshing: Mutex::new(BTreeSet::new()),
+            changes: tokio::sync::watch::Sender::new(0),
         })
+    }
+    /// Observe applied publications; the value is a change counter.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
     pub fn root(&self) -> &Path {
         &self.root
@@ -154,6 +162,8 @@ impl AuthStore {
             document: Arc::new(document),
             bytes: Arc::new(Some(body)),
         });
+        self.changes
+            .send_modify(|count| *count = count.wrapping_add(1));
         Ok(AuthPublicationEffect::Applied)
     }
 

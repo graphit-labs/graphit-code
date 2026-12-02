@@ -392,22 +392,21 @@ async fn hybrid_user_missing_coverage_identity_and_fts_have_causal_outcomes() {
     NativeUserMemoryStore::create(ctx.snapshot(), &write, input("cause"), write_limits())
         .await
         .unwrap();
-    assert!(matches!(
+    // No Memory has a vector in this space yet: lexical ranking answers alone.
+    let (_, _, hits) = published(
         NativeUserMemoryStore::search_hybrid(
             ctx.snapshot(),
             &read,
             identity(1),
             prepared("quartz", options(1)),
             &[1., 0.],
-            read_limits()
+            read_limits(),
         )
         .await
         .unwrap(),
-        UserMemoryHybridSearchRead::Unavailable {
-            reason: MemoryEmbeddingUnavailable::MissingCoverage,
-            ..
-        }
-    ));
+    );
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|hit| hit.semantic.is_none()));
     cover(ctx.snapshot(), &read, &write, |_| vec![1., 0.]).await;
     assert!(matches!(
         NativeUserMemoryStore::search_hybrid(
@@ -422,22 +421,21 @@ async fn hybrid_user_missing_coverage_identity_and_fts_have_causal_outcomes() {
         .unwrap(),
         UserMemoryHybridSearchRead::Published { total_hits: 1, .. }
     ));
-    assert!(matches!(
+    // No Memory has a vector in this space yet: lexical ranking answers alone.
+    let (_, _, hits) = published(
         NativeUserMemoryStore::search_hybrid(
             ctx.snapshot(),
             &read,
             identity(2),
             prepared("quartz", options(1)),
             &[1., 0.],
-            read_limits()
+            read_limits(),
         )
         .await
         .unwrap(),
-        UserMemoryHybridSearchRead::Unavailable {
-            reason: MemoryEmbeddingUnavailable::IncompatibleIdentity,
-            ..
-        }
-    ));
+    );
+    assert!(!hits.is_empty());
+    assert!(hits.iter().all(|hit| hit.semantic.is_none()));
     for vector in [&[1.][..], &[f32::NAN, 0.][..]] {
         assert!(matches!(
             NativeUserMemoryStore::search_hybrid(

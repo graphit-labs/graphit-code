@@ -174,6 +174,9 @@ pub struct Page<T> {
     pub items: Vec<T>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Semantic and hybrid finds: how many Task documents have a vector in the query's space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<graphit_core::embedding_coverage::EmbeddingCoverage>,
 }
 fn cursor_text<T: Serialize>(cursor: Option<T>) -> Option<String> {
     cursor.and_then(|c| match serde_json::to_value(c) {
@@ -190,6 +193,7 @@ impl From<CataloguePage> for Page<FindItem> {
                 .map(|task| FindItem::Task { task, score: None })
                 .collect(),
             cursor: cursor_text(page.next_cursor),
+            semantic: None,
         }
     }
 }
@@ -200,6 +204,7 @@ impl From<TaskLexicalSearchRead> for Page<FindItem> {
                 Self {
                     items: vec![],
                     cursor: None,
+                    semantic: None,
                 }
             }
             TaskLexicalSearchRead::Published {
@@ -215,6 +220,7 @@ impl From<TaskLexicalSearchRead> for Page<FindItem> {
                     })
                     .collect(),
                 cursor: cursor_text(next_cursor),
+                semantic: None,
             },
         }
     }

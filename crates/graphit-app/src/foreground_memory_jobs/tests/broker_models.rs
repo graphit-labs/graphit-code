@@ -342,3 +342,220 @@ async fn local_provider_serves_memory_embeddings_from_the_local_model_server() {
     peer.shutdown().await.unwrap();
     foreground.shutdown().await.unwrap();
 }
+
+/// Signing in to a Broker after indexing locally: the local vectors are in another space, so
+/// the next pass re-embeds every Memory through the Broker (never the local model server), and
+/// search in the Broker's space is complete afterwards. A second pass in the same space sends
+/// nothing: compatible vectors are kept.
+#[tokio::test]
+async fn sign_in_to_a_broker_reembeds_local_vectors_through_the_broker() {
+    use graphit_core::embedding_coverage::EmbeddingCoverage;
+    let mut fixture = Fixture::new();
+    fixture.projects.truncate(1);
+    let cancel = Cancellation::default();
+    let request = fixture
+        .policy
+        .request_context(Instant::now(), &cancel)
+        .unwrap();
+    let memories = fixture.seed_memories().await;
+
+    // 1. Local provider: index with the local model server.
+    let provider = active_provider(&fixture.installation, &fixture.config, &request)
+        .unwrap()
+        .unwrap();
+    let foreground = ForegroundSource::start_with_inventory(
+        &fixture.installation,
+        &fixture.inputs(),
+        0,
+        &fixture.config,
+        NativeBinding::KiroV3,
+        &request,
+        Some(&provider),
+    )
+    .unwrap();
+    let mut local = MemoryJobResources::remote(
+        Arc::clone(&foreground.auth),
+        None,
+        crate::foreground_memory_jobs::test_broker_cache(&foreground.policy),
+        foreground.policy.clone(),
+        NativeBinding::KiroV3,
+    )
+    .unwrap();
+    let bundle = model_fixture::Fixture::metadata(model_api::TaskKind::Embedding);
+    let expected = model_api::ExpectedModel::new(
+        &bundle.config(&[crate::models::DEFAULT_SLOT]),
+        crate::models::DEFAULT_SLOT,
+        "cpu",
+    )
+    .unwrap();
+    let mut peer = model_peer::ModelPeer::bind(&mut local, expected).await;
+    let local_space = local.metadata(&request).await.unwrap();
+    let (project, id, version) = foreground.projects.as_ref().unwrap()[0].clone();
+    let context = ProjectContext {
+        id,
+        version: version.clone(),
+    };
+    assert!(matches!(
+        local.index(&project, &context, &cancel).await.unwrap(),
+        MemoryEmbeddingIndexRead::Complete { .. }
+    ));
+    let captured = PublicationScope::project(&project, id).unwrap();
+    let caller = foreground.auth.issuer().installation_principal();
+    let read = caller
+        .with_project(ProjectSelection {
+            scope: &captured,
+            version: &version,
+        })
+        .unwrap();
+    let coverage = |space| {
+        let read = read.clone();
+        let foreground = &foreground;
+        let request = &request;
+        async move {
+            NativeMemoryStore::embedding_coverage(
+                request.snapshot(),
+                &read,
+                MemoryJobResources::memory_identity(space).unwrap(),
+                read_limits(foreground),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        coverage(&local_space).await,
+        EmbeddingCoverage::new(memories.len() as u64, memories.len() as u64)
+    );
+    peer.shutdown().await.unwrap();
+    // The local resources share the first daemon's auth owner; release it before restarting.
+    drop(local);
+    foreground.shutdown().await.unwrap();
+
+    // 2. Sign in to the Broker: its space differs from the local one.
+    let documents = memories.len();
+    let http = wire::fixture_with_origin_and_barriers(
+        move |origin| {
+            let vector = || {
+                wire::reply(json!({"object":"list","model":"broker-embedding",
+                    "data":[{"object":"embedding","index":0,"embedding":[0.,1.,0.,0.]}]}))
+            };
+            let space = vec![("x-graphit-space-id".to_owned(), SPACE.to_owned())];
+            let mut replies = vec![wire::reply(discovery(origin)), wire::reply(jwks())];
+            let mut headers = vec![Vec::new(), Vec::new()];
+            for _ in 0..documents {
+                replies.push(vector());
+                headers.push(space.clone());
+            }
+            (replies, headers)
+        },
+        Vec::new(),
+        Some(Instant::now() + Duration::from_secs(120)),
+    )
+    .await;
+    fixture.activate_broker(&http.origin);
+    let provider = active_provider(&fixture.installation, &fixture.config, &request)
+        .unwrap()
+        .unwrap();
+    let foreground = ForegroundSource::start_with_inventory(
+        &fixture.installation,
+        &fixture.inputs(),
+        0,
+        &fixture.config,
+        NativeBinding::KiroV3,
+        &request,
+        Some(&provider),
+    )
+    .unwrap();
+    let modules = foreground
+        .server
+        .as_ref()
+        .unwrap()
+        .project_modules(&request)
+        .unwrap();
+    let mut jobs = foreground
+        .create_memory_jobs(
+            &fixture.installation,
+            &fixture.config,
+            Some(&provider),
+            &request,
+            &modules,
+        )
+        .unwrap()
+        .unwrap();
+    let resources = jobs
+        .start(
+            &fixture.installation,
+            Vec::new(),
+            NativeBinding::KiroV3,
+            &request,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(resources.local.is_none(), "no local model under a Broker");
+    let broker_space = resources.metadata(&request).await.unwrap();
+    assert_ne!(broker_space.vector_id, local_space.vector_id);
+    let caller = foreground.auth.issuer().installation_principal();
+    let read = caller
+        .with_project(ProjectSelection {
+            scope: &captured,
+            version: &version,
+        })
+        .unwrap();
+    let coverage = |space| {
+        let read = read.clone();
+        let foreground = &foreground;
+        let request = &request;
+        async move {
+            NativeMemoryStore::embedding_coverage(
+                request.snapshot(),
+                &read,
+                MemoryJobResources::memory_identity(space).unwrap(),
+                read_limits(foreground),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        }
+    };
+    // Invalidated: none of the local vectors counts in the Broker's space.
+    assert_eq!(
+        coverage(&broker_space).await,
+        EmbeddingCoverage::new(0, documents as u64)
+    );
+    let context = ProjectContext {
+        id,
+        version: version.clone(),
+    };
+    assert!(matches!(
+        resources.index(&project, &context, &cancel).await.unwrap(),
+        MemoryEmbeddingIndexRead::Complete { .. }
+    ));
+    // Re-embedded through the Broker: complete in its space.
+    assert_eq!(
+        coverage(&broker_space).await,
+        EmbeddingCoverage::new(documents as u64, documents as u64)
+    );
+    // The same space again: compatible vectors are kept and nothing is sent.
+    assert!(matches!(
+        resources.index(&project, &context, &cancel).await.unwrap(),
+        MemoryEmbeddingIndexRead::Complete { .. }
+    ));
+    let requests = http.server.await.unwrap();
+    let embeddings: Vec<_> = requests
+        .iter()
+        .filter(|request| request.head.starts_with("POST /v1/embeddings HTTP/1.1"))
+        .collect();
+    assert_eq!(
+        embeddings.len(),
+        documents,
+        "one Broker call per re-embedded Memory"
+    );
+    for request in embeddings {
+        assert!(request.head.contains("Bearer fixture-broker-access"));
+        assert_eq!(request.body["input_type"], "document");
+    }
+    jobs.shutdown().await.unwrap();
+    foreground.shutdown().await.unwrap();
+}

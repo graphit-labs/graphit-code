@@ -108,10 +108,27 @@ const phase = z.object({
   last_completed_at: z.number().nullable().optional(),
   last_error: z.string().nullable().optional(),
 })
+// How much of a corpus has vectors in the active embedding space (graphit-core embedding_coverage.rs).
+export const coverage = z.object({
+  state: z.enum(['complete', 'partial', 'none']),
+  embedded: z.number(),
+  total: z.number(),
+})
+export type Coverage = z.infer<typeof coverage>
+const moduleCoverage = z.union([coverage, z.object({ state: z.enum(['no_corpus', 'unobserved']) })])
+export const embeddingStatus = z.object({
+  state: z.enum(['complete', 'reembedding', 'no_model']),
+  space: z
+    .object({ model: z.string(), revision: z.string(), space_id: z.string(), dimensions: z.number() })
+    .nullable(),
+  modules: z.record(z.string(), moduleCoverage),
+})
+export type EmbeddingStatus = z.infer<typeof embeddingStatus>
 export const indexStatus = z.object({
   accepted: z.boolean(),
   supervisor_available: z.boolean(),
   state: z.enum(['running', 'pending', 'failed', 'no_corpus', 'completed', 'unobserved']),
+  embeddings: embeddingStatus.optional(),
   observation: z.object({
     phases: z.record(z.string(), phase),
     running: z.boolean(),
@@ -281,6 +298,7 @@ export const astSearch = z.object({
   status: z.enum(['available', 'index_absent', 'model_disabled', 'model_unavailable', 'index_empty']),
   mode: searchMode.optional(),
   vector_status: z.string().optional(),
+  semantic: coverage.optional(),
   results: z.array(entity),
 })
 export type AstSearch = z.infer<typeof astSearch>

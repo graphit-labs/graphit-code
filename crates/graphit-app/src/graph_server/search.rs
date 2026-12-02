@@ -1,7 +1,6 @@
 //! Search over one real imported graph package, with independent AST/M admissions.
 use super::*;
 use arrow_array::{Array, FixedSizeBinaryArray, StringArray};
-use futures_util::TryStreamExt;
 use graphit_ast::{
     entity_search::{Entity, EntitySearch, Hit},
     native_nn_query::NativeNnMetric,
@@ -278,7 +277,8 @@ async fn copied_inner<'a>(
         return Ok(component_unavailable(input.mode, lexical, "model_disabled"));
     }
     if !pin.nn_present() {
-        return Ok(component_unavailable(input.mode, lexical, "index_absent"));
+        // No vector at all yet: neither discovery nor a model call is needed to say so.
+        return pending_vectors(pin, &input, k, lexical, "index_absent", None).await;
     }
     let resources = context
         .models
@@ -305,32 +305,33 @@ async fn copied_inner<'a>(
 
     let model = crate::ast_semantic::native_nn_model(&metadata)
         .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
-    let Some(nn) = pin.nn(&model).await.map_err(ReadFailure::Query)? else {
-        return Ok(component_unavailable(input.mode, lexical, "index_absent"));
+    // Only vectors in the query's space are searched. Entities still waiting for one (after a
+    // provider change, for example) are covered by lexical ranking, and the answer says so.
+    let coverage = pin.coverage(&model).await.map_err(ReadFailure::Query)?;
+    if coverage.embedded == 0 {
+        // Vectors of another space (the installation's, for a session of another Broker, or
+        // the previous provider's while re-embedding) are never compared with this query.
+        let status = if !pin.nn_present() {
+            "index_absent"
+        } else if pin.nn(&model).await.is_err() {
+            "index_in_another_space"
+        } else {
+            "index_empty"
+        };
+        return pending_vectors(pin, &input, k, lexical, status, Some(coverage)).await;
+    }
+    if pin.nn(&model).await.map_err(ReadFailure::Query)?.is_none() {
+        return pending_vectors(pin, &input, k, lexical, "index_absent", Some(coverage)).await;
+    }
+    let fused = matches!(input.mode, Mode::Hybrid)
+        || (matches!(input.mode, Mode::Semantic) && coverage.incomplete());
+    let lexical = if fused && !matches!(input.mode, Mode::Hybrid) {
+        pin.query(&input.query, k)
+            .await
+            .map_err(ReadFailure::Query)?
+    } else {
+        lexical
     };
-    let mut probe = nn.scan();
-    probe.filter_expr(graphit_ast::corpus::vector_filter(&model));
-    probe
-        .project(&["uid"])
-        .map_err(|e| ReadFailure::Query(io::Error::other(e)))?;
-    probe
-        .limit(Some(1), None)
-        .map_err(|e| ReadFailure::Query(io::Error::other(e)))?;
-    let mut rows = probe
-        .try_into_stream()
-        .await
-        .map_err(|e| ReadFailure::Query(io::Error::other(e)))?;
-    let mut empty = true;
-    while let Some(batch) = rows
-        .try_next()
-        .await
-        .map_err(|e| ReadFailure::Query(io::Error::other(e)))?
-    {
-        empty &= batch.num_rows() == 0;
-    }
-    if empty {
-        return Ok(component_unavailable(input.mode, lexical, "index_empty"));
-    }
     let embedded = resources
         .embed(
             &service,
@@ -394,7 +395,7 @@ async fn copied_inner<'a>(
         .check()
         .map_err(|error| ReadFailure::Query(io::Error::other(error)))?;
     original.check().map_err(|_| ReadFailure::Context)?;
-    let results = if matches!(input.mode, Mode::Hybrid) {
+    let results = if fused {
         fuse(lexical, ranked, k)?
     } else {
         ranked
@@ -407,13 +408,43 @@ async fn copied_inner<'a>(
             .collect::<Result<Vec<_>, ReadFailure>>()?
     };
     let mode = match input.mode {
+        _ if fused => "hybrid",
         Mode::Semantic => "semantic",
         Mode::Vector => "vector",
         Mode::Hybrid => "hybrid",
         Mode::Fts => "fts",
     };
-    Ok(json!({"status":"available","mode":mode,"results":results,
-        "model":{"id":model.model_id,"revision":model.revision,"vector_id":model.vector_id,"dimensions":model.dimensions}}))
+    Ok(
+        json!({"status":"available","mode":mode,"results":results,"semantic":coverage,
+        "model":{"id":model.model_id,"revision":model.revision,"vector_id":model.vector_id,"dimensions":model.dimensions}}),
+    )
+}
+/// No entity has a vector in the query's space yet: semantic and hybrid queries are answered
+/// by lexical ranking alone, marked with the vector status and coverage. A raw `vector` query
+/// has no lexical equivalent.
+async fn pending_vectors(
+    pin: &EntitySearch,
+    input: &Input,
+    k: usize,
+    lexical: Vec<Hit>,
+    status: &str,
+    coverage: Option<graphit_core::embedding_coverage::EmbeddingCoverage>,
+) -> Result<Value, ReadFailure> {
+    if matches!(input.mode, Mode::Vector) {
+        return Ok(component_unavailable(input.mode, lexical, status));
+    }
+    let lexical = if matches!(input.mode, Mode::Hybrid) {
+        lexical
+    } else {
+        pin.query(&input.query, k)
+            .await
+            .map_err(ReadFailure::Query)?
+    };
+    let mut value = component_unavailable(Mode::Hybrid, lexical, status);
+    if let Some(coverage) = coverage {
+        value["semantic"] = json!(coverage);
+    }
+    Ok(value)
 }
 /// Reorder one retrieved page while preserving every original score and pin.
 pub(crate) fn apply_rerank(

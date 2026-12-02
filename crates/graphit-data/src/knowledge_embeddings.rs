@@ -914,6 +914,27 @@ pub fn knowledge_embedding_search_readiness(
     })
 }
 
+/// Current pages, and how many of them have a fresh vector in `identity`'s space.
+pub fn knowledge_embedding_coverage(
+    original: &Arc<SnapshotContext>,
+    principal: &Principal,
+    capture: &KnowledgeEmbeddingCapture,
+    identity: &KnowledgeEmbeddingIdentity,
+    current_inputs: &[KnowledgeEmbeddingInput<'_>],
+) -> Result<graphit_core::embedding_coverage::EmbeddingCoverage, KnowledgeEmbeddingError> {
+    capture.read(original, principal)?;
+    let stored = capture.view().stored;
+    let embedded = current_inputs
+        .iter()
+        .filter(|input| compatible_input(stored, identity, input))
+        .count();
+    original.check()?;
+    Ok(graphit_core::embedding_coverage::EmbeddingCoverage::new(
+        embedded as u64,
+        current_inputs.len() as u64,
+    ))
+}
+
 pub async fn query_knowledge_embeddings(
     original: &Arc<SnapshotContext>,
     principal: &Principal,

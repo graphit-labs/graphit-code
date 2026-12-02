@@ -42,6 +42,15 @@ graphit init --agent claude   # see the agent list in agents-integration.md
 Running `init` again is safe: it keeps the identity and repairs the integration. Clones and
 worktrees that share `.graphit/project.json` share one project ID and its data.
 
+With a [Graphit Broker](remote-sharing.md#option-2-graphit-broker), pass its URL:
+
+```bash
+graphit init --broker https://broker.example.com   # add --device to sign in with a code
+```
+
+`init` then signs you in, and the Broker becomes the installation's provider instead of the local
+one: it serves embedding and rerank, so no local model is needed or set up.
+
 ## 3. Open the agent
 
 Start a **new** agent session in the project. Some agents ask once to trust the new hooks (Codex:
@@ -62,7 +71,7 @@ Each file is searchable as soon as it is processed. Lexical search (`--mode fts`
 ## 5. Optional: semantic search and the web UI
 
 ```bash
-graphit models install embeddinggemma2   # ~560 MB, enables semantic and hybrid search
+graphit models install embeddinggemma2   # ~560 MB, enables semantic and hybrid search (not needed with --broker)
 graphit ui                               # open the web UI in your browser
 ```
 

@@ -114,6 +114,9 @@ pub(crate) struct PageView<'a> {
     state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+    /// Semantic and hybrid pages: current pages with a vector in the query's space.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    semantic: Option<graphit_core::embedding_coverage::EmbeddingCoverage>,
     total: usize,
     hits: Hits<'a>,
     next_cursor: Option<&'a KnowledgeSearchCursor>,
@@ -127,6 +130,7 @@ impl<'a> From<&'a KnowledgeSearchPage> for PageView<'a> {
                 KnowledgeSearchState::Hits => "hits",
             },
             reason: None,
+            semantic: None,
             total: page.total,
             hits: Hits::Lexical(&page.hits, None),
             next_cursor: page.next_cursor.as_ref(),
@@ -675,6 +679,7 @@ impl<'a> From<&'a KnowledgeVectorSearchPage> for PageView<'a> {
                     U::IncompatibleDimensions => "incompatible_dimensions",
                 }),
             },
+            semantic: Some(page.coverage),
             total: page.total,
             hits: Hits::Vector(&page.hits, None),
             next_cursor: page.next_cursor.as_ref(),
@@ -970,6 +975,7 @@ impl SearchOutcome {
                     "unavailable"
                 },
                 reason: (!page.empty).then_some("model_unavailable"),
+                semantic: None,
                 total: page.lexical.as_ref().map_or(0, |p| p.total),
                 hits: Hits::Lexical(
                     page.lexical.as_ref().map_or(&[], |p| p.hits.as_slice()),

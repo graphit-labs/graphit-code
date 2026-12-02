@@ -685,6 +685,21 @@
         "unobserved": "Not run yet",
         "models_unavailable": "Needs the embedding model",
         "no_publication": "Waiting for the first index"
+      },
+      "embeddings": {
+        "title": "Meaning search vectors",
+        "state": {
+          "complete": "Up to date",
+          "reembedding": "Re-embedding",
+          "no_model": "No model"
+        },
+        "module": {
+          "ast": "Code",
+          "knowledge": "Docs",
+          "memory": "Memory",
+          "task": "Tasks"
+        },
+        "count": "{{embedded}} of {{total}}"
       }
     },
     "models": {

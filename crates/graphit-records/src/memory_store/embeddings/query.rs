@@ -7,7 +7,7 @@ use crate::memory_store::lexical_search::HistoryView;
 use arrow_array::ListArray;
 use futures::TryStreamExt;
 use graphit_auth::Principal;
-use graphit_core::file_io::SnapshotContext;
+use graphit_core::{embedding_coverage::EmbeddingCoverage, file_io::SnapshotContext};
 use graphit_data::lance_module_store::StoreError;
 use serde::Serialize;
 use std::{
@@ -93,8 +93,82 @@ impl NativeMemoryStore {
             .search_semantic(original, admission, query_vector, options)
             .await
     }
+
+    /// [`Self::search_semantic`] with the share of eligible Memories that have a
+    /// vector in `identity`'s space.
+    pub async fn search_semantic_covered(
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query_vector: &[f32],
+        options: MemorySemanticSearchOptions,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<(MemorySemanticSearchRead, EmbeddingCoverage), MemoryStoreError> {
+        native::check_read(original, admission)?;
+        let super::MemoryEmbeddingCorpusRead::Published(mut corpus) =
+            NativeMemoryStore::capture_embeddings(original, admission, identity, limits).await?
+        else {
+            return Ok((
+                MemorySemanticSearchRead::NoCorpus,
+                EmbeddingCoverage::default(),
+            ));
+        };
+        let read = corpus
+            .search_semantic(original, admission, query_vector, options)
+            .await?;
+        Ok((read, corpus.coverage().unwrap_or_default()))
+    }
+
+    /// How many current Memories have a vector in `identity`'s space.
+    pub async fn embedding_coverage(
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<Option<EmbeddingCoverage>, MemoryStoreError> {
+        native::check_read(original, admission)?;
+        let super::MemoryEmbeddingCorpusRead::Published(corpus) =
+            NativeMemoryStore::capture_embeddings(original, admission, identity, limits).await?
+        else {
+            return Ok(None);
+        };
+        if corpus.is_empty() {
+            return Ok(Some(EmbeddingCoverage::default()));
+        }
+        let read = &corpus.state.read;
+        let before = || corpus.check_read(original, admission);
+        let ranked = rank_groups(
+            &EmbeddingScan {
+                pin: &read.pin,
+                original,
+                owner: SourceOwner::Project(corpus.state.generation.project_id),
+                limits,
+            },
+            &corpus.state.identity,
+            None,
+            &MemoryListFilter::default(),
+            false,
+            std::collections::HashMap::new(),
+            &before,
+        )
+        .await?;
+        Ok(Some(ranked.coverage))
+    }
 }
 impl super::MemoryEmbeddingCorpus {
+    /// The coverage observed by this corpus's last search.
+    pub fn coverage(&self) -> Option<EmbeddingCoverage> {
+        self.state
+            .coverage
+            .lock()
+            .ok()
+            .and_then(|coverage| *coverage)
+    }
+    pub(in crate::memory_store) fn record_coverage(&self, coverage: EmbeddingCoverage) {
+        if let Ok(mut observed) = self.state.coverage.lock() {
+            *observed = Some(coverage);
+        }
+    }
     /// Search the same snapshot captured before query inference.
     pub async fn search_semantic(
         &mut self,
@@ -127,13 +201,14 @@ impl super::MemoryEmbeddingCorpus {
                 limits,
             },
             identity,
-            query_vector,
+            Some(query_vector),
             &options.filter,
             options.include_deleted_history,
             std::collections::HashMap::new(),
             &before,
         )
         .await?;
+        self.record_coverage(ranked.coverage);
         let mut scores = ranked.semantic;
         if let Some(reason) = ranked.unavailable.filter(|_| scores.is_empty()) {
             return Ok(MemorySemanticSearchRead::Unavailable { generation, reason });
@@ -186,6 +261,8 @@ pub(crate) struct RankedCorpus {
     pub semantic: Vec<Score>,
     pub lexical: Vec<super::super::lexical_search::RankedLexicalMatch>,
     pub unavailable: Option<MemoryEmbeddingUnavailable>,
+    /// Eligible Memories whose current revision has a vector in this space.
+    pub coverage: EmbeddingCoverage,
 }
 
 /// Native ordering keeps one immutable history/embedding group in application
@@ -194,7 +271,7 @@ pub(crate) struct RankedCorpus {
 pub(crate) async fn rank_groups(
     scan: &EmbeddingScan<'_>,
     identity: &MemoryEmbeddingIdentity,
-    query: &[f32],
+    query: Option<&[f32]>,
     filter: &MemoryListFilter,
     include_deleted_history: bool,
     mut lexical: std::collections::HashMap<super::MemoryId, Vec<arrow_array::RecordBatch>>,
@@ -219,6 +296,7 @@ pub(crate) async fn rank_groups(
     let mut semantic = Vec::new();
     let mut lexical_ranks = Vec::new();
     let mut unavailable = None;
+    let mut coverage = EmbeddingCoverage::default();
     let check_cpu = || Ok(scan.original.check()?);
     let mut consume = |id,
                        batches: Vec<arrow_array::RecordBatch>|
@@ -230,6 +308,9 @@ pub(crate) async fn rank_groups(
             let result = score_batches(scan, &batches, chain, identity, query, eligible)?;
             if let Some(reason) = result.1 {
                 unavailable.get_or_insert(reason);
+            }
+            if eligible {
+                coverage = coverage.merge(EmbeddingCoverage::new(u64::from(result.2), 1));
             }
             if let Some(best) = result.0 {
                 semantic.push(best);
@@ -333,6 +414,7 @@ pub(crate) async fn rank_groups(
     Ok(RankedCorpus {
         semantic,
         unavailable,
+        coverage,
         lexical: lexical_ranks.into_iter().map(|(_, rank)| rank).collect(),
     })
 }
@@ -342,9 +424,9 @@ fn score_batches(
     batches: &[arrow_array::RecordBatch],
     chain: HistoryView<'_>,
     identity: &MemoryEmbeddingIdentity,
-    query: &[f32],
+    query: Option<&[f32]>,
     eligible: bool,
-) -> Result<(Option<Score>, Option<MemoryEmbeddingUnavailable>), MemoryStoreError> {
+) -> Result<(Option<Score>, Option<MemoryEmbeddingUnavailable>, bool), MemoryStoreError> {
     let id = chain.current().id;
     let mut covered = HashSet::new();
     let mut best: Option<Score> = None;
@@ -365,6 +447,10 @@ fn score_batches(
                 continue;
             }
             covered.insert(meta.revision);
+            // Coverage only: count the vector without ranking it.
+            let Some(query) = query else {
+                continue;
+            };
             let lists = batch
                 .column(scan.owner.column(23))
                 .as_any()
@@ -399,6 +485,7 @@ fn score_batches(
     } else {
         None
     };
+    let current = covered.contains(&chain.current().revision);
     scan.original.check()?;
-    Ok((best, unavailable))
+    Ok((best, unavailable, current))
 }

@@ -13,7 +13,7 @@ use arrow_array::{
 };
 use futures::TryStreamExt;
 use graphit_auth::{Permission, Principal};
-use graphit_core::file_io::SnapshotContext;
+use graphit_core::{embedding_coverage::EmbeddingCoverage, file_io::SnapshotContext};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use lance::dataset::scanner::DatasetRecordBatchStream;
 use serde::{Deserialize, Serialize};
@@ -730,6 +730,107 @@ impl NativeTaskStore {
         limits: TaskStoreReadLimits,
         max_query_bytes: NonZeroUsize,
     ) -> Result<TaskLexicalSearchRead, TaskStoreError> {
+        Self::search_semantic_observed(
+            original,
+            admission,
+            identity,
+            query_vector,
+            query,
+            limits,
+            max_query_bytes,
+            false,
+        )
+        .await
+        .map(|(read, _)| read)
+    }
+
+    /// How many current Task documents have a vector in `identity`'s space.
+    pub async fn embedding_coverage(
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: &TaskEmbeddingIdentity,
+        limits: TaskStoreReadLimits,
+    ) -> Result<Option<EmbeddingCoverage>, TaskStoreError> {
+        native::check_read(original, admission)?;
+        let Some(capture) = native::read_pin(original, admission).await? else {
+            return Ok(None);
+        };
+        let before = || {
+            native::check_read(original, admission)?;
+            Ok::<_, TaskStoreError>(())
+        };
+        let mut current = HashMap::new();
+        visit_documents(
+            &capture.pin,
+            original,
+            identity,
+            limits,
+            None,
+            &before,
+            |d| {
+                current.insert(d.source_key.clone(), d.fingerprint);
+                Ok(true)
+            },
+        )
+        .await?;
+        let mut embedded = 0u64;
+        visit_embeddings(
+            &capture.pin,
+            original,
+            limits,
+            &before,
+            false,
+            None,
+            |e, _| {
+                if e.document.identity == *identity
+                    && current.get(&e.document.source_key) == Some(&e.document.fingerprint)
+                {
+                    embedded += 1;
+                }
+                Ok(())
+            },
+        )
+        .await?;
+        Ok(Some(EmbeddingCoverage::new(embedded, current.len() as u64)))
+    }
+
+    /// Like [`Self::search_semantic`], also reporting how much of the corpus the
+    /// query's space covers. While coverage is incomplete (a provider change is
+    /// being re-embedded), a semantic query is fused with lexical ranking so the
+    /// documents without a vector in this space are still found.
+    pub async fn search_semantic_covered(
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: TaskEmbeddingIdentity,
+        query_vector: &[f32],
+        query: TaskLexicalQuery,
+        limits: TaskStoreReadLimits,
+        max_query_bytes: NonZeroUsize,
+    ) -> Result<(TaskLexicalSearchRead, EmbeddingCoverage), TaskStoreError> {
+        Self::search_semantic_observed(
+            original,
+            admission,
+            identity,
+            query_vector,
+            query,
+            limits,
+            max_query_bytes,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn search_semantic_observed(
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: TaskEmbeddingIdentity,
+        query_vector: &[f32],
+        query: TaskLexicalQuery,
+        limits: TaskStoreReadLimits,
+        max_query_bytes: NonZeroUsize,
+        progressive: bool,
+    ) -> Result<(TaskLexicalSearchRead, EmbeddingCoverage), TaskStoreError> {
         native::check_read(original, admission)?;
         let query_vector = match &query.cursor {
             Some(cursor) => cursor
@@ -749,7 +850,10 @@ impl NativeTaskStore {
             if query.cursor.is_some() {
                 return Err(TaskStoreError::InvalidCursor);
             }
-            return Ok(TaskLexicalSearchRead::NoCorpus);
+            return Ok((
+                TaskLexicalSearchRead::NoCorpus,
+                EmbeddingCoverage::default(),
+            ));
         };
         let binding = super::lexical_search::bind_pin(
             &mut capture,
@@ -776,9 +880,12 @@ impl NativeTaskStore {
             if query.cursor.is_some() {
                 return Err(TaskStoreError::InvalidCursor);
             }
-            return Ok(TaskLexicalSearchRead::PublishedEmpty {
-                generation: binding.generation,
-            });
+            return Ok((
+                TaskLexicalSearchRead::PublishedEmpty {
+                    generation: binding.generation,
+                },
+                EmbeddingCoverage::default(),
+            ));
         }
         let mut current = HashMap::new();
         visit_documents(
@@ -796,6 +903,7 @@ impl NativeTaskStore {
         )
         .await?;
         let mut selected: HashMap<TaskId, TaskLexicalHit> = HashMap::new();
+        let mut embedded = 0u64;
         visit_embeddings(
             &capture.pin,
             original,
@@ -810,6 +918,7 @@ impl NativeTaskStore {
                 }) else {
                     return Ok(());
                 };
+                embedded += 1;
                 let Some(summary) = summaries
                     .get(&d.task_id)
                     .filter(|s| query.filter.matches(s))
@@ -843,8 +952,9 @@ impl NativeTaskStore {
             },
         )
         .await?;
+        let coverage = EmbeddingCoverage::new(embedded, current.len() as u64);
         let mut hits: Vec<_> = selected.into_values().collect();
-        if query.mode == TaskSearchMode::Hybrid {
+        if query.mode == TaskSearchMode::Hybrid || (progressive && coverage.incomplete()) {
             hits.sort_unstable_by(|a, b| {
                 b.score
                     .total_cmp(&a.score)
@@ -881,7 +991,7 @@ impl NativeTaskStore {
             }
             hits = fused.into_values().collect();
         }
-        super::lexical_search::page(hits, &query, binding, before)
+        super::lexical_search::page(hits, &query, binding, before).map(|read| (read, coverage))
     }
 }
 

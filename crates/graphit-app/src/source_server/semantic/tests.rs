@@ -1096,7 +1096,7 @@ async fn actual_code_document_nn_mcp_query_and_raw_associations() {
     // Replacement rows withdraw their vectors in the same corpus transaction.
     // Querying the newly published FILE before inference reports honest coverage.
     f.publish(0, false).await;
-    assert_eq!(direct(&f, 0).await.unwrap()["status"], "index_empty");
+    assert_eq!(direct(&f, 0).await.unwrap()["vector_status"], "index_empty");
     f.publish(0, true).await;
     assert_eq!(direct(&f, 0).await.unwrap()["status"], "available");
     f.raw(0, None).await;
@@ -1186,7 +1186,10 @@ async fn absent_empty_denied_and_cancelled_query_do_not_contact_closed_model() {
             .await
             .is_err()
     );
-    assert_eq!(direct(&f, 0).await.unwrap()["status"], "index_absent");
+    assert_eq!(
+        direct(&f, 0).await.unwrap()["vector_status"],
+        "index_absent"
+    );
     assert_eq!(direct(&f, 1).await.unwrap()["status"], "index_absent");
     // An existing local FILE store still has no NN observation. Its existence
     // must not trigger discovery or local model RPC before returning absence.
@@ -1215,7 +1218,11 @@ async fn absent_empty_denied_and_cancelled_query_do_not_contact_closed_model() {
     )
     .await
     .unwrap();
-    assert_eq!(direct(&f, 1).await.unwrap()["status"], "index_absent");
+    // The FILE store exists without vectors: lexical ranking answers, marked index_absent.
+    assert_eq!(
+        direct(&f, 1).await.unwrap()["vector_status"],
+        "index_absent"
+    );
     drop(publication);
     let global = ConfigStore::global(&f.source.paths).unwrap();
     for module in [Module::Ast, Module::Knowledge, Module::Memory] {
@@ -1317,7 +1324,7 @@ async fn absent_empty_denied_and_cancelled_query_do_not_contact_closed_model() {
     )
     .await
     .unwrap();
-    assert_eq!(direct(&f, 0).await.unwrap()["status"], "index_empty");
+    assert_eq!(direct(&f, 0).await.unwrap()["vector_status"], "index_empty");
     // A changed recipe at the same width is rejected before the closed endpoint.
     f._bundle.body["recipe"]["max_tokens"] = json!(4096);
     let config = f._bundle.config(&[crate::models::DEFAULT_SLOT]);
@@ -1345,15 +1352,12 @@ async fn absent_empty_denied_and_cancelled_query_do_not_contact_closed_model() {
     )
     .await
     .unwrap();
-    let SemanticError::Operation(error) = direct(&f, 0).await.unwrap_err() else {
-        panic!("expected the current NN schema error")
-    };
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    assert!(matches!(
-        error.get_ref().and_then(|cause| cause
-            .downcast_ref::<graphit_data::lance_branch_store::BranchError>()),
-        Some(graphit_data::lance_branch_store::BranchError::SchemaMismatch)
-    ));
+    // Vectors of another space are never compared: the query is answered lexically and says
+    // the index is in another space, with no entity covered in the query's space.
+    let other = direct(&f, 0).await.unwrap();
+    assert_eq!(other["vector_status"], "index_in_another_space");
+    assert_eq!(other["semantic"]["state"], "none");
+    assert_eq!(other["semantic"]["embedded"], 0);
     cancel.cancel();
     let snapshot = f.source.server.0.live_projects.snapshot().unwrap();
     assert!(matches!(

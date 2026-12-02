@@ -174,6 +174,7 @@ impl TaskServer {
                 checkout: paths.root().to_owned(),
                 version: version.version().to_owned(),
             };
+            let resources = self.memory_model().ok().flatten();
             let value = crate::index_control::query(
                 &self.0.indices,
                 &key,
@@ -182,6 +183,7 @@ impl TaskServer {
                 &principal,
                 original,
                 &self.0.policy,
+                resources.as_deref(),
             )
             .await
             .map_err(ReadFailure::native)?;
