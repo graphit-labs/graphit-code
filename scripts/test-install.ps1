@@ -139,7 +139,11 @@ try {
             if ([IO.File]::ReadAllText((Join-Path $contractDestination $name)) -cne $fixtureFiles[$name]) { throw "Wrong contract fixture content: $name" }
         }
         if ([IO.File]::ReadAllText((Join-Path $contractDestination 'keep.txt')) -cne 'unrelated contract data') { throw 'Changed unrelated contract data.' }
-        if (@(Get-ChildItem -LiteralPath $contractDestination -Recurse -File).Count -ne ($fixtureFiles.Count + 2)) { throw 'Unexpected files in contract destination.' }
+        # The first accepted install records the PATH entry it added for uninstall.
+        $pathReceipt = Join-Path $contractDestination 'graphit-runtime/user-path-added'
+        if ([IO.File]::ReadAllText($pathReceipt) -cne [IO.Path]::GetFullPath($contractDestination)) { throw 'Wrong installer PATH receipt.' }
+        # Fixture files, windows-libraries.json, keep.txt and the PATH receipt.
+        if (@(Get-ChildItem -LiteralPath $contractDestination -Recurse -File).Count -ne ($fixtureFiles.Count + 3)) { throw 'Unexpected files in contract destination.' }
         Write-Host "PASS: runtime manifest contract $case (synthetic archive $((Get-Item -LiteralPath $contractArchive).Length) bytes; no PE execution)."
     }
     Write-Host "PASS: complete Windows installer qualification on PowerShell $($PSVersionTable.PSVersion)."

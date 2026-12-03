@@ -406,9 +406,11 @@ jobs:
           cd "$RUNNER_TEMP"
           env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin "$RUNNER_TEMP/graphit-install/graphit" --version
           set +e
-          env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin "$RUNNER_TEMP/graphit-install/graphit-model-server" > model-startup.log 2>&1
+          # A relative installation reaches the model-server entrypoint and fails before reading stdin.
+          env -i HOME="$RUNNER_TEMP" PATH=/usr/bin:/bin "$RUNNER_TEMP/graphit-install/graphit-model-server" relative-installation < /dev/null > model-startup.log 2>&1
           status=$?
           set -e
+          cat model-startup.log
           test "$status" -eq 1
           grep -F 'model child startup/service failed: InvalidInput' model-startup.log
       - name: Install complete local package on Windows
@@ -427,7 +429,8 @@ jobs:
           foreach ($file in @('graphit-model-server.exe', 'graphit-runtime/build.json')) {
             if (-not (Test-Path "$env:RUNNER_TEMP/graphit-install/$file" -PathType Leaf)) { throw "Missing installed $file" }
           }
-          $startup = & "$env:RUNNER_TEMP/graphit-install/graphit-model-server.exe" 2>&1 | Out-String
+          # A relative installation reaches the model-server entrypoint and fails before reading stdin.
+          $startup = & "$env:RUNNER_TEMP/graphit-install/graphit-model-server.exe" relative-installation 2>&1 | Out-String
           if ($LASTEXITCODE -ne 1 -or $startup -notlike '*model child startup/service failed: InvalidInput*') {
             throw "Packaged model-server did not reach its entrypoint: $startup"
           }
@@ -578,8 +581,9 @@ jobs:
           }
           trap cleanup EXIT
           docker volume create "$volume"
+          # Hermetic lifecycle: the local models (1.7 GB from Hugging Face) are not downloaded here.
           docker run -d --name "$name" --health-interval=1s --health-start-interval=1s \
-            --health-start-period=5s -p 127.0.0.1::8081 \
+            --health-start-period=5s -p 127.0.0.1::8081 -e GRAPHIT_MODELS__AUTO_DOWNLOAD=false \
             -v "$volume:/home/graphit/.graphit" graphit-code:release-validation
           for phase in first restart; do
             if [ "$phase" = restart ]; then docker start "$name"; fi

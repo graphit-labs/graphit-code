@@ -898,11 +898,7 @@ impl<'a> Client<'a> {
         refuse_role_context()?;
         original.check()?;
         let address = crate::source_entry::address(installation, original).await?;
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(io::Error::other)?;
+        let http = http_client()?;
         let connection = match mount {
             Mount::Catalog => {
                 crate::ast_source::connect_catalog(installation, address, &http, original, ())
@@ -975,14 +971,10 @@ pub(crate) async fn handler_call(
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let address = crate::source_entry::address(installation, original).await?;
-    let connection = crate::ast_source::connect_handlers(
-        installation,
-        address,
-        &crate::source_server::test_http_client(),
-        original,
-        (),
-    )
-    .await?;
+    // The production client: the caller's Original bounds the call, as for `call`.
+    let connection =
+        crate::ast_source::connect_handlers(installation, address, &http_client()?, original, ())
+            .await?;
     let client = Client {
         installation,
         original,
@@ -992,6 +984,15 @@ pub(crate) async fn handler_call(
     let result = client.call(tool, args).await;
     client.close().await;
     result
+}
+
+/// Loopback HTTP for Source calls; no timeout of its own, the caller's Original bounds each request.
+fn http_client() -> io::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(io::Error::other)
 }
 
 /// One call on a fresh connection.

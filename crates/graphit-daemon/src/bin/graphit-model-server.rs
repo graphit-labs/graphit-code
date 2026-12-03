@@ -4,7 +4,7 @@ use graphit_core::{
     startup_priority::{PriorityOutcome, lower_background_priority},
 };
 use graphit_daemon::{
-    model_child::{ChildOptions, serve_child},
+    model_child::{ChildOptions, STARTUP_FAILURE_PREFIX, serve_child},
     model_service::ModelServiceError,
 };
 use std::{io, path::PathBuf};
@@ -80,10 +80,7 @@ async fn run(root: PathBuf) -> std::process::ExitCode {
 }
 
 fn failure_message(error: &io::Error) -> String {
-    let message = format!(
-        "error: model service startup/service failed: {:?}",
-        error.kind()
-    );
+    let message = format!("{STARTUP_FAILURE_PREFIX}{:?}", error.kind());
     if let Some(model) = error
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<ModelServiceError>())
@@ -119,15 +116,13 @@ mod tests {
         ] {
             assert_eq!(
                 failure_message(&io::Error::other(cause)),
-                format!(
-                    "error: model service startup/service failed: Other; auth_store=\"{expected}\""
-                )
+                format!("model child startup/service failed: Other; auth_store=\"{expected}\"")
             );
         }
         let unknown = io::Error::other("private-bootstrap-cause-canary");
         assert_eq!(
             failure_message(&unknown),
-            "error: model service startup/service failed: Other"
+            "model child startup/service failed: Other"
         );
     }
 }

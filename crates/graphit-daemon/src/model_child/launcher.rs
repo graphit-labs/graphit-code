@@ -246,7 +246,7 @@ impl StartupDiagnostic {
         if line.contains(['\n', '\r']) {
             return None;
         }
-        line.strip_prefix("model child startup/service failed: ")
+        line.strip_prefix(super::STARTUP_FAILURE_PREFIX)
     }
     fn model_kind(&self) -> Option<ModelErrorKind> {
         self.io_kind()?;

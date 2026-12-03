@@ -2,6 +2,10 @@
 mod launcher;
 pub use launcher::{ChildLaunch, ChildProcessResult, ChildShutdown, ChildStartError, ModelChild};
 
+/// Prefix of graphit-model-server's single stderr line when startup or service fails, followed by
+/// the `io::ErrorKind` and optionally `; model="<ModelErrorKind>"`; the launcher classifies it.
+pub const STARTUP_FAILURE_PREFIX: &str = "model child startup/service failed: ";
+
 use crate::{model_service::*, model_transport::DisconnectTransport};
 use graphit_ai::{
     context::InferenceContext, embedding::EmbeddingLimits, model_manifest::ManifestLimits,
