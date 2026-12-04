@@ -29,8 +29,13 @@ Markdown is handled by [Knowledge](knowledge.md), not the code graph.
    target directory is kept per project and version, so it never leaks between projects. C and C++
    also receive the project's host path (`GRAPHIT_SCIP_HOST_ROOT`), so host paths in
    `compile_commands.json` resolve inside the container.
-2. **Built-in parsers.** Otherwise, or when Docker or the image is unavailable, Graphit uses its
-   Tree-sitter and ANTLR parsers.
+   With `ast.scip.<family>.command` set (global, environment or command line), the daemon runs
+   that local executable for the family instead of its image: the image's own entrypoint, in an
+   environment that already holds the family's toolchain, such as a container derived from the
+   image. It gets a copy of the project, so it needs no overlay, no privileges and no Docker
+   ([SCIP without Docker](indexing-workers.md#scip-without-docker)).
+2. **Built-in parsers.** Otherwise, or when Docker, the image or the local command is
+   unavailable or fails, Graphit uses its Tree-sitter and ANTLR parsers.
 
 `GRAPHIT_AST_SCIP_PULL_POLICY` controls image pulls: `always` (default), `missing` or `never`.
 

@@ -11,8 +11,10 @@
 //! the worker's own token ([`git`]). Each repository has a bare clone in the worker's cache
 //! ([`cache`]). An `index` job indexes a checkout of the job's commit, on its branch, with
 //! the daemon's own pipeline in an isolated installation and publishes with the job's token
-//! ([`index_run`]), like the client on a developer's machine: the Graphit SCIP images
-//! through Docker when the worker has it, otherwise (or when an image fails) the native AST.
+//! ([`index_run`]), like the client on a developer's machine: a family's local SCIP command
+//! (`ast.scip.<family>.command`, for workers without Docker such as ECS Fargate), else the
+//! Graphit SCIP images through Docker when the worker has it, otherwise (or when SCIP fails)
+//! the native AST.
 mod broker;
 mod cache;
 pub mod git;
@@ -155,6 +157,9 @@ pub struct WorkerSettings {
     pub cache: CacheLimits,
     pub https: Option<HttpsSettings>,
     pub ca_file: Option<PathBuf>,
+    /// The worker's local SCIP commands (`ast.scip.<family>.command`, from its environment or
+    /// its own configuration), which each job installation gets: SCIP without Docker.
+    pub scip_commands: Vec<(ConfigKey, PathBuf)>,
 }
 
 /// `indexing.https.*`: one token, sent only to `hosts`.
@@ -264,6 +269,7 @@ impl WorkerSettings {
             },
             ca_file: text(config, "indexing.https.ca_file")?.map(path),
             https,
+            scip_commands: scip_commands(config)?,
         };
         Ok(Some(settings))
     }
@@ -310,6 +316,25 @@ impl WorkerSettings {
         }
         Ok(())
     }
+}
+
+/// `ast.scip.<family>.command` as set for this process: absolute paths, never a project's.
+fn scip_commands(config: &ConfigSnapshot) -> io::Result<Vec<(ConfigKey, PathBuf)>> {
+    let mut commands = Vec::new();
+    for key in crate::scip_command_keys() {
+        let key = key?;
+        if let Some(command) = text(config, key.as_str())? {
+            let command = PathBuf::from(command);
+            if !command.is_absolute() {
+                return Err(invalid(format!(
+                    "{} must be an absolute path",
+                    key.as_str()
+                )));
+            }
+            commands.push((key, command));
+        }
+    }
+    Ok(commands)
 }
 
 /// The installation's Broker sign-in with a service credential (`graphit login

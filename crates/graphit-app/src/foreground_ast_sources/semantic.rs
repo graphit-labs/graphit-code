@@ -291,9 +291,10 @@ impl ForegroundAstSources {
                 compiler_families.entry(family.clone()).or_default().insert(path.clone());
             }
             let mut restored_files = BTreeMap::new();
-            let compiler_available = self.scip.docker_command(project.root()).is_ok();
-            // Only unfinished compiler work participates. Missing Docker does
-            // not read prepared payloads or expand an ordinary syntax delta.
+            let compiler_available = self.scip.any_available(&config, project.root())?;
+            // Only unfinished compiler work participates. A compiler that cannot run (no
+            // local command, no Docker) does not read prepared payloads or expand an
+            // ordinary syntax delta.
             if compiler_available {
                 let index = progressive.capture_index().await?;
 
@@ -303,7 +304,8 @@ impl ForegroundAstSources {
                     if compiler_restore_scope.as_ref().is_some_and(|roots| !roots.iter().any(|root| {
                         Path::new(&observation.path).starts_with(Path::new(root))
                     })) { continue; }
-                    if let Some(compiler) = profiles.selected_scip_compiler(Path::new(&observation.path), original)? {
+                    if let Some(compiler) = profiles.selected_scip_compiler(Path::new(&observation.path), original)?
+                        && self.scip.available(&compiler, &config, project.root())? {
                         // A pending parser snapshot belongs to its selected compiler.
                         // Configuration changes must reparse, not replay another producer.
                         let image = compiler.image(&config)?;

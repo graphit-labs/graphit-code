@@ -1,4 +1,6 @@
-//! Selected SCIP Docker images, with the Process SDK retaining cleanup owners.
+//! Selected SCIP compilers: the Graphit SCIP images through Docker, with the Process SDK
+//! retaining cleanup owners, or a family's local command (`ast.scip.<family>.command`), the
+//! same image entrypoint run directly, without Docker, overlay or privileges.
 use super::*;
 use graphit_ast::{
     scip::AstScipError,
@@ -57,9 +59,37 @@ impl ScipCompiler {
     fn label(&self) -> &str {
         self.family().map_or("custom", ScipFamily::as_str)
     }
+    /// The family's local command, `ast.scip.<family>.command`: an absolute path, run instead
+    /// of the family's image. Custom images always run through Docker.
+    pub fn local_command(&self, config: &ConfigSnapshot) -> io::Result<Option<PathBuf>> {
+        let Some(family) = self.family() else {
+            return Ok(None);
+        };
+        let key = family.command_key()?;
+        let Some(command) = config.get::<String>(&key)? else {
+            return Ok(None);
+        };
+        let command = command.trim();
+        if command.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(command);
+        if !path.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} must be an absolute path", key.as_str()),
+            ));
+        }
+        Ok(Some(path))
+    }
+    /// The producer identity recorded with each compiled file: the Docker image reference, or
+    /// `local:<family>:<command>` for a local command, so changing either reparses.
     pub fn image(&self, config: &ConfigSnapshot) -> io::Result<String> {
         if let Self::CustomImage(image) = self {
             return Ok(image.clone());
+        }
+        if let Some(command) = self.local_command(config)? {
+            return Ok(format!("local:{}:{}", self.label(), command.display()));
         }
         let key = ConfigKey::new("ast.scip.version")?;
         let version = config.get::<String>(&key)?.unwrap_or_else(|| "v1".into());
@@ -132,6 +162,22 @@ const NATIVE_EXTENSIONS: &[(ScipFamily, &[&str])] = &[
     (ScipFamily::Php, &[".php"]),
 ];
 impl ScipFamily {
+    pub const ALL: [Self; 10] = [
+        Self::Go,
+        Self::TypeScript,
+        Self::Python,
+        Self::Java,
+        Self::Clang,
+        Self::Dotnet,
+        Self::Rust,
+        Self::Ruby,
+        Self::Dart,
+        Self::Php,
+    ];
+    /// `ast.scip.<family>.command` (see [`ScipCompiler::local_command`]).
+    pub fn command_key(self) -> io::Result<ConfigKey> {
+        ConfigKey::new(&format!("ast.scip.{}.command", self.as_str()))
+    }
     pub fn native_extensions() -> impl Iterator<Item = &'static str> {
         NATIVE_EXTENSIONS
             .iter()
@@ -326,6 +372,24 @@ impl ScipService {
             .map(|(_, value)| value);
         which::which_in("docker", path, root)
     }
+    /// Whether `compiler` can run here: its local command is set, or `docker` is on `PATH`.
+    pub fn available(
+        &self,
+        compiler: &ScipCompiler,
+        config: &ConfigSnapshot,
+        root: &Path,
+    ) -> io::Result<bool> {
+        Ok(compiler.local_command(config)?.is_some() || self.docker_command(root).is_ok())
+    }
+    /// Whether any compiler can run here.
+    pub fn any_available(&self, config: &ConfigSnapshot, root: &Path) -> io::Result<bool> {
+        for family in ScipFamily::ALL {
+            if ScipCompiler::from(family).local_command(config)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(self.docker_command(root).is_ok())
+    }
     pub fn new(
         environment: Vec<(OsString, OsString)>,
         brand: &graphit_core::brand::Brand,
@@ -403,6 +467,20 @@ impl ScipService {
                 io::ErrorKind::WouldBlock,
                 "AST SCIP cleanup remains pending",
             ));
+        }
+        if let Some(command) = compiler.local_command(config)? {
+            let directory = compiler.cache_directory(installation, &image)?;
+            return self
+                .index_local(
+                    &compiler,
+                    &command,
+                    &directory,
+                    project,
+                    &operation,
+                    cancellation,
+                    guard,
+                )
+                .await;
         }
         let docker = match self.docker_command(project.root()) {
             Ok(path) => path,
@@ -482,7 +560,15 @@ impl ScipService {
             cwd: project.root().to_owned(),
             output,
         });
-        let result = self.run(docker, args, project.root(), original).await;
+        let result = self
+            .run(
+                docker,
+                args,
+                project.root(),
+                self.environment.clone(),
+                original,
+            )
+            .await;
         // Cancellation/deadline ends compilation, but is not a cancellation of cleanup.
         let cleanup_cancel = Cancellation::default();
         let cleanup = policy
@@ -498,11 +584,148 @@ impl ScipService {
             .container
             .take()
             .expect("owned container until removal");
+        self.finish(
+            &compiler,
+            result,
+            container.output,
+            &operation,
+            cancellation,
+            guard,
+        )
+    }
+
+    /// The local command: the image entrypoint's contract without a container. The source is
+    /// copied into a fresh workspace (the command writes nothing into the project), the
+    /// command runs as the daemon's user with the caches, project state and output given by
+    /// `GRAPHIT_SCIP_*_DIR`, and a command that is missing, cannot start or fails leaves the
+    /// native AST in place, like a failed image.
+    #[allow(clippy::too_many_arguments)]
+    async fn index_local(
+        &self,
+        compiler: &ScipCompiler,
+        command: &Path,
+        directory: &Path,
+        project: &ProjectContext,
+        operation: &graphit_hub::policy::RequestContext<'_>,
+        cancellation: &Cancellation,
+        guard: &impl Fn() -> io::Result<()>,
+    ) -> io::Result<Option<ScipOutput>> {
+        let original = operation.snapshot();
+        if !command.is_file() {
+            operation.check()?;
+            guard()?;
+            eprintln!(
+                "AST SCIP {} unavailable: local command {} is not a file",
+                compiler.label(),
+                command.display()
+            );
+            return Ok(None);
+        }
+        let cache = directory.join("cache");
+        std::fs::create_dir_all(&cache)?;
+        let project_directory = project_state(directory, project);
+        std::fs::create_dir_all(&project_directory)?;
+        let output = tempfile::Builder::new()
+            .prefix("output-")
+            .tempdir_in(directory)?;
+        let workspace = tempfile::Builder::new()
+            .prefix("workspace-")
+            .tempdir_in(directory)?;
+        let family = compiler.family().ok_or(io::ErrorKind::InvalidInput)?;
+        let timeout = original
+            .required_deadline()?
+            .checked_duration_since(Instant::now())
+            .ok_or(io::ErrorKind::TimedOut)?
+            .as_millis()
+            .max(1);
+        // The daemon's environment, with the contract's own variables set here only.
+        let mut environment: Vec<(OsString, OsString)> = self
+            .environment
+            .iter()
+            .filter(|(key, _)| {
+                !key.to_str()
+                    .is_some_and(|key| key.starts_with("GRAPHIT_SCIP_"))
+            })
+            .cloned()
+            .collect();
+        environment.extend([
+            ("GRAPHIT_SCIP_FAMILY".into(), family.as_str().into()),
+            ("GRAPHIT_SCIP_WORKSPACE".into(), "copy".into()),
+            ("GRAPHIT_SCIP_SOURCE_DIR".into(), project.root().into()),
+            ("GRAPHIT_SCIP_WORKSPACE_DIR".into(), workspace.path().into()),
+            ("GRAPHIT_SCIP_CACHE_DIR".into(), cache.into()),
+            ("GRAPHIT_SCIP_PROJECT_DIR".into(), project_directory.into()),
+            ("GRAPHIT_SCIP_OUTPUT_DIR".into(), output.path().into()),
+            ("GRAPHIT_SCIP_TIMEOUT_MS".into(), timeout.to_string().into()),
+        ]);
+        if family == ScipFamily::Clang {
+            // scip-clang translates the project's paths in compile_commands.json to the copy.
+            environment.push(("GRAPHIT_SCIP_HOST_ROOT".into(), project.root().into()));
+        }
+        guard()?;
+        eprintln!(
+            "AST SCIP {}: local command {}",
+            compiler.label(),
+            command.display()
+        );
+        let result = self
+            .run(
+                command.to_owned(),
+                Vec::new(),
+                workspace.path(),
+                environment,
+                original,
+            )
+            .await;
+        // The copy is the command's scratch space: never kept, whatever the outcome.
+        let workspace_path = workspace.path().to_owned();
+        if let Err(error) = workspace.close() {
+            eprintln!(
+                "AST SCIP {}: workspace {} not removed: {error}",
+                compiler.label(),
+                workspace_path.display()
+            );
+        }
+        if let Err(error) = &result
+            && let Some(failure) = error
+                .get_ref()
+                .and_then(|cause| cause.downcast_ref::<graphit_process::Failure>())
+            && matches!(
+                failure.reason,
+                graphit_process::Reason::Invalid(_)
+                    | graphit_process::Reason::Io(graphit_process::Stage::Spawn, _)
+            )
+        {
+            operation.check()?;
+            guard()?;
+            eprintln!(
+                "AST SCIP {} unavailable: local command {} did not start: {:?}",
+                compiler.label(),
+                command.display(),
+                failure.reason
+            );
+            return Ok(None);
+        }
+        self.finish(compiler, result, output, operation, cancellation, guard)
+    }
+
+    /// The compiler's outcome: an index to import, unavailability (the native AST stays),
+    /// or an error for the caller's own deadline, cancellation and authority.
+    fn finish(
+        &self,
+        compiler: &ScipCompiler,
+        result: io::Result<graphit_process::Outcome>,
+        output: tempfile::TempDir,
+        operation: &graphit_hub::policy::RequestContext<'_>,
+        cancellation: &Cancellation,
+        guard: &impl Fn() -> io::Result<()>,
+    ) -> io::Result<Option<ScipOutput>> {
+        let original = operation.snapshot();
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(error) => {
                 // Only the compiler's derived budget may become unavailability.
-                // Container removal and the process have already completed;
+                // The process (and any container) has already completed;
                 // the caller's Original and authority must still permit fallback.
                 if let Some(failure) = completed_compiler_deadline(&error, original) {
                     guard()?;
@@ -543,7 +766,7 @@ impl ScipService {
             );
             return Ok(None);
         }
-        match open_index_output(container.output.path(), original) {
+        match open_index_output(output.path(), original) {
             Ok(file) => {
                 let bytes = file.metadata()?.len();
                 if bytes == 0 {
@@ -567,15 +790,14 @@ impl ScipService {
         }
         operation.check()?;
         guard()?;
-        Ok(Some(ScipOutput {
-            directory: container.output,
-        }))
+        Ok(Some(ScipOutput { directory: output }))
     }
     async fn run(
         &self,
         program: PathBuf,
         args: Vec<OsString>,
         cwd: &Path,
+        environment: Vec<(OsString, OsString)>,
         original: &Arc<SnapshotContext>,
     ) -> io::Result<graphit_process::Outcome> {
         let result = graphit_process::run(
@@ -583,7 +805,7 @@ impl ScipService {
                 program,
                 args,
                 cwd: cwd.to_owned(),
-                environment: self.environment.clone(),
+                environment,
                 stdin: None,
                 limits: graphit_process::Limits {
                     stdin_bytes: 0,
@@ -633,6 +855,7 @@ impl ScipService {
                     "{{.ID}}".into(),
                 ],
                 &cwd,
+                self.environment.clone(),
                 original,
             )
             .await?;
@@ -656,6 +879,7 @@ impl ScipService {
                 docker,
                 vec!["rm".into(), "--force".into(), id.into()],
                 &cwd,
+                self.environment.clone(),
                 original,
             )
             .await?;
@@ -1912,6 +2136,518 @@ esac
             "cleanup must run after job cancellation"
         );
         service.shutdown(&policy).await.unwrap();
+    }
+
+    fn local_fixture(
+        commands: &[(ScipFamily, &Path)],
+    ) -> (
+        tempfile::TempDir,
+        InstallationPaths,
+        ProjectPaths,
+        ConfigSnapshot,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let installation = InstallationPaths::resolve(
+            Brand::default(),
+            temp.path(),
+            None,
+            Some(&temp.path().join("installation")),
+        )
+        .unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("main.go"), "package main\n").unwrap();
+        let project = ProjectPaths::at(&root, &installation).unwrap();
+        let config = ConfigSnapshot::new(
+            installation.brand(),
+            [graphit_core::config::ConfigDocument::new(
+                installation.brand(),
+                graphit_core::config::ConfigSource::Global,
+                commands.iter().map(|(family, command)| {
+                    (
+                        family.command_key().unwrap(),
+                        serde_json::json!(command.to_str().unwrap()),
+                    )
+                }),
+            )
+            .unwrap()],
+        )
+        .unwrap();
+        (temp, installation, project, config)
+    }
+
+    #[test]
+    fn local_command_is_a_per_family_absolute_path_and_its_own_producer() {
+        let command = std::env::current_exe().unwrap();
+        let (_temp, _, _, config) = local_fixture(&[(ScipFamily::Go, &command)]);
+        assert_eq!(
+            ScipFamily::Go.command_key().unwrap().as_str(),
+            "ast.scip.go.command"
+        );
+        assert_eq!(
+            ScipFamily::TypeScript
+                .command_key()
+                .unwrap()
+                .environment_variable(&Brand::default()),
+            "GRAPHIT_AST__SCIP__TYPESCRIPT__COMMAND"
+        );
+        let go = ScipCompiler::from(ScipFamily::Go);
+        assert_eq!(go.local_command(&config).unwrap(), Some(command.clone()));
+        assert_eq!(
+            go.image(&config).unwrap(),
+            format!("local:go:{}", command.display())
+        );
+        // Other families and custom images keep their Docker images.
+        let rust = ScipCompiler::from(ScipFamily::Rust);
+        assert_eq!(rust.local_command(&config).unwrap(), None);
+        assert_eq!(
+            rust.image(&config).unwrap(),
+            "ghcr.io/graphit-labs/graphit-scip-rust:v1"
+        );
+        let custom = ScipCompiler::CustomImage("registry.example/scip-go:1".into());
+        assert_eq!(custom.local_command(&config).unwrap(), None);
+        assert_eq!(custom.image(&config).unwrap(), "registry.example/scip-go:1");
+        for (value, expected) in [("", None), ("  ", None)] {
+            let blank = ConfigSnapshot::new(
+                &Brand::default(),
+                [graphit_core::config::ConfigDocument::new(
+                    &Brand::default(),
+                    graphit_core::config::ConfigSource::Environment,
+                    [(
+                        ScipFamily::Go.command_key().unwrap(),
+                        serde_json::json!(value),
+                    )],
+                )
+                .unwrap()],
+            )
+            .unwrap();
+            assert_eq!(go.local_command(&blank).unwrap(), expected);
+        }
+        let relative = ConfigSnapshot::new(
+            &Brand::default(),
+            [graphit_core::config::ConfigDocument::new(
+                &Brand::default(),
+                graphit_core::config::ConfigSource::Global,
+                [(
+                    ScipFamily::Go.command_key().unwrap(),
+                    serde_json::json!("bin/graphit-scip-index"),
+                )],
+            )
+            .unwrap()],
+        )
+        .unwrap();
+        let error = go.local_command(&relative).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("ast.scip.go.command"));
+    }
+
+    // Portable: a command that is not there leaves the native AST, without Docker.
+    #[tokio::test]
+    async fn missing_local_command_falls_back_to_native_without_docker() {
+        let missing = std::env::temp_dir()
+            .join("graphit-missing-scip")
+            .join(format!(
+                "graphit-scip-index{}",
+                std::env::consts::EXE_SUFFIX
+            ));
+        let (temp, installation, project, config) = local_fixture(&[(ScipFamily::Go, &missing)]);
+        let policy = HubResourcePolicy::resolve(&config).unwrap();
+        let service = ScipService::new(
+            vec![(
+                "PATH".into(),
+                temp.path().join("no-docker").into_os_string(),
+            )],
+            installation.brand(),
+        )
+        .unwrap();
+        assert!(
+            service
+                .available(&ScipFamily::Go.into(), &config, project.root())
+                .unwrap()
+        );
+        assert!(
+            !service
+                .available(&ScipFamily::Rust.into(), &config, project.root())
+                .unwrap()
+        );
+        assert!(service.any_available(&config, project.root()).unwrap());
+        let output = service
+            .index(
+                ScipFamily::Go,
+                &context(&project, "main"),
+                &installation,
+                &config,
+                &policy,
+                &Cancellation::default(),
+                &|| Ok(()),
+            )
+            .await
+            .unwrap();
+        assert!(output.is_none());
+        let none = ConfigSnapshot::new(installation.brand(), []).unwrap();
+        assert!(!service.any_available(&none, project.root()).unwrap());
+        service.shutdown(&policy).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    fn local_command(directory: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let command = directory.join("graphit-scip-index");
+        std::fs::write(
+            &command,
+            r#"#!/bin/sh
+family=$GRAPHIT_SCIP_FAMILY
+/usr/bin/env > "$SCIP_TEST_DIR/env-$family"
+pwd > "$SCIP_TEST_DIR/cwd-$family"
+printf '%s' "$#" > "$SCIP_TEST_DIR/argc-$family"
+: > "$GRAPHIT_SCIP_WORKSPACE_DIR/written-by-indexer"
+: > "$GRAPHIT_SCIP_PROJECT_DIR/state-$family"
+IFS= read -r mode < "$SCIP_TEST_DIR/mode" || mode=ok
+case "$mode" in
+exit) printf 'local failure\n' >&2; exit 23 ;;
+missing) exit 0 ;;
+empty) : > "$GRAPHIT_SCIP_OUTPUT_DIR/index.scip" ;;
+*) printf 'local %s output' "$family" > "$GRAPHIT_SCIP_OUTPUT_DIR/index.scip" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Docker on PATH records any call: local families must never reach it.
+        let docker = directory.join("docker");
+        std::fs::write(
+            &docker,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$SCIP_TEST_DIR/docker-calls\"\nexit 91\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        command
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_commands_run_every_family_with_the_image_contract_and_no_docker() {
+        let bin = tempfile::tempdir().unwrap();
+        let command = local_command(bin.path());
+        let commands = ScipFamily::ALL.map(|family| (family, command.as_path()));
+        let (temp, installation, project, config) = local_fixture(&commands);
+        let policy = HubResourcePolicy::resolve(&config).unwrap();
+        std::fs::write(bin.path().join("mode"), "ok\n").unwrap();
+        let service = ScipService::new(
+            vec![
+                ("PATH".into(), bin.path().as_os_str().to_owned()),
+                ("SCIP_TEST_DIR".into(), bin.path().as_os_str().to_owned()),
+                // The contract's variables come from the daemon only.
+                ("GRAPHIT_SCIP_UID".into(), "0".into()),
+                ("GRAPHIT_SCIP_OVERLAY".into(), "1".into()),
+            ],
+            installation.brand(),
+        )
+        .unwrap();
+        let context = context(&project, "main");
+        for family in ScipFamily::ALL {
+            let output = service
+                .index(
+                    family,
+                    &context,
+                    &installation,
+                    &config,
+                    &policy,
+                    &Cancellation::default(),
+                    &|| Ok(()),
+                )
+                .await
+                .unwrap()
+                .expect("local compiler output");
+            assert_eq!(
+                std::fs::read_to_string(output.directory.path().join("index.scip")).unwrap(),
+                format!("local {} output", family.as_str())
+            );
+            let env = std::fs::read_to_string(bin.path().join(format!("env-{}", family.as_str())))
+                .unwrap();
+            let var = |name: &str| {
+                env.lines()
+                    .find_map(|line| line.strip_prefix(&format!("{name}=")))
+                    .map(str::to_owned)
+            };
+            let directory = installation
+                .global_path(&["cache", "scip", family.as_str()])
+                .unwrap();
+            assert_eq!(var("GRAPHIT_SCIP_FAMILY").unwrap(), family.as_str());
+            assert_eq!(var("GRAPHIT_SCIP_WORKSPACE").unwrap(), "copy");
+            assert_eq!(
+                Path::new(&var("GRAPHIT_SCIP_SOURCE_DIR").unwrap()),
+                project.root()
+            );
+            assert_eq!(
+                Path::new(&var("GRAPHIT_SCIP_CACHE_DIR").unwrap()),
+                directory.join("cache")
+            );
+            assert_eq!(
+                Path::new(&var("GRAPHIT_SCIP_PROJECT_DIR").unwrap()),
+                project_state(&directory, &context)
+            );
+            assert_eq!(
+                Path::new(&var("GRAPHIT_SCIP_OUTPUT_DIR").unwrap()),
+                output.directory.path()
+            );
+            assert!(
+                var("GRAPHIT_SCIP_TIMEOUT_MS")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+                    > 0
+            );
+            assert_eq!(var("SCIP_TEST_DIR").unwrap(), bin.path().to_str().unwrap());
+            // No overlay, no identity switch, no inherited contract variables.
+            assert!(var("GRAPHIT_SCIP_OVERLAY").is_none());
+            assert!(var("GRAPHIT_SCIP_UID").is_none());
+            assert_eq!(
+                var("GRAPHIT_SCIP_HOST_ROOT").as_deref().map(Path::new),
+                (family == ScipFamily::Clang).then_some(project.root())
+            );
+            // The command ran in its own workspace, which is gone; the project is untouched.
+            let workspace = PathBuf::from(var("GRAPHIT_SCIP_WORKSPACE_DIR").unwrap());
+            assert_eq!(
+                Path::new(
+                    std::fs::read_to_string(bin.path().join(format!("cwd-{}", family.as_str())))
+                        .unwrap()
+                        .trim()
+                ),
+                workspace
+            );
+            assert!(workspace.starts_with(&directory));
+            assert!(!workspace.exists());
+            assert_eq!(
+                std::fs::read_to_string(bin.path().join(format!("argc-{}", family.as_str())))
+                    .unwrap(),
+                "0"
+            );
+            assert!(
+                project_state(&directory, &context)
+                    .join(format!("state-{}", family.as_str()))
+                    .is_file()
+            );
+            assert!(service.state.lock().await.container.is_none());
+        }
+        assert_eq!(
+            std::fs::read_dir(project.root()).unwrap().count(),
+            1,
+            "only main.go: nothing was written into the project"
+        );
+        assert!(!bin.path().join("docker-calls").exists());
+        drop(temp);
+        service.shutdown(&policy).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failing_local_command_falls_back_to_native_like_a_failed_image() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let command = local_command(bin.path());
+        let (_temp, installation, project, config) = local_fixture(&[(ScipFamily::Go, &command)]);
+        let policy = HubResourcePolicy::resolve(&config).unwrap();
+        let service = ScipService::new(
+            vec![
+                ("PATH".into(), bin.path().as_os_str().to_owned()),
+                ("SCIP_TEST_DIR".into(), bin.path().as_os_str().to_owned()),
+            ],
+            installation.brand(),
+        )
+        .unwrap();
+        let context = context(&project, "main");
+        let cancellation = Cancellation::default();
+        let guard = || Ok(());
+        let index = || {
+            service.index(
+                ScipFamily::Go,
+                &context,
+                &installation,
+                &config,
+                &policy,
+                &cancellation,
+                &guard,
+            )
+        };
+        for mode in ["exit", "missing"] {
+            std::fs::write(bin.path().join("mode"), format!("{mode}\n")).unwrap();
+            assert!(index().await.unwrap().is_none(), "{mode}");
+        }
+        // An empty index is invalid output, as from an image.
+        std::fs::write(bin.path().join("mode"), "empty\n").unwrap();
+        assert_eq!(
+            index().await.err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+        // A command that cannot start is unavailable too.
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(bin.path().join("mode"), "ok\n").unwrap();
+        assert!(index().await.unwrap().is_none());
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(index().await.unwrap().is_some());
+        // Workspaces and failed outputs are never left behind.
+        let directory = installation.global_path(&["cache", "scip", "go"]).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("workspace-") || name.starts_with("output-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert!(!bin.path().join("docker-calls").exists());
+        service.shutdown(&policy).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_local_command_is_stopped_and_never_becomes_fallback() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let command = bin.path().join("graphit-scip-index");
+        std::fs::write(
+            &command,
+            "#!/bin/sh\n: > \"$SCIP_TEST_DIR/started\"\ntrap 'exit 130' TERM INT\nwhile :; do /bin/sleep 0.05; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (_temp, installation, project, config) = local_fixture(&[(ScipFamily::Go, &command)]);
+        let policy = HubResourcePolicy::resolve(&config).unwrap();
+        let service = ScipService::new(
+            vec![("SCIP_TEST_DIR".into(), bin.path().as_os_str().to_owned())],
+            installation.brand(),
+        )
+        .unwrap();
+        let cancellation = Cancellation::default();
+        let stop = cancellation.clone();
+        let marker = bin.path().join("started");
+        let stopper = tokio::spawn(async move {
+            let started = tokio::time::timeout(Duration::from_secs(5), async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok();
+            stop.cancel();
+            started
+        });
+        let result = service
+            .index(
+                ScipFamily::Go,
+                &context(&project, "main"),
+                &installation,
+                &config,
+                &policy,
+                &cancellation,
+                &|| Ok(()),
+            )
+            .await;
+        assert!(stopper.await.unwrap());
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::Interrupted);
+        service.shutdown(&policy).await.unwrap();
+    }
+
+    /// A local command for one family leaves every other family's Docker run as it was.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_commands_leave_the_docker_path_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let docker = temp.path().join("docker");
+        std::fs::write(
+            &docker,
+            r#"#!/bin/sh
+case "$1" in
+run)
+  printf '%s\n' "$@" > "$SCIP_TEST_DIR/argv"
+  for arg in "$@"; do
+    case "$arg" in
+      'type=bind,"source='*',target=/output')
+        output=${arg#type=bind,\"source=}; output=${output%\",target=/output}
+        printf 'docker output' > "$output/index.scip" ;;
+    esac
+  done ;;
+ps) ;;
+*) exit 91 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let installation = InstallationPaths::resolve(
+            Brand::default(),
+            temp.path(),
+            None,
+            Some(&temp.path().join("installation")),
+        )
+        .unwrap();
+        let project = ProjectPaths::at(temp.path(), &installation).unwrap();
+        let context = context(&project, "main");
+        let environment = vec![
+            ("PATH".into(), temp.path().as_os_str().to_owned()),
+            ("SCIP_TEST_DIR".into(), temp.path().as_os_str().to_owned()),
+        ];
+        let mut runs = Vec::new();
+        for commands in [false, true] {
+            let config = ConfigSnapshot::new(
+                installation.brand(),
+                commands.then(|| {
+                    graphit_core::config::ConfigDocument::new(
+                        installation.brand(),
+                        graphit_core::config::ConfigSource::Global,
+                        [ScipFamily::Go, ScipFamily::TypeScript].map(|family| {
+                            (
+                                family.command_key().unwrap(),
+                                serde_json::json!("/opt/graphit-scip/graphit-scip-index"),
+                            )
+                        }),
+                    )
+                    .unwrap()
+                }),
+            )
+            .unwrap();
+            let policy = HubResourcePolicy::resolve(&config).unwrap();
+            let service = ScipService::new(environment.clone(), installation.brand()).unwrap();
+            let mut argv = Vec::new();
+            for compiler in [
+                ScipCompiler::from(ScipFamily::Rust),
+                ScipCompiler::CustomImage("registry.example/scip-go:1".into()),
+            ] {
+                let output = service
+                    .index(
+                        compiler,
+                        &context,
+                        &installation,
+                        &config,
+                        &policy,
+                        &Cancellation::default(),
+                        &|| Ok(()),
+                    )
+                    .await
+                    .unwrap()
+                    .expect("docker output");
+                let args = std::fs::read_to_string(temp.path().join("argv")).unwrap();
+                // Output directories and container names are unique per run.
+                let output = output.directory.path().to_str().unwrap().to_owned();
+                let name = output.rsplit('/').next().unwrap().to_owned();
+                argv.push(args.replace(&output, "OUTPUT").replace(&name, "NAME"));
+            }
+            assert!(argv[0].contains("--cap-add=SYS_ADMIN\n"));
+            assert!(argv[0].contains("GRAPHIT_SCIP_OVERLAY=1\n"));
+            assert!(!argv.concat().contains("GRAPHIT_SCIP_WORKSPACE"));
+            runs.push(
+                argv.into_iter()
+                    .map(|args| {
+                        args.lines()
+                            .filter(|line| !line.starts_with("GRAPHIT_SCIP_TIMEOUT_MS="))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            service.shutdown(&policy).await.unwrap();
+        }
+        assert_eq!(runs[0], runs[1]);
     }
 }
 

@@ -70,6 +70,14 @@ impl ConfigKey {
             .expect("validated key produces a valid environment suffix")
     }
 
+    /// `ast.scip.<family>.command`: an executable this machine runs, so never a project's.
+    pub fn is_scip_command(&self) -> bool {
+        self.as_str()
+            .strip_prefix("ast.scip.")
+            .and_then(|rest| rest.strip_suffix(".command"))
+            .is_some_and(|family| !family.is_empty() && !family.contains('.'))
+    }
+
     pub fn is_secret(&self) -> bool {
         SECRET_KEYS.contains(&self.as_str())
     }
@@ -80,6 +88,7 @@ impl ConfigKey {
                 self.as_str(),
                 "unit.id" | "ai.cli" | "models.embedding.id" | "models.rerank.id"
             )
+            || self.is_scip_command()
         {
             Policy::Installation
         } else if self.as_str() == "modules.daemon_ui" {

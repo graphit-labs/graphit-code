@@ -287,8 +287,9 @@ indexing.work_dir/            (default <installation>/indexing)
   (it never appears in the Broker's inventory or Now), so Knowledge and AST embeddings go
   through the Broker's `/v1/embeddings` when its discovery document advertises embeddings;
   without them the job indexes without vectors and reports `"embeddings":"none"`. The job
-  daemon's `PATH` holds `git`, `graphit` and, when the worker's Docker answers, `docker`, so
-  it runs SCIP like a client ([SCIP](#scip)); task, memory, agent, hooks and Dream modules are
+  daemon's `PATH` holds `git`, `graphit` and, when the worker's Docker answers, `docker`, and
+  its configuration holds the worker's local SCIP commands, so it runs SCIP like a client
+  ([SCIP](#scip)); task, memory, agent, hooks and Dream modules are
   off. When indexing is done the worker checks the branch head again, then publishes Knowledge
   and AST with the job token, copies the default branch's snapshot to `branch/default`, and
   applies retention.
@@ -299,7 +300,9 @@ indexing.work_dir/            (default <installation>/indexing)
   `modules.*` other than `ast`, `knowledge` and `embedding` (the job runs no Task, Memory,
   agents, hooks, sync or Dream and always publishes), `agent`, `agents.*`, `ai.*`, `mcp.*`
   (the job's loopback listener), `broker.*` (its Broker sign-in and presence), and `daemon.*`
-  and `indexing.*` (a job daemon starts no local model servers and is never a worker).
+  and `indexing.*` (a job daemon starts no local model servers and is never a worker). It also
+  drops `ast.scip.<family>.command`: a local SCIP command is the worker's executable, so a
+  project can never choose one.
 - **`retire` and `prune` jobs** start a job daemon on an empty directory with the job token and
   edit the two catalogues through it (and `branch/default`'s for the default branch); nothing
   is fetched.
@@ -319,9 +322,9 @@ indexing.work_dir/            (default <installation>/indexing)
 ## SCIP
 
 A worker indexes exactly like the Graphit client on a developer's machine, with the same code:
-when Docker is available, the SCIP images first, and Graphit's native AST (Tree-sitter or
-ANTLR) when Docker or an image is unavailable or an indexer fails. The job still succeeds
-without SCIP.
+SCIP first, through a family's local command ([SCIP without Docker](#scip-without-docker)) or,
+when Docker is available, the SCIP images, and Graphit's native AST (Tree-sitter or ANTLR) when
+neither is available or an indexer fails. The job still succeeds without SCIP.
 
 - **Docker.** Before each index job the worker asks its `docker` for the server version. When
   it answers, `docker` joins the job daemon's `PATH`, with the worker's `DOCKER_HOST` and
@@ -337,8 +340,89 @@ without SCIP.
   daemon: `GRAPHIT_AST_SCIP_PULL_POLICY` (`always`, the default, `missing` or `never`) and
   `GRAPHIT_AST__SCIP__IMAGE_REPOSITORY` / `GRAPHIT_AST__SCIP__VERSION` for a mirror of the images.
 
-The job log in the console lists each SCIP run (`AST SCIP …` lines): the image, the index size,
-or why the job fell back to the native AST.
+The job log in the console lists each SCIP run (`AST SCIP …` lines): the image or local
+command, the index size, or why the job fell back to the native AST.
+
+### SCIP without Docker
+
+Where a worker cannot run Docker, for example on ECS Fargate (no Docker daemon, no privileges),
+it runs the SCIP indexer as a **local command**: each Graphit SCIP image's own entrypoint,
+`/usr/local/bin/graphit-scip-index`, inside a worker image that already holds that family's
+toolchain. Set one command per family, as an absolute path, in the worker's environment (or its
+own global configuration):
+
+```bash
+GRAPHIT_AST__SCIP__GO__COMMAND=/usr/local/bin/graphit-scip-index
+GRAPHIT_AST__SCIP__TYPESCRIPT__COMMAND=/usr/local/bin/graphit-scip-index
+```
+
+The worker puts them in every job installation. For those families the job daemon runs the
+command instead of `docker run`; the other families still use Docker when it answers, else the
+native AST. A command that is missing, cannot start, exits non-zero or writes no index leaves
+the native AST in place, as a failed image does. A repository's `project.json` cannot set or
+change a command.
+
+The command gets the same contract as the container, through variables instead of mounts
+(the full contract is in graphit-scip's `docs/local.md`): the checkout as
+`GRAPHIT_SCIP_SOURCE_DIR`, which the entrypoint copies into an empty `GRAPHIT_SCIP_WORKSPACE_DIR`
+(`GRAPHIT_SCIP_WORKSPACE=copy`) so the indexer may write anything there; the family's caches and
+the project version's build state under the job installation (`GRAPHIT_SCIP_CACHE_DIR`,
+`GRAPHIT_SCIP_PROJECT_DIR`); `GRAPHIT_SCIP_OUTPUT_DIR` for `index.scip`; the family; and the time
+left as `GRAPHIT_SCIP_TIMEOUT_MS`. It runs as the worker's own user, with no overlay, no
+`SYS_ADMIN` and no UID switch. The job's deadline, cancellation and output checks apply as for an
+image, and the workspace copy is deleted after every run.
+
+A worker image for Fargate starts from the family's SCIP image and adds a Graphit Linux release
+(built on glibc 2.35, so it runs on the images' Debian bookworm), set up like the
+`graphit-worker` service of `docker/server/compose.yaml` (its credential, SSH key and
+`known_hosts` come from the task's secrets the same way):
+
+```dockerfile
+FROM ghcr.io/graphit-labs/graphit-scip-go:v1
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home graphit \
+    && install -d -m 0700 -o graphit -g graphit /home/graphit/.graphit
+# The extracted Linux release archive (graphit next to graphit-runtime/) and the Graphit
+# image's entrypoint (scripts/graphit-entrypoint.sh in graphit-code)
+COPY graphit-linux-amd64/ /usr/local/bin/
+COPY --chmod=0755 graphit-entrypoint.sh /usr/local/bin/graphit-entrypoint
+ENV HOME=/home/graphit GRAPHIT_GLOBAL_DIR=/home/graphit/.graphit GRAPHIT_DAEMON__MODE=worker \
+    GRAPHIT_AST__SCIP__GO__COMMAND=/usr/local/bin/graphit-scip-index
+USER graphit
+ENTRYPOINT ["/usr/local/bin/graphit-entrypoint"]
+```
+
+Or the inverse: start from the Graphit image and copy one or more toolchains in at the same
+paths, with the image's recorded environment (`/usr/local/share/graphit-scip/environment.json`,
+which gives the entrypoint the toolchain's `PATH` and variables even though the job daemon's
+environment is minimal):
+
+```dockerfile
+FROM ghcr.io/graphit-labs/graphit-code:latest
+COPY --from=ghcr.io/graphit-labs/graphit-scip-go:v1 /usr/local/go /usr/local/go
+COPY --from=ghcr.io/graphit-labs/graphit-scip-go:v1 /usr/local/bin/scip-go \
+  /usr/local/bin/graphit-scip-index /usr/local/bin/graphit-scip-run /usr/local/bin/
+COPY --from=ghcr.io/graphit-labs/graphit-scip-go:v1 /usr/local/share/graphit-scip/ \
+  /usr/local/share/graphit-scip/
+ENV GRAPHIT_AST__SCIP__GO__COMMAND=/usr/local/bin/graphit-scip-index
+```
+
+One recorded environment fits one family; a worker image with several toolchains copies each
+family's toolchain, but keeps one family's record, or none and sets the toolchains' `PATH` itself.
+
+Things to know:
+
+- **No container isolation.** The indexer and the build steps it runs (Go module downloads,
+  `pip install`, `bundle install`, `dotnet restore`, Gradle or Maven builds) run as the worker's
+  user, in the worker's container, with its network: they could read the worker's SSH key,
+  HTTPS token and service credential. Index only repositories you trust with those, or give
+  untrusted ones their own worker (its own Fargate task, credential and Broker grant).
+- **Disk.** Each run copies the checkout (without `.git`) next to the family's caches under the
+  job's work directory; size the task's ephemeral storage for the checkout, its copy, the caches
+  and the clone cache.
+- **One run at a time** per job daemon, as with Docker; `indexing.concurrency` runs jobs in
+  parallel, each with its own copy.
 
 ## Checking it end to end
 

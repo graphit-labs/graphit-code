@@ -165,6 +165,13 @@ enum Docker {
     Compiler,
     Absent,
     Failed,
+    /// No Docker; Rust and TypeScript have local SCIP commands (`ast.scip.<family>.command`).
+    Local,
+}
+impl Docker {
+    fn compiles(self) -> bool {
+        matches!(self, Self::Compiler | Self::Local)
+    }
 }
 
 fn compiler_index() -> TestResult<Vec<u8>> {
@@ -256,7 +263,19 @@ fn docker_environment(
             rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
         )?;
     }
-    if !matches!(mode, Docker::Absent) {
+    if matches!(mode, Docker::Local) {
+        // The image entrypoint's local contract: Rust compiles, TypeScript fails.
+        let executable = directory.join("graphit-scip-index");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+printf '%s %s\n' "$GRAPHIT_SCIP_FAMILY" "$GRAPHIT_SCIP_WORKSPACE" >> "$SCIP_TEST_DIR/local-calls"
+[ "$GRAPHIT_SCIP_FAMILY" = rust ] || exit 42
+/bin/cp "$SCIP_TEST_DIR/compiler.scip" "$GRAPHIT_SCIP_OUTPUT_DIR/index.scip"
+"#,
+        )?;
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o700))?;
+    } else if !matches!(mode, Docker::Absent) {
         let executable = directory.join("docker");
         fs::write(
             &executable,
@@ -362,7 +381,7 @@ fn observe(
                     .find(|doc| doc.relative_path == "code.rs")
                     .unwrap();
                 let compiler = rust.occurrences.iter().any(|o| o.symbol == COMPILER_ALPHA);
-                assert_eq!(compiler, matches!(mode, Docker::Compiler));
+                assert_eq!(compiler, mode.compiles());
                 let mut observations = Vec::new();
                 for (query_index, query) in QUERIES.into_iter().enumerate() {
                     let result = graphit_ast::icebug_query::execute(
@@ -373,7 +392,7 @@ fn observe(
                         &Default::default(),
                         source.policy().graph_query,
                     )?;
-                    if query_index == 1 && !matches!(mode, Docker::Compiler) {
+                    if query_index == 1 && !mode.compiles() {
                         assert!(
                             result.rows.is_empty(),
                             "Rust fallback must not invent local CALLS"
@@ -406,11 +425,8 @@ fn observe(
                 let symbols = alpha[4]["value"]
                     .as_str()
                     .ok_or("SCIP graph overlay missing")?;
-                assert_eq!(
-                    symbols.contains(COMPILER_ALPHA),
-                    matches!(mode, Docker::Compiler)
-                );
-                if matches!(mode, Docker::Compiler) {
+                assert_eq!(symbols.contains(COMPILER_ALPHA), mode.compiles());
+                if mode.compiles() {
                     assert!(
                         observations[1]["rows"]
                             .as_array()
@@ -637,6 +653,36 @@ async fn scenario(mode: Docker) -> TestResult {
     )?;
     let docker = tempfile::tempdir()?;
     let environment = docker_environment(docker.path(), mode)?;
+    let brand = source.policy().installation.brand().clone();
+    let base = if matches!(mode, Docker::Local) {
+        let command = docker.path().join("graphit-scip-index");
+        let commands = ["rust", "typescript"].map(|family| {
+            (
+                ConfigKey::new(&format!("ast.scip.{family}.command")).unwrap(),
+                json!(command.to_str().unwrap()),
+            )
+        });
+        // As a worker passes them to its job daemons: `GRAPHIT_AST__SCIP__<FAMILY>__COMMAND`.
+        let keys = commands
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        ConfigSnapshot::new(
+            &brand,
+            [ConfigSnapshot::capture_environment(
+                &brand,
+                &keys,
+                commands.iter().map(|(key, value)| {
+                    (
+                        key.environment_variable(&brand).into(),
+                        value.as_str().unwrap().into(),
+                    )
+                }),
+            )?],
+        )?
+    } else {
+        ConfigSnapshot::new(&brand, [])?
+    };
     let request = owner
         .policy
         .request_context(Instant::now(), &cancellation)?;
@@ -645,7 +691,7 @@ async fn scenario(mode: Docker) -> TestResult {
         ForegroundAstSourceConfig {
             live: source.graph_server().live_ast(),
             installation,
-            base: ConfigSnapshot::new(source.policy().installation.brand(), [])?,
+            base,
             policy: owner.policy.clone(),
 
             environment,
@@ -847,6 +893,14 @@ async fn scenario(mode: Docker) -> TestResult {
             .map_err(|error| format!("SCIP explicit export consumer: {error:?}"))?;
         if matches!(mode, Docker::Absent) {
             assert!(!docker.path().join("argv").exists());
+        } else if matches!(mode, Docker::Local) {
+            assert!(!docker.path().join("argv").exists());
+            let calls = fs::read_to_string(docker.path().join("local-calls"))?;
+            assert!(calls.lines().any(|line| line == "rust copy"), "{calls}");
+            assert!(
+                calls.lines().any(|line| line == "typescript copy"),
+                "the failing local command falls back: {calls}"
+            );
         } else {
             let args = fs::read_to_string(docker.path().join("argv"))?;
             assert!(
@@ -920,7 +974,12 @@ async fn scenario(mode: Docker) -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn default_scip_source_cli_mcp_preserves_compiler_and_both_syntax_fallbacks() -> TestResult {
-    for mode in [Docker::Compiler, Docker::Absent, Docker::Failed] {
+    for mode in [
+        Docker::Compiler,
+        Docker::Absent,
+        Docker::Failed,
+        Docker::Local,
+    ] {
         scenario(mode).await?;
     }
     Ok(())

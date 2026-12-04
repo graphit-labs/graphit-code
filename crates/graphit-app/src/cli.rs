@@ -1887,6 +1887,7 @@ fn environment_keys() -> io::Result<Vec<ConfigKey>> {
                 .iter()
                 .map(|key| ConfigKey::new(key)),
         )
+        .chain(graphit_app::scip_command_keys())
         .collect()
 }
 

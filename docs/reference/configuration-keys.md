@@ -54,7 +54,8 @@ All booleans. `modules.ast`, `modules.knowledge`, `modules.memory`, `modules.tas
 | `ast.grammar` | empty | `extension=grammar` pairs, e.g. `.sql=antlr-postgresql` |
 | `ast.grammars_whitelist` | empty | Only these grammars (comma-separated) |
 | `ast.grammars_blacklist` | empty | Never these grammars; wins over the whitelist |
-| `ast.scip.enabled` | `true` | `false` turns SCIP off whether or not Docker is on `PATH` |
+| `ast.scip.enabled` | `true` | `false` turns SCIP off: no local command and no Docker run |
+| `ast.scip.<family>.command` | empty | Absolute path of a local SCIP command for one family (`go`, `typescript`, `python`, `java`, `clang`, `dotnet`, `rust`, `ruby`, `dart`, `php`), run instead of that family's image, without Docker or privileges: the graphit-scip entrypoint, `/usr/local/bin/graphit-scip-index` in an image derived from `graphit-scip-<family>` ([SCIP without Docker](../guides/indexing-workers.md#scip-without-docker)). Global, environment or command line only, never a project. Environment: `GRAPHIT_AST__SCIP__GO__COMMAND`, `GRAPHIT_AST__SCIP__TYPESCRIPT__COMMAND`, … |
 | `ast.scip.image_repository` | `ghcr.io/graphit-labs/graphit-scip` | Where the Graphit SCIP images come from: `<repository>-<family>:<ast.scip.version>`, for a registry mirror |
 | `ast.scip.parsers` | empty | `extension=docker-image` pairs for custom compiler indexers |
 | `ast.scip.version` | `v1` | Tag of the maintained Graphit indexer images |

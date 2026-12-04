@@ -687,6 +687,11 @@ pub fn apply_scip_document(
                 continue;
             }
             symbol::parse_symbol(&occurrence.symbol).map_err(|_| invalid("invalid SCIP symbol"))?;
+            // An empty range names no source text: scip-typescript defines each module at
+            // [0,0,0]. It has no FILE entity to enrich or reference.
+            if range.start() == range.end() {
+                continue;
+            }
             if occurrence.symbol_roles & types::SymbolRole::Definition as i32 != 0 {
                 let info = information.get(occurrence.symbol.as_str()).copied();
                 let indices = if let Some(indices) = names.get(&(range.start(), range.end())) {
@@ -1369,6 +1374,38 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+    #[test]
+    fn empty_range_occurrences_such_as_typescript_modules_are_skipped() {
+        let mut doc = document();
+        for (roles, enclosing) in [
+            (types::SymbolRole::Definition as i32, vec![0, 0, 0, 22]),
+            (0, vec![]),
+        ] {
+            doc.occurrences.insert(
+                0,
+                Occurrence {
+                    symbol: "scip-rust cargo demo 1.0.0 main/".into(),
+                    symbol_roles: roles,
+                    range: vec![0, 0, 0],
+                    enclosing_range: enclosing,
+                    ..Default::default()
+                },
+            );
+        }
+        let result = apply_scip_document(
+            parts(),
+            &doc,
+            SOURCE,
+            crate::semantic_graph::scip_document::AstScipDocumentOrigin::Compiler,
+            &original(),
+        )
+        .unwrap();
+        assert_eq!(result.parts.nodes.len(), 1);
+        assert_eq!(result.definitions.len(), 1);
+        assert_eq!(result.definitions[0].symbol, SYMBOL);
+        assert!(result.definitions.iter().all(|d| d.start_byte < d.end_byte));
+        assert!(result.references.iter().all(|r| r.start_byte < r.end_byte));
     }
     #[test]
     fn promotes_parser_identity_and_preserves_its_entities_metadata_and_bindings() {

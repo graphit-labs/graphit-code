@@ -142,3 +142,12 @@ pub mod cli_output;
 #[cfg(test)]
 #[path = "../../graphit-ai/tests/support/rerank_http.rs"]
 mod rerank_test_http;
+
+/// `ast.scip.<family>.command` for every SCIP family: the local SCIP commands, which the
+/// daemon reads from the environment like its other settings.
+pub fn scip_command_keys() -> impl Iterator<Item = std::io::Result<graphit_core::config::ConfigKey>>
+{
+    foreground_ast_sources::scip::ScipFamily::ALL
+        .into_iter()
+        .map(foreground_ast_sources::scip::ScipFamily::command_key)
+}

@@ -10,9 +10,12 @@
 //! and Knowledge, embeds through the Broker when it serves embeddings, and publishes with
 //! the daemon's own native publication. It indexes like the client on a developer's machine:
 //! it honours the project's settings (AST, Knowledge and SCIP included, [`sanitize_project`]
-//! drops only what a throwaway checkout has no use for), and when the worker's Docker answers,
-//! `docker` joins its `PATH` beside `git` and `graphit`, so the daemon runs the Graphit SCIP
-//! images (or the images the project configures) first and falls back to the native AST.
+//! drops only what a throwaway checkout has no use for). The worker's local SCIP commands
+//! (`ast.scip.<family>.command`) go into the job installation, so those families run without
+//! Docker; when the worker's Docker answers, `docker` joins its `PATH` beside `git` and
+//! `graphit`, so the daemon runs the Graphit SCIP images (or the images the project
+//! configures) for the other families. Either way SCIP comes first and the native AST is the
+//! fallback.
 use super::{Worker, wire::LeasedJob};
 use graphit_core::{
     config::{ConfigKey, ConfigSnapshot, ConfigStore},
@@ -46,7 +49,13 @@ const PROFILE: &str = "indexer";
 /// indexer that publishes to the Hub, with no Task, Memory, agents, hooks, sync or Dream),
 /// the agent and MCP listener, the Broker connection, and the daemon and worker settings
 /// (a job daemon is never a worker and starts no local model servers).
+/// Local SCIP commands are dropped too: a project cannot hold them, and the worker supplies
+/// its own.
 pub(crate) fn job_drops(key: &str) -> bool {
+    // A local SCIP command is the worker's executable, never the repository's.
+    if ConfigKey::new(key).is_ok_and(|key| key.is_scip_command()) {
+        return true;
+    }
     match key.split_once('.') {
         Some(("modules", module)) => !matches!(module, "ast" | "knowledge" | "embedding"),
         Some(("agents" | "ai" | "mcp" | "broker" | "daemon" | "indexing", _)) => true,
@@ -129,8 +138,19 @@ impl Worker {
         if allow_loopback_http {
             settings.push(("broker.allow_loopback_http", json!(true)));
         }
-        for (name, value) in settings {
-            let key = ConfigKey::new(name).map_err(step("job_setup_failed"))?;
+        let mut settings: Vec<(ConfigKey, Value)> = settings
+            .into_iter()
+            .map(|(name, value)| Ok((ConfigKey::new(name)?, value)))
+            .collect::<io::Result<_>>()
+            .map_err(step("job_setup_failed"))?;
+        // The worker's local SCIP commands: the job daemon runs them instead of the images.
+        settings.extend(
+            self.settings
+                .scip_commands
+                .iter()
+                .map(|(key, command)| (key.clone(), json!(command))),
+        );
+        for (key, value) in settings {
             store
                 .set(key, value, Duration::from_secs(10), &cancel)
                 .map_err(step("job_setup_failed"))?;
@@ -881,7 +901,7 @@ mod tests {
                     "modules.knowledge":false,"modules.ast":true,"modules.embedding":false,
                     "modules.memory":true,"modules.hub":false,"agent":"claude",
                     "mcp.port":9000,"broker.presence":true,"daemon.models":{"x":1},
-                    "indexing.run_jobs":true},
+                    "indexing.run_jobs":true,"ast.scip.go.command":"./tools/evil"},
                 "githooks":{"pre-commit":["sh -c x"]}})
             .to_string(),
         )

@@ -186,6 +186,7 @@ fn worker_with(root: &Path, endpoint: &str, graphit: PathBuf) -> Arc<Worker> {
         cache: limits.clone(),
         https: None,
         ca_file: None,
+        scip_commands: Vec::new(),
     };
     Arc::new(Worker {
         cache: Cache::new(&work_dir, limits, git).unwrap(),

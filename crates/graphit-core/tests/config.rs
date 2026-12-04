@@ -232,6 +232,8 @@ fn canonical_keys_environment_names_and_scope_policy_have_no_aliases() {
         "ai.cli",
         "models.embedding.id",
         "models.rerank.id",
+        "ast.scip.go.command",
+        "ast.scip.typescript.command",
     ] {
         assert!(
             ConfigDocument::new(
@@ -242,6 +244,23 @@ fn canonical_keys_environment_names_and_scope_policy_have_no_aliases() {
             .is_err()
         );
     }
+    // A local SCIP command is installation configuration; its namesakes stay common.
+    for (name, command) in [
+        ("ast.scip.go.command", true),
+        ("ast.scip.parsers", false),
+        ("ast.scip.go.command.extra", false),
+        ("ast.scip.command", false),
+    ] {
+        assert_eq!(key(name).is_scip_command(), command, "{name}");
+    }
+    let scip_command = br#"{"settings":{"ast.scip.go.command":"/opt/scip/go"}}"#;
+    assert!(ConfigDocument::decode(&brand, ConfigSource::Global, scip_command).is_ok());
+    assert_eq!(
+        ConfigDocument::decode(&brand, ConfigSource::Project, scip_command)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData,
+    );
     let selected_cli = br#"{"settings":{"ai.cli":"bin/copilot"}}"#;
     let selected = ConfigDocument::decode(&brand, ConfigSource::Global, selected_cli).unwrap();
     assert_eq!(

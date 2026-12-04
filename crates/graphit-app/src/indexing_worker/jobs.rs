@@ -359,13 +359,26 @@ impl Worker {
         }
         let allow_loopback = super::broker::valid_endpoint(self.broker.endpoint())
             && self.broker.endpoint().starts_with("http://");
-        // Like the client: the SCIP images through Docker when it answers, else the native AST.
+        // Like the client: local SCIP commands, then the SCIP images through Docker when it
+        // answers, else the native AST.
         let docker = self.docker().await;
+        let local = &self.settings.scip_commands;
+        if !local.is_empty() {
+            log.line(format!(
+                "local SCIP commands: {}",
+                local
+                    .iter()
+                    .map(|(key, command)| format!("{}={}", key.as_str(), command.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         match &docker {
             Some((_, version)) => log.line(format!(
                 "Docker {version}: SCIP images first, native AST as fallback"
             )),
-            None => log.line("no Docker: native AST only"),
+            None if local.is_empty() => log.line("no Docker: native AST only"),
+            None => log.line("no Docker: native AST for the other families"),
         }
         let result = async {
             self.prepare_installation(&state, job, &token, allow_loopback)
