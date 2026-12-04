@@ -28,6 +28,8 @@ pub(crate) enum Reply {
     Corrupt,
     /// The headers and half the body, then nothing until the client goes away.
     Stall,
+    /// Accepts the request and never answers, until the client goes away.
+    Silent,
 }
 
 /// A loopback model source serving fake payloads for both pinned models.
@@ -91,6 +93,10 @@ impl FakeSource {
                         } else {
                             PinnedModel::EmbeddingGemma2
                         };
+                        if matches!(reply, Reply::Silent) {
+                            let _ = stream.read(&mut block).await;
+                            return;
+                        }
                         let mut body = payload(model);
                         let head = |status: &str, length: usize| {
                             format!(
@@ -126,6 +132,7 @@ impl FakeSource {
                                 let _ = stream.read(&mut block).await;
                                 Ok(())
                             }
+                            Reply::Silent => Ok(()),
                         };
                     });
                 }
@@ -392,6 +399,62 @@ async fn a_broker_replacing_local_cancels_the_download_and_removes_partial_files
     assert_eq!(source.requests(), 1);
     running.stop().await?;
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_does_not_wait_for_a_source_that_never_answers() -> Result {
+    let f = fixture()?;
+    let source = FakeSource::start(&f.installation).await?;
+    source.replies.lock().unwrap().push_back(Reply::Silent);
+    f.activate_local()?;
+    let running = Running::start(f.downloader(true));
+    f.until("a request waiting for its answer", |report| {
+        report.is_some_and(|report| report["models"][0]["state"] == "downloading")
+            && source.requests() == 1
+    })
+    .await?;
+    assert!(
+        f.models_directory_entries()
+            .iter()
+            .any(|name| name.starts_with(".model-stage-")),
+        "the download is staged"
+    );
+    let stopping = Instant::now();
+    running.stop().await?;
+    // The request was aborted, not waited out: well within the join bound, with the
+    // cancelled download's staged files removed.
+    assert!(stopping.elapsed() < STOP_JOIN, "{:?}", stopping.elapsed());
+    assert!(
+        f.models_directory_entries().is_empty(),
+        "{:?}",
+        f.models_directory_entries()
+    );
+    assert!(f.selection()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn an_attempt_ends_without_waiting_for_a_blocked_name_lookup() {
+    // A cancelled connect leaves its `getaddrinfo` blocked; the attempt must not wait for it.
+    let started = Instant::now();
+    let result = on_own_runtime(|runtime| {
+        runtime.block_on(async {
+            let lookup =
+                tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(30)));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), lookup)
+                    .await
+                    .is_err()
+            );
+        });
+        Ok(())
+    });
+    assert!(result.is_ok());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

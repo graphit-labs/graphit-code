@@ -37,6 +37,10 @@ use tokio_util::sync::CancellationToken;
 pub const AUTO_DOWNLOAD: &str = "models.auto_download";
 /// How long one attempt at the models may take.
 const ATTEMPT: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long a stopping daemon waits for the cancelled download to remove its partial files.
+/// Cancelling aborts the request at once, so this only bounds a download thread stuck in
+/// something it cannot abort; the daemon stops without it.
+const STOP_JOIN: Duration = Duration::from_secs(2);
 
 pub fn enabled(config: &ConfigSnapshot) -> io::Result<bool> {
     Ok(config
@@ -469,7 +473,8 @@ impl Downloader {
 
     /// One attempt at `missing`, on its own thread; cancelled when the active provider stops
     /// running these models locally or the daemon stops. Returns once that thread is done, so
-    /// a cancelled download has removed its partial files.
+    /// a cancelled download has removed its partial files; a stopping daemon waits for it at
+    /// most [`STOP_JOIN`].
     async fn download(
         &self,
         missing: &[PinnedModel],
@@ -512,7 +517,12 @@ impl Downloader {
                 },
                 () = stop.cancelled() => {
                     cancel.cancel();
-                    let _ = done.await;
+                    if tokio::time::timeout(STOP_JOIN, done).await.is_err() {
+                        eprintln!(
+                            "Graphit local model download did not stop within {}s; stopping without it",
+                            STOP_JOIN.as_secs()
+                        );
+                    }
                     return Outcome::Stopped;
                 }
                 () = changed(changes) => {
@@ -550,25 +560,39 @@ fn install(
     let limits = ProvisionLimits::product().map_err(|error| failure(error.into()))?;
     let producer =
         ModelProvisioner::capture(installation, Arc::clone(&original), limits).map_err(failure)?;
+    on_own_runtime(|runtime| {
+        for &model in models {
+            let received = status.model(model, ModelState::Downloading);
+            let mut gate = || original.check();
+            runtime
+                .block_on(producer.install_observed(
+                    model,
+                    InstallSource::Remote,
+                    &mut gate,
+                    Some(&received),
+                ))
+                .map_err(failure)?;
+            status.model(model, ModelState::Present);
+            model_changes.notify_one();
+        }
+        Ok(())
+    })
+}
+
+/// Runs `attempt` on a runtime of its own that shuts down without waiting for its blocking
+/// tasks. A cancelled request returns at once, but the name lookup it started (`getaddrinfo`
+/// on a blocking thread) cannot be aborted: with DNS unreachable it stays blocked for tens of
+/// seconds, and dropping the runtime would wait for it.
+fn on_own_runtime<T>(
+    attempt: impl FnOnce(&tokio::runtime::Runtime) -> Result<T, Failure>,
+) -> Result<T, Failure> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|error| failure(error.into()))?;
-    for &model in models {
-        let received = status.model(model, ModelState::Downloading);
-        let mut gate = || original.check();
-        runtime
-            .block_on(producer.install_observed(
-                model,
-                InstallSource::Remote,
-                &mut gate,
-                Some(&received),
-            ))
-            .map_err(failure)?;
-        status.model(model, ModelState::Present);
-        model_changes.notify_one();
-    }
-    Ok(())
+        .map_err(|error| Failure::of(&error.into()))?;
+    let result = attempt(&runtime);
+    runtime.shutdown_background();
+    result
 }
 
 #[cfg(all(test, target_os = "linux"))]

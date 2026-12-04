@@ -2956,7 +2956,8 @@ impl ForegroundSource {
                 }
             }
         };
-        // A stopped download removes its partial files before the daemon exits.
+        // A stopped download aborts its request and removes its partial files before the daemon
+        // exits; the wait for it is bounded (`local_model_downloads`).
         downloads_stop.cancel();
         if let Some(downloads) = downloads {
             let _ = downloads.await;
