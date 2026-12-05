@@ -79,7 +79,9 @@ needs the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) (`VULKAN_SDK`,
 `PATH`) or the `docker/vulkan` container.
 
 On Windows enable `git config --global core.longpaths true` before Cargo fetches git
-dependencies.
+dependencies, and build the Vulkan feature with a short `CARGO_TARGET_DIR` (the release uses
+`C:\t`, a junction to `target`): ggml's Vulkan shader generator is a nested CMake project whose
+MSBuild files exceed `MAX_PATH` under a deep `target\release\build`.
 
 ## Installation
 

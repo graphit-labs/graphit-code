@@ -100,6 +100,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: choco install protoc unzip llvm ninja --yes --no-progress
+      # ggml's Vulkan shader generator is a nested CMake project whose MSBuild files
+      # pass MAX_PATH under target\release\build; C:\t is the same directory.
+      - name: Shorten the Windows Cargo target path
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target | Out-Null
+          New-Item -ItemType Junction -Path C:\t -Target (Resolve-Path target).Path | Out-Null
+          "CARGO_TARGET_DIR=C:\t" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Capture Windows compiler and redistributable runtime
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
