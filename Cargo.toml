@@ -64,8 +64,62 @@ strip = "symbols"
 
 # Keep LLVM generation parallel in the application crate; ThinLTO still
 # optimizes across units. Native/dependency artifacts retain their profile.
+# A package override does not inherit `strip`: without it `graphit` keeps its
+# 80 MB symbol table.
 [profile.release.package.graphit-app]
 codegen-units = 16
+strip = "symbols"
+
+# Optimize for size the crates that run once per command, request or query
+# plan (S3 credentials and signing, Lance namespaces, SQL planning, CLI,
+# protocol and template code), about 4 MB of `graphit`. Scans, indexing,
+# parsers and inference keep opt-level 3.
+[profile.release.package]
+agent-client-protocol.opt-level = "s"
+agent-client-protocol-schema.opt-level = "s"
+aws-config.opt-level = "s"
+aws-credential-types.opt-level = "s"
+aws-runtime.opt-level = "s"
+aws-sdk-sso.opt-level = "s"
+aws-sdk-ssooidc.opt-level = "s"
+aws-sdk-sts.opt-level = "s"
+aws-sigv4.opt-level = "s"
+aws-smithy-async.opt-level = "s"
+aws-smithy-http.opt-level = "s"
+aws-smithy-http-client.opt-level = "s"
+aws-smithy-json.opt-level = "s"
+aws-smithy-observability.opt-level = "s"
+aws-smithy-query.opt-level = "s"
+aws-smithy-runtime.opt-level = "s"
+aws-smithy-runtime-api.opt-level = "s"
+aws-smithy-schema.opt-level = "s"
+aws-smithy-types.opt-level = "s"
+aws-smithy-xml.opt-level = "s"
+aws-types.opt-level = "s"
+clap.opt-level = "s"
+clap_builder.opt-level = "s"
+clap_lex.opt-level = "s"
+datafusion-optimizer.opt-level = "s"
+datafusion-sql.opt-level = "s"
+jsonwebtoken.opt-level = "s"
+lance-namespace.opt-level = "s"
+lance-namespace-reqwest-client.opt-level = "s"
+minijinja.opt-level = "s"
+oauth2.opt-level = "s"
+opendal.opt-level = "s"
+opendal-core.opt-level = "s"
+opendal-http-transport-reqwest.opt-level = "s"
+opendal-layer-concurrent-limit.opt-level = "s"
+opendal-layer-logging.opt-level = "s"
+opendal-layer-retry.opt-level = "s"
+opendal-layer-timeout.opt-level = "s"
+opendal-service-s3.opt-level = "s"
+rcgen.opt-level = "s"
+reqsign-aws-core.opt-level = "s"
+reqsign-aws-v4.opt-level = "s"
+reqsign-core.opt-level = "s"
+reqsign-file-read-tokio.opt-level = "s"
+rmcp.opt-level = "s"
 
 # Match CI without retaining large dependency debug archives. Assertions and
 # release settings are unchanged.
