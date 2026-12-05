@@ -60,7 +60,8 @@ Never delete lock files or data folders under `~/.graphit`; stop the daemon with
   offline machine, set `models.auto_download=false` and use
   `graphit models install embeddinggemma2 --file <path>`.
 - Reranking stays off until `search.rerank=true`.
-- `auto` may pick CPU; an explicit `cuda` fails if the GPU is unavailable.
+- `auto` may pick CPU; an explicit `vulkan` fails if no Vulkan GPU is available (Linux and Windows
+  need the GPU driver's Vulkan loader; Graphit does not bundle one).
 - Under a Broker (a Broker provider, or a session signed in through one) embedding and rerank
   run only at the Broker; Graphit never falls back to local models. A Broker without embeddings
   means no vectors (`embedding_service_unavailable`), without rerank no rerank

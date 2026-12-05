@@ -44,7 +44,7 @@ make install               # release + install into ~/.local/bin
 | `cargo xtask …` | Does |
 |---|---|
 | `cargo <build\|check\|clippy\|test\|nextest run\|…> …` | run Cargo with native dependencies prepared |
-| `cuda <build\|…\|nextest run> …` | the same, inside the CUDA 12.9.1 container (`docker/cuda`), with the host GPUs for tests |
+| `vulkan <build\|…\|nextest run> …` | the same, inside the Vulkan SDK container (`docker/vulkan`), with `/dev/dri` and software Vulkan for tests |
 | `native` | prepare Ladybug only |
 | `check` | source safety audit + `cargo fmt --check` |
 | `tests` | full test suite (nextest + doctests) |
@@ -54,18 +54,18 @@ make install               # release + install into ~/.local/bin
 
 The workspace forbids `unsafe_code`; the few required unsafe calls are in `graphit-fs` and
 `graphit-core` and are allow-listed by `xtask/src/safety.rs`.
-`GRAPHIT_BUILD_BRAND` and `GRAPHIT_BUILD_VERSION` are compiled in by `graphit-app/build.rs`; the
-CUDA build adds `--features graphit-app/cuda`.
+`GRAPHIT_BUILD_BRAND` and `GRAPHIT_BUILD_VERSION` are compiled in by `graphit-app/build.rs`;
+Linux and Windows releases add `--features graphit-app/vulkan`.
 
-CUDA 12.9 needs gcc ≤ 14 and glibc ≤ 2.40, so on newer distros build CUDA through the container,
-which needs Docker and the NVIDIA Container Toolkit. Only the NVIDIA driver is needed on the
-host; output goes to `target/cuda`. `CMAKE_CUDA_ARCHITECTURES=86` (your GPU) shortens the build;
-`GRAPHIT_*`, `CMAKE_*` and `RUST_*` variables are passed through, and `UBUNTU_MIRROR` picks the
-apt mirror for the image.
+The Vulkan feature needs the LunarG Vulkan SDK (glslc, headers, SPIRV-Headers). Hosts without it
+build through the container, which needs only Docker; output goes to `target/vulkan`. Tests in the
+container see the host's `/dev/dri` and Mesa's software Vulkan (lavapipe, listed after the GPUs;
+select it with `GGML_VK_VISIBLE_DEVICES`). `GRAPHIT_*`, `CMAKE_*`, `RUST_*` and `GGML_VK_*`
+variables are passed through, and `UBUNTU_MIRROR` picks the apt mirror for the image.
 
 ```sh
-cargo xtask cuda test -p graphit-ai --features cuda --lib
-cargo xtask cuda build --release -p graphit-app --features graphit-app/cuda
+cargo xtask vulkan test -p graphit-ai --features vulkan --lib
+cargo xtask vulkan build --release -p graphit-app --features graphit-app/vulkan
 ```
 
 The same container builds the Linux release for the container image on hosts with a newer

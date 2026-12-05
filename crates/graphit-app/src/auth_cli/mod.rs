@@ -205,7 +205,7 @@ fn service(value: &AiService) -> Value {
         AiService::Disabled => json!({"mode": "disabled"}),
         AiService::Broker => json!({"mode": "broker"}),
         AiService::Local(execution) => {
-            json!({"mode": "local", "device": match execution.device { graphit_auth::profile::LocalDevice::Auto => "auto", graphit_auth::profile::LocalDevice::Cpu => "cpu", graphit_auth::profile::LocalDevice::Cuda => "cuda", graphit_auth::profile::LocalDevice::Metal => "metal" }, "device_id": execution.device_id})
+            json!({"mode": "local", "device": match execution.device { graphit_auth::profile::LocalDevice::Auto => "auto", graphit_auth::profile::LocalDevice::Cpu => "cpu", graphit_auth::profile::LocalDevice::Vulkan => "vulkan", graphit_auth::profile::LocalDevice::Metal => "metal" }, "device_id": execution.device_id})
         }
         AiService::Direct {
             protocol,

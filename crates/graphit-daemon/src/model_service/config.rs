@@ -507,7 +507,7 @@ fn identity(
     hash.update([match device.device {
         LocalDevice::Auto => 0,
         LocalDevice::Cpu => 1,
-        LocalDevice::Cuda => 2,
+        LocalDevice::Vulkan => 2,
         LocalDevice::Metal => 3,
     }]);
     hash.update(device.device_id.to_le_bytes());
@@ -586,7 +586,7 @@ mod backend_identity_tests {
         let vector = vector_identity(&original, &slot.runtime).unwrap();
         assert_eq!(expected, identity(&original, &slot, device).unwrap());
         let gpu = LocalExecution {
-            device: LocalDevice::Cuda,
+            device: LocalDevice::Vulkan,
             device_id: 2,
         };
         assert_ne!(expected, identity(&original, &slot, gpu).unwrap());

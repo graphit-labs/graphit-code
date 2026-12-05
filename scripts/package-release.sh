@@ -85,9 +85,6 @@ for (const [relative, notice] of [["llama.cpp/LICENSE", "llama.cpp/LICENSE"],
   copyNotice(path.join(llamaRoot, relative), path.join(llamaNotices, notice));
 }
 sources["llama-cpp-sys-2"] = { version: llama[0].version, source: llama[0].source };
-// Redistribution notices are retained for the optional Cargo-built CUDA backend.
-copyNotice(path.join(repo, "crates/graphit-ai/licenses/NVIDIA-CUDA-LICENSE"),
-  path.join(stage, "graphit-runtime/licenses/nvidia/LICENSE"));
 for (const [name, version] of [
   ["lance", "14.0.2"],
   ["lbug", "0.22.1"],
@@ -170,12 +167,16 @@ const messages = fs.readFileSync(receipt, "utf8").trim().split(/\r?\n/).map((lin
 const builds = messages.filter((message) => message.reason === "build-script-executed" && message.package_id === selected.id);
 if (builds.length > 1) throw new Error("ambiguous Cargo engine build output");
 const engineRoot = builds.length ? fs.realpathSync(builds[0].out_dir) : undefined;
-const needsCuda = builds.some((build) => build.linked_libs?.some((name) => name.endsWith("ggml-cuda")));
-const toolkitRoot = needsCuda && process.env.CUDA_PATH ? fs.realpathSync(process.env.CUDA_PATH) : undefined;
 const below = (file, directory) => directory && file.startsWith(directory + path.sep);
-const search = [engineRoot && path.join(engineRoot, "lib"), engineRoot && path.join(engineRoot, "lib64"),
-  toolkitRoot && path.join(toolkitRoot, "lib64"), toolkitRoot && path.join(toolkitRoot, "targets/x86_64-linux/lib")]
+const search = [engineRoot && path.join(engineRoot, "lib"), engineRoot && path.join(engineRoot, "lib64")]
   .filter((directory) => directory && fs.existsSync(directory));
+// The Vulkan release engine loads its CPU variants and Vulkan from this directory at runtime.
+const backendRoot = engineRoot && path.join(engineRoot, "backends");
+const backends = backendRoot && fs.existsSync(backendRoot) ?
+  fs.readdirSync(backendRoot).filter((name) => /^libggml-[a-z0-9_.-]+\.so$/.test(name)).sort() : [];
+if (backends.length && (!backends.some((name) => name.startsWith("libggml-cpu-")) || !backends.includes("libggml-vulkan.so"))) {
+  throw new Error("dynamic engine must provide CPU variants and Vulkan");
+}
 const runtime = path.join(stage, "graphit-runtime");
 const libraries = path.join(runtime, "lib");
 const notices = path.join(runtime, "licenses/linux");
@@ -189,8 +190,9 @@ const run = (command, args, env = environment) => {
 };
 run("patchelf", ["--version"]);
 const host = new Set(["libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1", "ld-linux-x86-64.so.2"]);
-const engineNames = new Set(["libllama.so", "libggml.so", "libggml-base.so", "libggml-cpu.so", "libggml-cuda.so"]);
-const nvidiaNames = new Set(["libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12", "libcudart.so.13", "libcublas.so.13", "libcublasLt.so.13"]);
+// The Vulkan loader belongs to the host's graphics drivers. Without it only Vulkan fails to load.
+const optionalHost = new Set(["libvulkan.so.1"]);
+const engineNames = new Set(["libllama.so", "libggml.so", "libggml-base.so"]);
 const redistributable = new Set(["libstdc++.so.6", "libgcc_s.so.1", "libssl.so.3", "libcrypto.so.3", "libz.so.1", "libzstd.so.1"]);
 const resolved = new Map();
 const hash = (file) => {
@@ -204,17 +206,19 @@ const copy = (source, destination) => {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.copyFileSync(source, destination);
 };
-const inspect = (file) => {
+const inspect = (file, optional = new Set()) => {
   for (const line of run("ldd", [file], { ...environment, LD_LIBRARY_PATH: search.join(path.delimiter) }).split("\n")) {
+    const name = line.trim().split(/\s/)[0];
+    if (optional.has(name)) continue;
     if (line.includes("=> not found")) throw new Error("unresolved Linux runtime dependency");
     const match = line.trim().match(/^(\S+) => (\/[^\n]+?) \(0x[0-9a-f]+\)$/);
     if (!match) {
       if (/^\s*(linux-vdso\.so\.1|\/[^\n]*\/ld-linux-x86-64\.so\.2)\s+\(0x[0-9a-f]+\)$/.test(line)) continue;
       throw new Error("unrecognized Linux dependency resolution");
     }
-    const [, name, source] = match;
+    const [, , source] = match;
     if (host.has(name)) continue;
-    if (!redistributable.has(name) && !engineNames.has(name) && !nvidiaNames.has(name)) throw new Error(`unsupported Linux runtime dependency: ${name}`);
+    if (!redistributable.has(name) && !engineNames.has(name)) throw new Error(`unsupported Linux runtime dependency: ${name}`);
     const real = fs.realpathSync(source);
     if (resolved.has(name) && resolved.get(name) !== real) throw new Error("conflicting Linux runtime dependency");
     resolved.set(name, real);
@@ -222,19 +226,18 @@ const inspect = (file) => {
 };
 const executables = ["graphit", "graphit-model-server"];
 for (const name of executables) inspect(path.join(stage, name));
+for (const name of backends) inspect(path.join(backendRoot, name), optionalHost);
 const packages = new Map();
-const manifest = { platform: "linux-amd64", host_libraries: [...host].sort(), libraries: [], executables: [] };
+const manifest = { platform: "linux-amd64", host_libraries: [...host].sort(), optional_host_libraries: [...optionalHost].sort(), libraries: [], backends: [], executables: [] };
 for (const [name, source] of [...resolved].sort(([a], [b]) => a.localeCompare(b))) {
-  if (engineNames.has(name) || nvidiaNames.has(name)) {
-    const engine = engineNames.has(name);
-    if (!below(source, engine ? engineRoot : toolkitRoot)) throw new Error("native runtime is outside its selected Cargo build/toolkit");
+  if (engineNames.has(name)) {
+    if (!below(source, engineRoot)) throw new Error("native runtime is outside its selected Cargo build");
     const destination = path.join(libraries, name);
     copy(source, destination);
     const input_sha256 = hash(destination);
     if (run("patchelf", ["--print-soname", destination]) !== name) throw new Error("native runtime SONAME mismatch");
     run("patchelf", ["--set-rpath", "$ORIGIN", destination]);
-    const origin = engine ? { kind: "cargo", version: selected.version, source: selected.source } :
-      { kind: "nvidia", file: path.basename(source), notice: "licenses/nvidia/LICENSE" };
+    const origin = { kind: "cargo", version: selected.version, source: selected.source };
     manifest.libraries.push({ soname: name, origin, input_sha256, sha256: hash(destination), runpath: "$ORIGIN" });
     continue;
   }
@@ -269,6 +272,13 @@ for (const [name, source] of [...resolved].sort(([a], [b]) => a.localeCompare(b)
   run("patchelf", ["--set-rpath", "$ORIGIN", destination]);
   manifest.libraries.push({ soname: name, ...packages.get(pkg), input_sha256, sha256: hash(destination), runpath: "$ORIGIN" });
 }
+for (const name of backends) {
+  const destination = path.join(libraries, name);
+  copy(path.join(backendRoot, name), destination);
+  const input_sha256 = hash(destination);
+  run("patchelf", ["--set-rpath", "$ORIGIN", destination]);
+  manifest.backends.push({ file: name, origin: { kind: "cargo", version: selected.version, source: selected.source }, input_sha256, sha256: hash(destination), runpath: "$ORIGIN" });
+}
 for (const name of executables) {
   const file = path.join(stage, name);
   const input_sha256 = hash(file);
@@ -276,24 +286,32 @@ for (const name of executables) {
   manifest.executables.push({ name, input_sha256, sha256: hash(file), runpath: "$ORIGIN/graphit-runtime/lib" });
 }
 // Check direct and transitive resolution after patching, with no environment override.
-for (const file of [...executables.map((name) => path.join(stage, name)), ...[...resolved.keys()].map((name) => path.join(libraries, name))]) {
+const packaged = [...executables.map((name) => path.join(stage, name)), ...[...resolved.keys(), ...backends].map((name) => path.join(libraries, name))];
+for (const file of packaged) {
   for (const line of run("ldd", [file]).split("\n")) {
+    if (optionalHost.has(line.trim().split(/\s/)[0])) continue;
     const match = line.trim().match(/^(\S+) => (\/[^\n]+?) \(0x[0-9a-f]+\)$/);
     if (match && !host.has(match[1]) && fs.realpathSync(match[2]) !== fs.realpathSync(path.join(libraries, match[1]))) throw new Error("Linux runtime resolved outside the package");
     if (line.includes("=> not found")) throw new Error("unresolved packaged Linux dependency");
   }
 }
-manifest.required_glibc_versions = [...new Set([
-  ...executables.map((name) => path.join(stage, name)),
-  ...[...resolved.keys()].map((name) => path.join(libraries, name)),
-].flatMap((file) => [...run("readelf", ["--version-info", file]).matchAll(/\bGLIBC_(\d+(?:\.\d+)+)\b/g)].map((match) => match[1])))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+manifest.required_glibc_versions = [...new Set(packaged.flatMap((file) => [...run("readelf", ["--version-info", file]).matchAll(/\bGLIBC_(\d+(?:\.\d+)+)\b/g)].map((match) => match[1])))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
 fs.writeFileSync(path.join(runtime, "linux-libraries.json"), JSON.stringify(manifest, null, 2) + "\n");
 NODE
 fi
 
 # Stage platform redistributables and validate the complete native dependency closure.
 if [ "$platform" = darwin-arm64 ] || [ "$platform" = windows-amd64 ]; then
-  node "$script_dir/package-platform-runtime.mjs" "$platform" "$stage" graphit-runtime "graphit$suffix" "graphit-model-server$suffix"
+  # The Cargo engine output holds the dynamically linked engine and its runtime-loaded backends.
+  engine_dir=$(node --input-type=module - "$artifacts_json" <<'NODE'
+import fs from "node:fs";
+const messages = fs.readFileSync(process.argv[2], "utf8").split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+const builds = messages.filter((message) => message.reason === "build-script-executed" && /[#/]llama-cpp-sys-2[@#]/.test(message.package_id));
+if (builds.length > 1) throw new Error("ambiguous Cargo engine build output");
+process.stdout.write(builds[0]?.out_dir ?? "");
+NODE
+)
+  GRAPHIT_NATIVE_ENGINE_DIR=$engine_dir node "$script_dir/package-platform-runtime.mjs" "$platform" "$stage" graphit-runtime "graphit$suffix" "graphit-model-server$suffix"
 fi
 
 # Preserve the product's own native grammar notices at their repository-relative paths.
@@ -340,7 +358,14 @@ collect("");
 fs.writeFileSync(path.join(root, "graphit-runtime/installed-files.json"), JSON.stringify({files}, null, 2) + "\n");
 NODE
 mkdir -p "$output_dir"
-archive="$output_dir/$package_name.tar.gz"
-tar -C "$work_dir" -czf "$archive" "$package_name"
+# xz takes Linux and macOS packages to about half their gzip size. Windows keeps
+# gzip: its tar.exe, which install.ps1 uses, reads no xz.
+if [ "$platform" = windows-amd64 ]; then
+  archive="$output_dir/$package_name.tar.gz"
+  tar -C "$work_dir" -cf - "$package_name" | gzip -9 -n > "$archive"
+else
+  archive="$output_dir/$package_name.tar.xz"
+  tar -C "$work_dir" -cf - "$package_name" | xz -9e -T0 > "$archive"
+fi
 printf '%s  %s\n' "$(hash_file "$archive")" "$(basename "$archive")" > "$archive.sha256"
 printf '%s\n' "$archive"

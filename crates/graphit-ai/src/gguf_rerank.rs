@@ -126,7 +126,13 @@ pub struct GgufRerankClient {
 }
 impl GgufRerankClient {
     pub fn validate_options(options: GgufRerankOptions) -> Result<()> {
-        if options.provider == LocalProvider::Metal && !cfg!(target_os = "macos") {
+        // macOS builds the Metal engine; Linux and Windows build Vulkan.
+        let foreign = if cfg!(target_os = "macos") {
+            LocalProvider::Vulkan
+        } else {
+            LocalProvider::Metal
+        };
+        if options.provider == foreign {
             return Err(GgufRerankError::invalid(
                 GgufRerankErrorKind::DeviceUnavailable,
             ));
@@ -184,7 +190,7 @@ impl GgufRerankClient {
             .ok_or_else(|| GgufRerankError::invalid(GgufRerankErrorKind::Configuration))?;
         let provider = match options.provider {
             LocalProvider::CPU => 0,
-            LocalProvider::CUDA => 1,
+            LocalProvider::Vulkan => 1,
             LocalProvider::Metal => 2,
             LocalProvider::Auto => 3,
         };
@@ -215,7 +221,7 @@ impl GgufRerankClient {
         let info = native.registered_device();
         let actual = match info.provider {
             0 => LocalProvider::CPU,
-            1 => LocalProvider::CUDA,
+            1 => LocalProvider::Vulkan,
             2 => LocalProvider::Metal,
             _ => return Err(GgufRerankError::invalid(GgufRerankErrorKind::Output)),
         };

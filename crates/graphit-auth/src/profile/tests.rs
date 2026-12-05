@@ -594,7 +594,7 @@ fn broker_update_drops_its_sign_in_and_local_update_keeps_it_active() {
     let mut d = local_fixture();
     let mut config = local();
     config.rerank = AiService::Local(LocalExecution {
-        device: LocalDevice::Cuda,
+        device: LocalDevice::Vulkan,
         device_id: 0,
     });
     d.update_provider("workstation", config.clone(), 50)
@@ -682,7 +682,7 @@ fn a_new_provider_replaces_the_configured_one_with_its_sign_in() {
     // Another local configuration replaces it, with a new space for re-embedding.
     let mut gpu = local();
     gpu.embedding = AiService::Local(LocalExecution {
-        device: LocalDevice::Cuda,
+        device: LocalDevice::Vulkan,
         device_id: 1,
     });
     d.add_provider("gpu".into(), gpu.clone(), 90).unwrap();
@@ -988,7 +988,7 @@ fn ai_protocol_dimension_modes_and_local_platform_rules_preserved() {
             .is_err()
         );
     }
-    for device in [LocalDevice::Auto, LocalDevice::Cpu, LocalDevice::Cuda] {
+    for device in [LocalDevice::Auto, LocalDevice::Cpu, LocalDevice::Vulkan] {
         assert!(
             LocalExecution {
                 device,

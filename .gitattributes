@@ -5,7 +5,6 @@ crates/graphit-ast/src/antlr_engine/cpp/generated/** linguist-generated=true -wh
 crates/graphit-ast/src/antlr_engine/grammars/** -whitespace
 
 # Preserve the upstream redistribution license byte-for-byte.
-crates/graphit-ai/licenses/NVIDIA-CUDA-LICENSE -whitespace
 
 # Canonical AST profiles and text oracles have stable bytes on every checkout.
 crates/graphit-ast/profiles/** text eol=lf

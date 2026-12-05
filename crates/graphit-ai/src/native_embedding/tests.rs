@@ -95,9 +95,11 @@ fn device_preflight_rejects_unsupported_backend_and_cpu_index_without_loading() 
     selected.device_id = 0;
     selected.provider = LocalProvider::Metal;
     assert_eq!(validate(selected).is_ok(), cfg!(target_os = "macos"));
-    selected.provider = LocalProvider::CUDA;
+    selected.provider = LocalProvider::Vulkan;
     selected.device_id = 2;
-    validate(selected).unwrap(); // Structural admission is not native availability.
+    // Structural admission is not native availability.
+    assert_eq!(validate(selected).is_ok(), !cfg!(target_os = "macos"));
+    selected.provider = LocalProvider::Auto;
     signal.cancel();
     assert_eq!(
         validate(selected).unwrap_err().kind(),
@@ -411,7 +413,7 @@ fn actual_cpu_device_registration() {
     assert!(!bundle.exists());
     // An impossible explicit accelerator index cannot retry a model on CPU.
     let mut unavailable = options(768, 1);
-    unavailable.provider = LocalProvider::CUDA;
+    unavailable.provider = LocalProvider::Vulkan;
     unavailable.device_id = i32::MAX;
     let request = RequestState::new(context(&signal));
     let error = NativeEmbeddingClient::load_native(
@@ -489,7 +491,7 @@ fn actual_upstream_cpu_recipe_compatibility() {
         assert_eq!(vector.len(), 768);
         assert!(vector.iter().all(|v| v.is_finite()));
         assert!((dot(vector, vector).sqrt() - 1.0).abs() < 1e-5);
-        // Same compatibility bound already used across CPU/CUDA implementations.
+        // Same compatibility bound already used across CPU/GPU implementations.
         assert!(cosine >= 0.99999, "role={input:?} cosine={cosine}");
         cases.push(
             serde_json::json!({"role": retained["cases"][index]["role"], "normalized": vector}),
@@ -519,8 +521,96 @@ fn actual_upstream_cpu_recipe_compatibility() {
 }
 
 #[test]
-#[ignore = "requires pinned BF16 GGUF and actual CUDA backend; four-role angular/ranking comparison"]
-fn actual_cuda_device_registration() {
+#[ignore = "requires pinned BF16 GGUF; GRAPHIT_TEST_AUTO_DEVICE=cpu|vulkan names the device auto must register"]
+fn actual_auto_device_registration_and_timing() {
+    let (_snapshot_root, snapshot_parent) = crate::model_artifact::test_snapshot_parent();
+    let path = PathBuf::from(
+        std::env::var_os("GRAPHIT_EMBEDDINGGEMMA2_MODEL").expect("pinned model fixture path"),
+    );
+    let expected = match std::env::var("GRAPHIT_TEST_AUTO_DEVICE").as_deref() {
+        Ok("cpu") => LocalProvider::CPU,
+        Ok("vulkan") => LocalProvider::Vulkan,
+        _ => panic!("GRAPHIT_TEST_AUTO_DEVICE must be cpu or vulkan"),
+    };
+    let _root = NativeSdkRoot::new().unwrap();
+    let signal = Cancellation::default();
+    // Software Vulkan (lavapipe) needs minutes for its first pipelines.
+    fn context(signal: &Cancellation) -> InferenceContext<'_> {
+        InferenceContext::new(signal, Instant::now() + Duration::from_secs(900))
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get() as u32);
+    let mut selected = options(768, threads);
+    selected.provider = LocalProvider::Auto;
+    let started = Instant::now();
+    let mut client = NativeEmbeddingClient::load(
+        &snapshot_parent,
+        real_source(&path),
+        selected,
+        limits(65536),
+        context(&signal),
+    )
+    .unwrap();
+    let loaded = started.elapsed();
+    let device = client.registered_device();
+    println!(
+        "auto_device={device:?} load_seconds={:.2}",
+        loaded.as_secs_f64()
+    );
+    assert_eq!(device.provider, expected);
+    assert_eq!(
+        device.fallback_reason,
+        (expected == LocalProvider::CPU).then_some(LocalDeviceFallback::AcceleratorUnavailable)
+    );
+    let golden = fixture();
+    let vector = client
+        .embed(
+            &["What is the capital of France?"],
+            NativeEmbeddingInput::Query,
+            context(&signal),
+        )
+        .unwrap()
+        .into_vectors()
+        .remove(0);
+    let baseline: Vec<f32> = golden["cases"][0]["normalized"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_f64().unwrap() as f32)
+        .collect();
+    let cosine =
+        dot(&vector, &baseline) / (dot(&vector, &vector) * dot(&baseline, &baseline)).sqrt();
+    println!("auto_query_cosine_to_cpu_golden={cosine}");
+    assert!(cosine >= 0.9999, "cosine={cosine}");
+    // A representative ~1000-token document, embedded repeatedly after a warm-up.
+    let document = "Graphit indexes source code and documentation for retrieval. ".repeat(100);
+    client
+        .embed(
+            &[&document],
+            NativeEmbeddingInput::Document,
+            context(&signal),
+        )
+        .unwrap();
+    let runs = 5;
+    let started = Instant::now();
+    for _ in 0..runs {
+        client
+            .embed(
+                &[&document],
+                NativeEmbeddingInput::Document,
+                context(&signal),
+            )
+            .unwrap();
+    }
+    println!(
+        "auto_document_embed provider={:?} threads={threads} runs={runs} mean_seconds={:.3}",
+        device.provider,
+        started.elapsed().as_secs_f64() / f64::from(runs)
+    );
+}
+
+#[test]
+#[ignore = "requires pinned BF16 GGUF and actual Vulkan backend; four-role angular/ranking comparison"]
+fn actual_vulkan_device_registration() {
     let (_snapshot_root, snapshot_parent) = crate::model_artifact::test_snapshot_parent();
     let path = PathBuf::from(
         std::env::var_os("GRAPHIT_EMBEDDINGGEMMA2_MODEL").expect("pinned model fixture path"),
@@ -528,7 +618,7 @@ fn actual_cuda_device_registration() {
     let _root = NativeSdkRoot::new().unwrap();
     let signal = Cancellation::default();
     let mut selected = options(768, 2);
-    selected.provider = LocalProvider::CUDA;
+    selected.provider = LocalProvider::Vulkan;
     selected.device_id = 0;
     let mut client = NativeEmbeddingClient::load(
         &snapshot_parent,
@@ -539,8 +629,8 @@ fn actual_cuda_device_registration() {
     )
     .unwrap();
     let device = client.registered_device();
-    assert!(device.matches_request(LocalProvider::CUDA, 0));
-    assert_eq!(device.provider, LocalProvider::CUDA);
+    assert!(device.matches_request(LocalProvider::Vulkan, 0));
+    assert_eq!(device.provider, LocalProvider::Vulkan);
     let golden = fixture();
     let mut vectors = Vec::new();
     let mut baselines = Vec::new();
@@ -631,7 +721,7 @@ fn actual_cuda_device_registration() {
         "representative tokens={tokens}"
     );
     assert_eq!(trigger.calls.load(Ordering::Relaxed), 0);
-    println!("gemma_cuda_representative_short_document tokens={tokens} max_tokens=8192");
+    println!("gemma_vulkan_representative_short_document tokens={tokens} max_tokens=8192");
     let near_limit = near_limit.unwrap();
     assert_eq!(near_limit.vectors().len(), 1);
     let vector = &near_limit.vectors()[0];
@@ -639,7 +729,7 @@ fn actual_cuda_device_registration() {
     assert!(vector.iter().all(|value| value.is_finite()));
     assert!((dot(vector, vector).sqrt() - 1.0).abs() <= 1e-5);
     println!(
-        "gemma_cuda_representative_short_document tokens={tokens} dimensions=768 normalized=true"
+        "gemma_vulkan_representative_short_document tokens={tokens} dimensions=768 normalized=true"
     );
     // The first window uses all 8192 positions, including its original prefix;
     // the partial second retains the Unicode/special-token tail. No padding is added.
@@ -688,7 +778,7 @@ fn actual_cuda_device_registration() {
         assert!(vector.iter().all(|value| value.is_finite()));
         assert!((dot(vector, vector).sqrt() - 1.0).abs() <= 1e-5);
         println!(
-            "gemma_cuda_document_windows role={input:?} windows=2 dimensions=768 normalized=true"
+            "gemma_vulkan_document_windows role={input:?} windows=2 dimensions=768 normalized=true"
         );
     }
     let cancelled = Cancellation::default();
@@ -778,18 +868,18 @@ fn actual_cuda_device_registration() {
         assert_eq!(gpu[0], relevant);
         rankings.push(
             serde_json::json!({"query_role": golden["cases"][query]["role"],
-            "cpu_order": cpu, "cuda_order": gpu}),
+            "cpu_order": cpu, "vulkan_order": gpu}),
         );
     }
     let report = serde_json::json!({
         "model_sha256": golden["model_sha256"], "reference_engine_commit": golden["sdk_commit"],
-        "device": "cuda:0", "weight_precision": "bf16", "zero_loss": false,
+        "device": "vulkan:0", "weight_precision": "bf16", "zero_loss": false,
         "minimum_cosine": 0.99999, "roles": observations, "rankings": rankings,
     });
-    if let Some(output) = std::env::var_os("GRAPHIT_GEMMA_CUDA_COMPARISON") {
+    if let Some(output) = std::env::var_os("GRAPHIT_GEMMA_VULKAN_COMPARISON") {
         std::fs::write(output, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     }
-    println!("gemma_cuda_comparison={report}");
+    println!("gemma_vulkan_comparison={report}");
 }
 fn dot(a: &[f32], b: &[f32]) -> f64 {
     assert_eq!(a.len(), b.len());

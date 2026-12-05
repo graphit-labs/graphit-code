@@ -133,7 +133,7 @@ async fn configuration_changes_with_same_metadata_reject_before_native() {
     service.install(original, context(&cancel)).unwrap();
     for provider in [
         graphit_auth::profile::LocalDevice::Cpu,
-        graphit_auth::profile::LocalDevice::Cuda,
+        graphit_auth::profile::LocalDevice::Vulkan,
     ] {
         let mut selection = fixture::cpu_selection();
         selection.embedding.as_mut().unwrap().device = provider;
@@ -473,7 +473,7 @@ async fn actual_local_no_active_disabled_purpose_execution_and_device_id_are_pre
     for (execution, purpose, kind) in [
         (
             LocalExecution {
-                device: LocalDevice::Cuda,
+                device: LocalDevice::Vulkan,
                 device_id: 0,
             },
             ServicePurpose::Embedding,
@@ -1150,7 +1150,7 @@ async fn actual_gemma_service_rpc_four_roles_and_retirement() {
             device_id: 0,
         },
         LocalExecution {
-            device: LocalDevice::Cuda,
+            device: LocalDevice::Vulkan,
             device_id: 0,
         },
         #[cfg(target_os = "macos")]

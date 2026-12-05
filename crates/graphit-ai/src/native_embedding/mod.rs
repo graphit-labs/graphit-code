@@ -129,7 +129,9 @@ pub struct NativeSdkRoot {
 }
 impl NativeSdkRoot {
     pub fn new() -> Result<Self> {
-        let native = ffi::make_sdk_root()
+        let backends = backend_directory()
+            .map_err(|e| NativeEmbeddingError::caused(NativeEmbeddingErrorKind::Native, e))?;
+        let native = ffi::make_sdk_root(&backends)
             .map_err(|e| NativeEmbeddingError::caused(NativeEmbeddingErrorKind::Native, e))?;
         if native.is_null() {
             return Err(NativeEmbeddingError::invalid(
@@ -138,6 +140,44 @@ impl NativeSdkRoot {
         }
         Ok(Self { _native: native })
     }
+}
+
+/// Directory of the engine's runtime-loaded backends: the CPU variants and Vulkan. A package
+/// keeps them with its libraries (`graphit-runtime/lib` on Linux, beside the executable on
+/// Windows); Cargo builds and tests load them from the engine's build output.
+#[cfg(feature = "vulkan")]
+fn backend_directory() -> std::io::Result<String> {
+    let executable = std::env::current_exe()?;
+    let directory = executable.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    let packaged = if cfg!(windows) {
+        directory.to_owned()
+    } else {
+        directory.join("graphit-runtime/lib")
+    };
+    let prefix = if cfg!(windows) {
+        "ggml-cpu-"
+    } else {
+        "libggml-cpu-"
+    };
+    let has_cpu = std::fs::read_dir(&packaged).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+    });
+    let selected = if has_cpu {
+        packaged
+    } else {
+        std::path::PathBuf::from(env!("GRAPHIT_GGML_BACKENDS_DIR"))
+    };
+    selected
+        .into_os_string()
+        .into_string()
+        .map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+/// The engine is linked with its CPU (and on macOS Metal) backend; nothing is loaded.
+#[cfg(not(feature = "vulkan"))]
+fn backend_directory() -> std::io::Result<String> {
+    Ok(String::new())
 }
 
 pub(crate) struct RequestState {
@@ -231,7 +271,7 @@ impl NativeEmbeddingClient {
         let info = native.registered_device();
         let provider = match info.provider {
             0 => LocalProvider::CPU,
-            1 => LocalProvider::CUDA,
+            1 => LocalProvider::Vulkan,
             2 => LocalProvider::Metal,
             _ => {
                 return Err(NativeEmbeddingError::invalid(
@@ -276,7 +316,7 @@ impl NativeEmbeddingClient {
         };
         let provider = match options.provider {
             LocalProvider::CPU => 0,
-            LocalProvider::CUDA => 1,
+            LocalProvider::Vulkan => 1,
             LocalProvider::Metal => 2,
             LocalProvider::Auto => 3,
         };
@@ -306,7 +346,13 @@ impl NativeEmbeddingClient {
         Ok(native)
     }
     fn validate_options(options: NativeEmbeddingOptions, limits: EmbeddingLimits) -> Result<()> {
-        if options.provider == LocalProvider::Metal && !cfg!(target_os = "macos") {
+        // macOS builds the Metal engine; Linux and Windows build Vulkan.
+        let foreign = if cfg!(target_os = "macos") {
+            LocalProvider::Vulkan
+        } else {
+            LocalProvider::Metal
+        };
+        if options.provider == foreign {
             return Err(NativeEmbeddingError::invalid(
                 NativeEmbeddingErrorKind::DeviceUnavailable,
             ));

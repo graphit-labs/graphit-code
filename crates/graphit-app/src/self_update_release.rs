@@ -8,6 +8,7 @@ use graphit_http::client::{
     BoundedClient, ClientPolicy, Limits as HttpLimits, NetworkError, NetworkRequest,
     NetworkRequestContext, NetworkResponseSink, NetworkStreamError,
 };
+use liblzma::read::XzDecoder;
 use reqwest::{
     Method, StatusCode,
     header::{CONTENT_LENGTH, HeaderMap, HeaderValue, LOCATION},
@@ -198,7 +199,7 @@ async fn prepare_from(
         .read(true)
         .write(true)
         .create_new(true)
-        .open(owned.join("release.tar.gz"))?;
+        .open(owned.join(target.archive_name()))?;
     let actual = receive(
         &source,
         release.archive.url,
@@ -416,8 +417,12 @@ fn extract(
     limits: Limits,
 ) -> Result<Vec<String>, PrepareError> {
     let fault = Cell::new(None);
+    let decoder: Box<dyn Read> = match target {
+        Target::WindowsAmd64 => Box::new(MultiGzDecoder::new(archive)),
+        _ => Box::new(XzDecoder::new_multi_decoder(archive)),
+    };
     let reader = CheckedRead {
-        reader: MultiGzDecoder::new(archive),
+        reader: decoder,
         original,
         left: limits.decoded_archive_bytes,
         fault: &fault,
@@ -599,7 +604,6 @@ fn validate_layout(
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/llama.cpp/licenses/LICENSE-jsonhpp",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/LICENSE-MIT",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/LICENSE-APACHE",
-        "graphit-runtime/licenses/nvidia/LICENSE",
         "graphit-runtime/licenses/cargo/lance/LICENSE",
         "graphit-runtime/licenses/cargo/lbug/LICENSE",
         "graphit-runtime/licenses/crates/graphit-ast/src/antlr_engine/cpp/vendor/antlr4/LICENSE.txt",
@@ -681,6 +685,14 @@ fn validate_runtime_metadata(
                 return Err(PrepareError::Layout);
             }
             required_file(package, &format!("graphit-runtime/lib/{}", library.soname))?;
+        }
+        // Runtime-loaded engine backends (CPU variants, Vulkan) live beside the libraries.
+        for backend in libraries.backends {
+            original.check()?;
+            if !normal_runtime_name(&backend.file) || backend.file.contains('/') {
+                return Err(PrepareError::Layout);
+            }
+            required_file(package, &format!("graphit-runtime/lib/{}", backend.file))?;
         }
     }
     if matches!(target, Target::DarwinArm64 | Target::WindowsAmd64) {
@@ -852,6 +864,11 @@ fn normal_runtime_name(value: &str) -> bool {
 struct RuntimeLibraries {
     platform: String,
     libraries: Vec<RuntimeLibrary>,
+    backends: Vec<RuntimeBackend>,
+}
+#[derive(serde::Deserialize)]
+struct RuntimeBackend {
+    file: String,
 }
 #[derive(serde::Deserialize)]
 struct RuntimeLibrary {

@@ -95,7 +95,7 @@ impl Secret {
 pub enum LocalDevice {
     Auto,
     Cpu,
-    Cuda,
+    Vulkan,
     Metal,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

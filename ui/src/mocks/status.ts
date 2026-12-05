@@ -81,7 +81,7 @@ export const statusHandlers = [
                   at: Date.now() - 90_000,
                   model: 'embeddinggemma2',
                   revision: 'q8_0',
-                  device: { requested_provider: 'Auto', requested_device_id: 0, provider: 'CUDA', device_id: 0, fallback_reason: null },
+                  device: { requested_provider: 'Auto', requested_device_id: 0, provider: 'Vulkan', device_id: 0, fallback_reason: null },
                   error: null,
                 },
               },

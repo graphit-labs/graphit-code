@@ -12,7 +12,7 @@
 namespace graphit::embedding {
 namespace {
 void diagnostic_log(ggml_log_level level, const char* message, void*) {
-    // Keep upstream failure details, including CUDA errors before GGML_ABORT.
+    // Keep upstream failure details, including GPU errors before GGML_ABORT.
     // Verbose model metadata remains behind the explicit SDK debug setting.
     if ((level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) && message) {
         std::fputs(message, stderr);
@@ -37,24 +37,38 @@ std::shared_ptr<Kernel> active_kernel() {
 }
 class Kernel {
 public:
-    Kernel() {
+    explicit Kernel(const std::string& backends) {
         const char* scheduler_debug = std::getenv("GGML_SCHED_DEBUG");
         const bool debug = scheduler_debug && std::atoi(scheduler_debug) > 0;
         llama_log_set(debug ? nullptr : diagnostic_log, nullptr);
         ggml_log_set(debug ? nullptr : diagnostic_log, nullptr);
         llama_backend_init();
+#ifdef GRAPHIT_GGML_BACKEND_DL
+        // Only this directory is searched: the best CPU variant for this host and,
+        // when its loader and a driver are present, Vulkan. A host without Vulkan
+        // fails to load that module silently and keeps the CPU.
+        if (backends.empty()) throw std::runtime_error("native_backend_directory");
+        ggml_backend_load_all_from_path(backends.c_str());
+        if (!ggml_backend_reg_by_name("CPU")) {
+            llama_backend_free();
+            throw std::runtime_error("native_cpu_backend_unavailable");
+        }
+#else
+        if (!backends.empty()) throw std::runtime_error("native_backend_directory");
+#endif
     }
     ~Kernel() { llama_backend_free(); }
     ggml_backend_dev_t select_device(uint8_t requested, unsigned device_id, uint8_t& actual) {
         // CPU and accelerators come from the same Cargo-built engine.
-        unsigned cuda_index = 0, metal_index = 0;
+        unsigned vulkan_index = 0, metal_index = 0;
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
             auto device = ggml_backend_dev_get(i);
-            if (ggml_backend_dev_type(device) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+            const auto type = ggml_backend_dev_type(device);
+            if (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
             const std::string backend = ggml_backend_reg_name(ggml_backend_dev_backend_reg(device));
             uint8_t provider;
             unsigned index;
-            if (backend == "CUDA") { provider = 1; index = cuda_index++; }
+            if (backend == "Vulkan") { provider = 1; index = vulkan_index++; }
             else if (backend == "Metal") { provider = 2; index = metal_index++; }
             else continue;
             if ((requested == 3 || requested == provider) && index == device_id) {
@@ -65,11 +79,11 @@ public:
         return nullptr;
     }
 };
-NativeSdkRoot::NativeSdkRoot() {
+NativeSdkRoot::NativeSdkRoot(rust::Str backends) {
     auto& state = publication();
     std::lock_guard<std::mutex> lock(state.mutex);
     if (state.booted) throw std::runtime_error("native_sdk_root_already_initialized");
-    kernel_ = std::make_shared<Kernel>();
+    kernel_ = std::make_shared<Kernel>(std::string(backends));
     state.kernel = kernel_; state.accepting = true; state.booted = true;
 }
 NativeSdkRoot::~NativeSdkRoot() {
@@ -77,7 +91,7 @@ NativeSdkRoot::~NativeSdkRoot() {
     { std::lock_guard<std::mutex> lock(state.mutex); state.accepting = false; }
     kernel_.reset();
 }
-std::unique_ptr<NativeSdkRoot> make_sdk_root() { return std::make_unique<NativeSdkRoot>(); }
+std::unique_ptr<NativeSdkRoot> make_sdk_root(rust::Str backends) { return std::make_unique<NativeSdkRoot>(backends); }
 NativeOwner::Borrow::Borrow(Slot& s, const RequestState& request) : slot(s) {
     if (slot.request) throw std::runtime_error("active_request_overlap");
     slot.request = &request;

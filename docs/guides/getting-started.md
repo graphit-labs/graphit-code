@@ -8,7 +8,7 @@ description: "Install Graphit Code, initialize a project, connect an agent and c
 ## 1. Install
 
 ```bash
-# Linux x86-64 or macOS Apple Silicon
+# Linux x86-64 (needs curl and xz) or macOS Apple Silicon
 curl -fsSL https://raw.githubusercontent.com/graphit-labs/graphit-code/main/install.sh | sh
 
 # Pick a directory or a release

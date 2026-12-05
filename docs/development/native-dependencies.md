@@ -43,13 +43,17 @@ the adapter requires.
 ## llama.cpp
 
 - `crates/graphit-ai/Cargo.toml`: `llama-cpp-sys-2` with `default-features = false`; `metal` on
-  macOS; the `cuda` feature (forwarded from `graphit-app/cuda` and `graphit-daemon/cuda`) enables
-  `cuda-no-vmm` + `dynamic-link`.
+  macOS; the `vulkan` feature (forwarded from `graphit-app/vulkan` and `graphit-daemon/vulkan`)
+  enables `vulkan` + `dynamic-backends` (`GGML_BACKEND_DL`, `GGML_CPU_ALL_VARIANTS`).
 - `graphit-ai/build.rs` compiles the embedding/rerank `cxx` bridge (C++17) against the ggml
-  headers exposed by the crate (`DEP_LLAMA_GGML_CMAKE_DIR`).
-- Linux release builds use CUDA 12.9.1 with architectures `75-real;80-real;86-real;89-real;90-virtual`;
-  the CUDA runtime and cuBLAS are shipped in the release archive. CPU, CUDA and Metal use the same
-  engine; device selection happens at runtime.
+  headers exposed by the crate (`DEP_LLAMA_GGML_CMAKE_DIR`). With `vulkan` it records the
+  engine's backend directory (`DEP_LLAMA_BACKENDS_DIR`) for Cargo builds and tests.
+- Linux and Windows releases build with `vulkan`: `libllama`/`libggml`/`libggml-base` are shared
+  libraries and the model server loads, at startup and only from its package, the CPU variant
+  that best fits the host plus the Vulkan backend. Without a Vulkan loader or device the CPU is
+  used. The build needs the LunarG Vulkan SDK (`VULKAN_SDK`, `glslc`); without the feature the
+  engine links one portable CPU backend statically. macOS links Metal statically. CPU, Vulkan
+  and Metal use the same engine; device selection happens at runtime.
 - `scripts/package-release.sh` checks the resolved `llama-cpp-sys-2` version when packaging.
 
 ## ANTLR
@@ -102,6 +106,6 @@ the row above, and update `THIRD_PARTY_LICENSES.md`.
 
 | Platform | CI runner | Extra packages |
 |---|---|---|
-| linux-amd64 | ubuntu-22.04 | gcc-13, cmake, clang, llvm, libclang-dev, libssl-dev, pkg-config, protobuf-compiler, patchelf; CUDA 12.9.1 for release |
+| linux-amd64 | ubuntu-22.04 | gcc-13, cmake, clang, llvm, libclang-dev, libssl-dev, pkg-config, protobuf-compiler, patchelf; LunarG Vulkan SDK for release |
 | darwin-arm64 | macos-15 | cmake, openssl@3, protobuf, pkg-config, llvm |
-| windows-amd64 | windows-2022 | MSVC 2022, protoc, llvm, ninja, unzip, vcpkg `openssl:x64-windows` + `pkgconf` |
+| windows-amd64 | windows-2022 | MSVC 2022, protoc, llvm, ninja, unzip, vcpkg `openssl:x64-windows` + `pkgconf`; LunarG Vulkan SDK for release |

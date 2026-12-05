@@ -198,7 +198,9 @@ live in the Broker's bucket under `v1/projects/<id>/corpora/`.
 - **Health and shutdown**: the image's health check runs `graphit daemon status`;
   `docker stop --time 15 graphit` stops it cleanly. State stays in the volume, project data in
   each repository's `.graphit/`; web sign-ins end with the process.
-- **GPU**: a CUDA-enabled release image, `--gpus all`, and `cuda` on the provider
+- **GPU**: the image has the Vulkan loader; pass the GPU with its Vulkan driver (NVIDIA:
+  `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,graphics`; Mesa drivers: `--device /dev/dri`
+  in a derived image with `mesa-vulkan-drivers`) and set `vulkan` on the provider
   ([AI models](ai-models.md)).
 - **Agents inside the container**: a derived image with the agent CLI and
   `GRAPHIT_MODULES__AGENT=true`.

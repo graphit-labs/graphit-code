@@ -19,8 +19,13 @@ impl Target {
     pub(super) fn root_name(self) -> String {
         format!("graphit-{}", self.name())
     }
+    /// Windows keeps gzip because its tar.exe reads no xz.
     pub(super) fn archive_name(self) -> String {
-        format!("{}.tar.gz", self.root_name())
+        let extension = match self {
+            Self::WindowsAmd64 => "tar.gz",
+            _ => "tar.xz",
+        };
+        format!("{}.{extension}", self.root_name())
     }
     pub(crate) fn binaries(self) -> [&'static str; 2] {
         match self {
@@ -241,7 +246,13 @@ mod tests {
             assert_eq!(release.target, target);
             assert_eq!(release.tag, "v1.2.3");
             assert_eq!(release.archive.bytes, 123);
-            assert!(release.checksum.url.path().ends_with(".tar.gz.sha256"));
+            assert!(
+                release
+                    .checksum
+                    .url
+                    .path()
+                    .ends_with(&format!("{}.sha256", target.archive_name()))
+            );
             assert_eq!(
                 target.binaries()[0].ends_with(".exe"),
                 target == Target::WindowsAmd64
@@ -280,10 +291,10 @@ mod tests {
             Err(MetadataError::AmbiguousAsset)
         ));
         for bad in [
-            "https://github.com/foreign/repo/releases/download/v1.2.3/graphit-linux-amd64.tar.gz",
-            "https://github.com/graphit-labs/graphit-code/releases/download/v1.2.2/graphit-linux-amd64.tar.gz",
-            "http://github.com/graphit-labs/graphit-code/releases/download/v1.2.3/graphit-linux-amd64.tar.gz",
-            "https://private:canary@github.com/graphit-labs/graphit-code/releases/download/v1.2.3/graphit-linux-amd64.tar.gz",
+            "https://github.com/foreign/repo/releases/download/v1.2.3/graphit-linux-amd64.tar.xz",
+            "https://github.com/graphit-labs/graphit-code/releases/download/v1.2.2/graphit-linux-amd64.tar.xz",
+            "http://github.com/graphit-labs/graphit-code/releases/download/v1.2.3/graphit-linux-amd64.tar.xz",
+            "https://private:canary@github.com/graphit-labs/graphit-code/releases/download/v1.2.3/graphit-linux-amd64.tar.xz",
         ] {
             let mut value = wire("v1.2.3", target);
             value["assets"][0]["browser_download_url"] = json!(bad);
@@ -319,14 +330,14 @@ mod tests {
     }
     #[test]
     fn exact_named_checksum_is_required_and_ambiguity_is_not_ignored() {
-        let name = "graphit-linux-amd64.tar.gz";
+        let name = "graphit-linux-amd64.tar.xz";
         let hash = "AB".repeat(32);
         assert_eq!(
             checksum(format!("{hash}  {name}\n").as_bytes(), name).unwrap(),
             [0xab; 32]
         );
         assert_eq!(
-            checksum(format!("{hash}  other.tar.gz\n").as_bytes(), name),
+            checksum(format!("{hash}  other.tar.xz\n").as_bytes(), name),
             Err(MetadataError::MissingChecksum)
         );
         assert_eq!(

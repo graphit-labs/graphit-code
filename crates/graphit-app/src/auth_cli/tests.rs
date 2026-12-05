@@ -258,7 +258,7 @@ fn provider_creation_defaults_match_kind_and_each_provider_replaces_the_last() {
             "--type",
             "local",
             "--embedding-device",
-            "cuda",
+            "vulkan",
         ],
         5,
     );
@@ -439,7 +439,7 @@ fn provider_update_preserves_omitted_settings_and_keeps_the_local_sign_in() {
             "--type",
             "local",
             "--embedding-device",
-            "cuda",
+            "vulkan",
             "--embedding-device-id",
             "2",
             "--s3-bucket",
@@ -772,7 +772,7 @@ fn direct_identity_options_are_required_and_local_device_flags_are_canonical() {
     for option in ["--embedding-device", "--rerank-device"] {
         for (literal, expected) in [
             ("cpu", graphit_auth::profile::LocalDevice::Cpu),
-            ("cuda", graphit_auth::profile::LocalDevice::Cuda),
+            ("vulkan", graphit_auth::profile::LocalDevice::Vulkan),
             ("metal", graphit_auth::profile::LocalDevice::Metal),
             ("auto", graphit_auth::profile::LocalDevice::Auto),
         ] {

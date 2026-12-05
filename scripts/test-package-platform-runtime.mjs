@@ -66,6 +66,30 @@ test('Windows stages recursive OpenSSL and VC143 CRT app-local, with exact hashe
   assert.ok(fs.existsSync(path.join(f.stage, 'graphit-runtime/licenses/windows-amd64/Microsoft-VC-REDIST-NOTICE.txt')));
   assert.ok(!JSON.stringify(manifest).includes(f.root));
 });
+test('Windows stages the dynamic engine and its CPU/Vulkan backends app-local; the Vulkan loader stays on the host', t => {
+  const f = fixture(t);
+  for (const name of ['llama.dll', 'ggml.dll', 'ggml-base.dll']) f.file(`engine/bin/${name}`, `engine ${name}`);
+  for (const name of ['ggml-cpu-x64.dll', 'ggml-cpu-haswell.dll', 'ggml-vulkan.dll']) f.file(`engine/backends/${name}`, `backend ${name}`);
+  f.file('redist/x64/Microsoft.VC143.CRT/vcruntime140.dll', 'crt');
+  const run = windowsTools({
+    'graphit.exe': ['KERNEL32.dll'], 'graphit-model-server.exe': ['llama.dll', 'ggml.dll', 'ggml-base.dll', 'KERNEL32.dll'],
+    'llama.dll': ['ggml.dll', 'ggml-base.dll', 'VCRUNTIME140.dll'], 'ggml.dll': ['ggml-base.dll'],
+    'ggml-cpu-x64.dll': ['ggml-base.dll'], 'ggml-cpu-haswell.dll': ['ggml-base.dll'], 'ggml-vulkan.dll': ['ggml-base.dll', 'vulkan-1.dll', 'VCRUNTIME140.dll'],
+  });
+  f.file('payload/graphit-model-server.exe');
+  const manifest = packagePlatformRuntime('windows-amd64', f.stage, ['graphit.exe', 'graphit-model-server.exe'], { env: { VCToolsRedistDir: path.join(f.root, 'redist') }, run, engine: path.join(f.root, 'engine') });
+  const names = manifest.libraries.map(entry => entry.name).sort();
+  assert.deepEqual(names, ['ggml-base.dll', 'ggml-cpu-haswell.dll', 'ggml-cpu-x64.dll', 'ggml-vulkan.dll', 'ggml.dll', 'llama.dll', 'vcruntime140.dll']);
+  for (const entry of manifest.libraries) { assert.equal(entry.file, entry.name); assert.ok(fs.existsSync(path.join(f.stage, entry.file))); }
+  assert.deepEqual(manifest.optional_host_libraries, ['vulkan-1.dll']);
+  assert.ok(!fs.existsSync(path.join(f.stage, 'vulkan-1.dll')));
+  assert.ok(!JSON.stringify(manifest).includes(f.root));
+  // The loader is optional only for the Vulkan backend, and the engine must come from Cargo's output.
+  assert.throws(() => packagePlatformRuntime('windows-amd64', f.stage, ['graphit.exe'], { env: {}, run: windowsTools({ 'graphit.exe': ['vulkan-1.dll'] }) }), /unsupported Windows runtime dependency/);
+  assert.throws(() => packagePlatformRuntime('windows-amd64', f.stage, ['graphit-model-server.exe'], { env: {}, run }), /missing Cargo engine directory/);
+  fs.rmSync(path.join(f.root, 'engine/backends/ggml-vulkan.dll'));
+  assert.throws(() => packagePlatformRuntime('windows-amd64', f.stage, ['graphit-model-server.exe'], { env: { VCToolsRedistDir: path.join(f.root, 'redist') }, run, engine: path.join(f.root, 'engine') }), /CPU variants and Vulkan/);
+});
 test('Windows reuses equal readonly CRT content and preserves replacement errors for changed content', t => {
   const f = fixture(t);
   const source = fs.realpathSync(f.file('redist/x64/Microsoft.VC143.CRT/vcruntime140.dll', 'current-runtime'));

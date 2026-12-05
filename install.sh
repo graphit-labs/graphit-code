@@ -55,7 +55,11 @@ case "$(uname -s):$(uname -m)" in
   Darwin:arm64) platform=darwin-arm64 ;;
   *) fail "No release target for this operating system and architecture" ;;
 esac
-archive_name="graphit-$platform.tar.gz"
+# GNU tar decodes xz through the xz program; the macOS tar decodes it itself.
+if [ "$platform" = linux-amd64 ] && ! command -v xz >/dev/null 2>&1; then
+  fail "Required tool not found: xz (install xz-utils)"
+fi
+archive_name="graphit-$platform.tar.xz"
 if [ -n "$version" ]; then
   base_url="https://github.com/$repo/releases/download/$version"
 else
@@ -83,7 +87,7 @@ else
   actual=$(shasum -a 256 "$temp_dir/$archive_name" | awk '{print $1}')
 fi
 [ "$actual" = "$expected" ] || fail "Release archive checksum mismatch"
-tar -xzf "$temp_dir/$archive_name" -C "$temp_dir"
+tar -xJf "$temp_dir/$archive_name" -C "$temp_dir"
 package_root="$temp_dir/graphit-$platform"
 for file in graphit graphit-model-server graphit-runtime/LICENSE graphit-runtime/build.json; do
   [ -s "$package_root/$file" ] || fail "Release archive is missing $file"

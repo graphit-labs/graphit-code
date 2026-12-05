@@ -461,7 +461,7 @@ async fn actual_idle_ack(receiver: &mut watch::Receiver<u64>) {
 }
 
 #[tokio::test]
-#[ignore = "requires both pinned real GGUF artifacts; optional GRAPHIT_TEST_MODELS_DEVICE=cuda"]
+#[ignore = "requires both pinned real GGUF artifacts; optional GRAPHIT_TEST_MODELS_DEVICE=vulkan"]
 async fn actual_gguf_idle_release_reload_and_inflight_peer_independence() {
     let (_snapshot_root, snapshot_parent) = fixture::snapshot_parent();
     let _sdk = graphit_ai::native_embedding::NativeSdkRoot::new().unwrap();
@@ -481,9 +481,9 @@ async fn actual_gguf_idle_release_reload_and_inflight_peer_independence() {
             graphit_auth::profile::LocalDevice::Cpu,
             graphit_ai::local_execution::LocalProvider::CPU,
         ),
-        Ok("cuda") => (
-            graphit_auth::profile::LocalDevice::Cuda,
-            graphit_ai::local_execution::LocalProvider::CUDA,
+        Ok("vulkan") => (
+            graphit_auth::profile::LocalDevice::Vulkan,
+            graphit_ai::local_execution::LocalProvider::Vulkan,
         ),
         Ok(_) => panic!("unsupported test device selector"),
     };

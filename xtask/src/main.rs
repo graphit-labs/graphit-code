@@ -538,9 +538,10 @@ enum Xtask {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         arguments: Vec<String>,
     },
-    /// Run `cargo xtask cargo …` in the CUDA 12.9.1 build container (docker/cuda); tests get the
-    /// host GPUs. Add the `cuda` feature yourself, e.g. `--features graphit-app/cuda`.
-    Cuda {
+    /// Run `cargo xtask cargo …` in the Vulkan SDK build container (docker/vulkan); tests get the
+    /// host's /dev/dri and Mesa's software Vulkan. Add the `vulkan` feature yourself, e.g.
+    /// `--features graphit-app/vulkan`.
+    Vulkan {
         #[arg(value_parser = ["build", "check", "clippy", "test", "rustc", "nextest"])]
         command: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -581,7 +582,7 @@ fn run() -> Result<(), String> {
                 .collect::<Vec<_>>();
             execute(root, &args)
         }
-        Xtask::Cuda { command, arguments } => cuda(root, &command, &arguments),
+        Xtask::Vulkan { command, arguments } => vulkan(root, &command, &arguments),
         Xtask::Check => check(root),
         Xtask::Safety => safety::run(root),
         Xtask::Test { selectors } => test_selection::run_selected(root, &selectors),
@@ -739,13 +740,13 @@ fn execute(root: &Path, arguments: &[&str]) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-const CUDA_IMAGE: &str = "graphit-cuda:12.9.1";
+const VULKAN_IMAGE: &str = "graphit-vulkan:1.4.363.1";
 
-/// Runs `cargo xtask cargo …` inside docker/cuda. Home, the workspace and /tmp keep their host
+/// Runs `cargo xtask cargo …` inside docker/vulkan. Home, the workspace and /tmp keep their host
 /// paths, so caches, toolchains and model paths in `GRAPHIT_*` variables work unchanged; output
-/// goes to `target/cuda` because its native libraries are built against the container's glibc.
+/// goes to `target/vulkan` because its native libraries are built against the container's glibc.
 #[cfg(unix)]
-fn cuda(root: &Path, command: &str, arguments: &[String]) -> Result<(), String> {
+fn vulkan(root: &Path, command: &str, arguments: &[String]) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     let docker = |args: &mut Command, what: &str| -> Result<(), String> {
         let status = args.status().map_err(|e| format!("docker: {e}"))?;
@@ -756,11 +757,11 @@ fn cuda(root: &Path, command: &str, arguments: &[String]) -> Result<(), String> 
     };
     docker(
         Command::new("docker")
-            .args(["build", "--quiet", "--tag", CUDA_IMAGE])
+            .args(["build", "--quiet", "--tag", VULKAN_IMAGE])
             .args(["--build-arg", "UBUNTU_MIRROR"])
-            .arg(root.join("docker/cuda"))
+            .arg(root.join("docker/vulkan"))
             .stdout(Stdio::null()),
-        "CUDA image build",
+        "Vulkan image build",
     )?;
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
     let cargo_home = env::var_os("CARGO_HOME").map_or_else(|| home.join(".cargo"), PathBuf::from);
@@ -768,8 +769,8 @@ fn cuda(root: &Path, command: &str, arguments: &[String]) -> Result<(), String> 
     let mut run = Command::new("docker");
     run.args(["run", "--rm", "--init"])
         .arg(format!("--user={}:{}", owner.uid(), owner.gid()));
-    if matches!(command, "test" | "nextest") {
-        run.args(["--gpus", "all"]);
+    if matches!(command, "test" | "nextest") && Path::new("/dev/dri").is_dir() {
+        run.arg("--device=/dev/dri");
     }
     let mut mounts = vec![home.as_path(), Path::new("/tmp")];
     if !root.starts_with(&home) {
@@ -781,14 +782,14 @@ fn cuda(root: &Path, command: &str, arguments: &[String]) -> Result<(), String> 
     run.arg(format!("--workdir={}", root.display()))
         .arg(format!("--env=HOME={}", home.display()))
         .arg(format!(
-            "--env=PATH={}/bin:/opt/cuda/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "--env=PATH={}/bin:/opt/vulkan-sdk/x86_64/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             cargo_home.display()
         ))
         .arg(format!(
             "--env=CARGO_TARGET_DIR={}",
-            root.join("target/cuda").display()
+            root.join("target/vulkan").display()
         ));
-    let forwarded = ["GRAPHIT_", "CMAKE_", "RUST_", "CUDA_VISIBLE_DEVICES"];
+    let forwarded = ["GRAPHIT_", "CMAKE_", "RUST_", "GGML_VK_"];
     let cargo = [
         "CARGO_HOME",
         "RUSTUP_HOME",
@@ -803,14 +804,14 @@ fn cuda(root: &Path, command: &str, arguments: &[String]) -> Result<(), String> 
             run.arg(format!("--env={name}"));
         }
     }
-    run.args([CUDA_IMAGE, "cargo", "xtask", "cargo", command])
+    run.args([VULKAN_IMAGE, "cargo", "xtask", "cargo", command])
         .args(arguments);
-    docker(&mut run, &format!("cargo xtask cuda {command}"))
+    docker(&mut run, &format!("cargo xtask vulkan {command}"))
 }
 
 #[cfg(not(unix))]
-fn cuda(_: &Path, _: &str, _: &[String]) -> Result<(), String> {
-    Err("cargo xtask cuda needs Linux with Docker and the NVIDIA container toolkit".into())
+fn vulkan(_: &Path, _: &str, _: &[String]) -> Result<(), String> {
+    Err("cargo xtask vulkan needs Linux with Docker".into())
 }
 
 fn check(root: &Path) -> Result<(), String> {

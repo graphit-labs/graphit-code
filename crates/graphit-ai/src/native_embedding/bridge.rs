@@ -36,7 +36,7 @@ pub(crate) mod ffi {
     unsafe extern "C++" {
         include!("src/native_embedding/native.h");
         type NativeSdkRoot;
-        fn make_sdk_root() -> Result<UniquePtr<NativeSdkRoot>>;
+        fn make_sdk_root(backends: &str) -> Result<UniquePtr<NativeSdkRoot>>;
         type NativeOwner;
         fn make_owner(
             path: &str,

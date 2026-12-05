@@ -31,7 +31,7 @@ enum Mode {
     Escape,
     Cycle,
     Special,
-    InvalidGzip,
+    InvalidCompression,
     HttpError,
     DeclaredSize,
     EscapingPath,
@@ -74,7 +74,6 @@ fn files(target: Target) -> Vec<(String, Vec<u8>)> {
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/llama.cpp/licenses/LICENSE-jsonhpp",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/LICENSE-MIT",
         "graphit-runtime/licenses/cargo/llama-cpp-sys-2/LICENSE-APACHE",
-        "graphit-runtime/licenses/nvidia/LICENSE",
         "graphit-runtime/licenses/cargo/lance/LICENSE",
         "graphit-runtime/licenses/cargo/lbug/LICENSE",
         "graphit-runtime/licenses/cargo/lbug/lbug-src/third_party/dependency/LICENSE",
@@ -91,6 +90,11 @@ fn files(target: Target) -> Vec<(String, Vec<u8>)> {
     if target == Target::LinuxAmd64 {
         let library = b"controlled CPU runtime library".to_vec();
         files.push(("graphit-runtime/lib/libstdc++.so.6".into(), library.clone()));
+        let backend = b"controlled CPU backend".to_vec();
+        files.push((
+            "graphit-runtime/lib/libggml-cpu-x64.so".into(),
+            backend.clone(),
+        ));
         let executables: Vec<_> = target
             .binaries()
             .into_iter()
@@ -98,6 +102,7 @@ fn files(target: Target) -> Vec<(String, Vec<u8>)> {
             .collect();
         files.push(("graphit-runtime/linux-libraries.json".into(), serde_json::to_vec(&json!({
             "platform":target.name(),"libraries":[{"soname":"libstdc++.so.6","sha256":bytes_hash(&library),"runpath":"$ORIGIN"}],
+            "backends":[{"file":"libggml-cpu-x64.so","sha256":bytes_hash(&backend),"runpath":"$ORIGIN"}],
             "executables":executables
         })).unwrap()));
     } else {
@@ -148,16 +153,10 @@ fn bytes_hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 fn archive(target: Target, mode: Mode, executable: Option<&Path>) -> Vec<u8> {
-    if mode == Mode::InvalidGzip {
-        return b"not a gzip or TAR archive".to_vec();
+    if mode == Mode::InvalidCompression {
+        return b"not a compressed TAR archive".to_vec();
     }
-    let compression = if executable.is_some() {
-        flate2::Compression::fast()
-    } else {
-        flate2::Compression::default()
-    };
-    let gzip = flate2::write::GzEncoder::new(Vec::new(), compression);
-    let mut archive = tar::Builder::new(gzip);
+    let mut archive = tar::Builder::new(Vec::new());
     // Release packages contain regular executable entries, including sparse ELF inputs.
     archive.sparse(false);
     let files = files(target);
@@ -309,8 +308,23 @@ fn archive(target: Target, mode: Mode, executable: Option<&Path>) -> Vec<u8> {
         header.set_cksum();
         archive.append(&header, &b"x"[..]).unwrap();
     }
-    let gzip = archive.into_inner().unwrap();
-    gzip.finish().unwrap()
+    let tar = archive.into_inner().unwrap();
+    // Each platform's release format: gzip on Windows, xz elsewhere.
+    let fast = executable.is_some();
+    if target == Target::WindowsAmd64 {
+        let level = if fast {
+            flate2::Compression::fast()
+        } else {
+            flate2::Compression::default()
+        };
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), level);
+        gzip.write_all(&tar).unwrap();
+        gzip.finish().unwrap()
+    } else {
+        let mut xz = liblzma::write::XzEncoder::new(Vec::new(), if fast { 0 } else { 6 });
+        xz.write_all(&tar).unwrap();
+        xz.finish().unwrap()
+    }
 }
 struct Fixture {
     source: Source,
@@ -398,7 +412,7 @@ impl Fixture {
                     let _ = socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture").await;
                     continue;
                 }
-                let is_archive = request.ends_with(".tar.gz");
+                let is_archive = request.ends_with(".tar.gz") || request.ends_with(".tar.xz");
                 let body = if request == "/metadata" {
                     &metadata
                 } else if request.ends_with(".sha256") {
@@ -509,7 +523,7 @@ async fn actual_tcp_http_sha_tar_and_private_stage_support_all_package_targets()
         assert!(!format!("{ready:?}").contains(&container.display().to_string()));
         let requests = fixture.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 3);
-        assert!(requests[1].ends_with(".tar.gz.sha256"));
+        assert!(requests[1].ends_with(&format!("{}.sha256", target.archive_name())));
         drop(ready);
         assert!(!container.exists());
         assert!(empty(stage.path()));
@@ -564,7 +578,7 @@ async fn invalid_http_json_hash_truncation_and_archive_never_return_a_prepared_o
         Mode::BadJson,
         Mode::BadHash,
         Mode::Truncated,
-        Mode::InvalidGzip,
+        Mode::InvalidCompression,
         Mode::MissingGgufNotice,
         Mode::MissingRuntimeLibrary,
         Mode::InvalidRuntimePath,
@@ -770,7 +784,7 @@ fn abandoned_extraction_worker_retains_real_stage_until_its_owned_work_retires()
             assert_eq!(entries.len(), 1);
             let container = entries[0].path();
             assert_eq!(
-                fs::metadata(container.join("release.tar.gz"))
+                fs::metadata(container.join(target.archive_name()))
                     .unwrap()
                     .len(),
                 archive(target, Mode::Good, None).len() as u64

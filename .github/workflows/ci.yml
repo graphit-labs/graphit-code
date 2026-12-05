@@ -224,7 +224,7 @@ jobs:
                   memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
           names = ("ImageOS", "ImageVersion", "CC", "CXX", "CFLAGS", "CPPFLAGS", "CXXFLAGS", "LDFLAGS", "RUSTFLAGS", "RUSTDOCFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET", "CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG", "CMAKE_GENERATOR", "CMAKE_TOOLCHAIN_FILE", "CMAKE_PLATFORM_NO_VERSIONED_SONAME", "OPENSSL_DIR", "OPENSSL_ROOT_DIR", "PKG_CONFIG", "LIBCLANG_PATH", "VCToolsVersion", "WindowsSDKVersion", "GRAPHIT_CI_VCPKG_REVISION")
           options = {name: os.environ.get(name, "") for name in names}
-          prefixes = ("CC_", "CXX_", "GGML_", "LLAMA_", "CMAKE_", "CARGO_PROFILE_", "CUDA", "CUDNN", "LBUG_")
+          prefixes = ("CC_", "CXX_", "GGML_", "LLAMA_", "CMAKE_", "CARGO_PROFILE_", "VULKAN", "LBUG_")
           options.update({name: value for name, value in os.environ.items() if name.startswith(prefixes) or name in ("HOST_CC", "HOST_CXX", "TARGET_CC", "TARGET_CXX")})
           identity = dict(tools=tools, architecture=platform.machine(), options=options)
           digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()

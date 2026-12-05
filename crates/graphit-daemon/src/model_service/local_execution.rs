@@ -75,7 +75,7 @@ pub(crate) fn local_provider(device: LocalDevice) -> LocalProvider {
     match device {
         LocalDevice::Auto => LocalProvider::Auto,
         LocalDevice::Cpu => LocalProvider::CPU,
-        LocalDevice::Cuda => LocalProvider::CUDA,
+        LocalDevice::Vulkan => LocalProvider::Vulkan,
         LocalDevice::Metal => LocalProvider::Metal,
     }
 }
@@ -121,12 +121,12 @@ mod tests {
     #[test]
     fn embedding_and_rerank_keep_independent_canonical_devices() {
         let selected = LocalExecutionSelection::from_services(
-            &local(LocalDevice::Cuda, 2),
+            &local(LocalDevice::Vulkan, 2),
             &local(LocalDevice::Cpu, 0),
             true,
         )
         .unwrap();
-        assert_eq!(selected.embedding.unwrap().device, LocalDevice::Cuda);
+        assert_eq!(selected.embedding.unwrap().device, LocalDevice::Vulkan);
         assert_eq!(selected.embedding.unwrap().device_id, 2);
         assert_eq!(selected.rerank.unwrap().device, LocalDevice::Cpu);
         assert_eq!(selected.rerank.unwrap().device_id, 0);
@@ -174,7 +174,7 @@ mod tests {
     fn broker_embedding_does_not_disable_opted_in_local_rerank() {
         let selected = LocalExecutionSelection::from_services(
             &AiService::Broker,
-            &local(LocalDevice::Cuda, 1),
+            &local(LocalDevice::Vulkan, 1),
             true,
         )
         .unwrap();
@@ -187,7 +187,7 @@ mod tests {
     fn local_cpu_index_and_runtime_index_overflow_are_configuration_errors() {
         for execution in [
             local(LocalDevice::Cpu, 1),
-            local(LocalDevice::Cuda, u32::MAX),
+            local(LocalDevice::Vulkan, u32::MAX),
         ] {
             let error =
                 LocalExecutionSelection::from_services(&execution, &AiService::Disabled, false)

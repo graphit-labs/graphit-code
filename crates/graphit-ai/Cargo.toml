@@ -8,7 +8,10 @@ publish = false
 autotests = false
 
 [features]
-cuda = ["llama-cpp-sys-2/cuda-no-vmm", "llama-cpp-sys-2/dynamic-link"]
+# Linux and Windows releases: the engine loads the best CPU variant for the host and, when a
+# Vulkan loader and driver are present, the Vulkan GPU backend at runtime. Builds need the
+# Vulkan SDK (glslc, headers). Without it the engine links one portable CPU backend.
+vulkan = ["llama-cpp-sys-2/vulkan", "llama-cpp-sys-2/dynamic-backends"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 llama-cpp-sys-2 = { git = "https://github.com/utilityai/llama-cpp-rs", rev = "424d1ffe6c1c4212d5da8e6075f473e33e35fb7f", default-features = false, features = ["metal"] }

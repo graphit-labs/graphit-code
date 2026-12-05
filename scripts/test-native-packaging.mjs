@@ -71,7 +71,6 @@ try {
   write(path.join(project, "LICENSE"), "product fixture license\n");
   for (const notice of ggufNotices) write(path.join(ggufSource, "llama.cpp", notice), "upstream notice: " + notice);
   for (const notice of ["LICENSE-MIT", "LICENSE-APACHE"]) write(path.join(ggufSource, "..", notice), "binding notice: " + notice);
-  write(path.join(project, "crates/graphit-ai/licenses/NVIDIA-CUDA-LICENSE"), "NVIDIA redistribution notice");
   for (const notice of ["crates/graphit-ast/src/antlr_engine/cpp/vendor/antlr4/LICENSE.txt", "crates/graphit-ast/src/antlr_engine/cpp/generated/GRAMMAR_NOTICES.md", "crates/graphit-ast/grammars/tree_sitter/test/LICENSE"]) {
     write(path.join(project, notice), "fixture native source notice: " + notice + "\n");
   }
@@ -142,10 +141,11 @@ const directory = patched && process.env.FIXTURE_LINUX_ISSUE !== "outside-packag
 for (const name of ${JSON.stringify(linuxNames)}) console.log(name + " => " + path.join(directory, name) + " (0x1234)");
 if (process.env.FIXTURE_NATIVE_ENGINE) {
   const selected = process.env.FIXTURE_LINUX_ISSUE === "outside-engine" ? process.env.FIXTURE_NATIVE_OUTSIDE : process.env.FIXTURE_NATIVE_ENGINE;
-  for (const name of ["libllama.so", "libggml.so", "libggml-base.so", "libggml-cpu.so", "libggml-cuda.so"])
+  for (const name of ["libllama.so", "libggml.so", "libggml-base.so"])
     console.log(name + " => " + path.join(patched ? root : path.join(selected, "lib"), name) + " (0x1234)");
-  for (const name of ["libcudart.so.", "libcublas.so.", "libcublasLt.so."].map(name => name + (process.env.FIXTURE_CUDA_MAJOR || "12")))
-    console.log(name + " => " + path.join(patched ? root : path.join(process.env.CUDA_PATH, "lib64"), name) + " (0x1234)");
+  // The host's Vulkan loader is optional: present or not, it is never packaged.
+  if (path.basename(file) === "libggml-vulkan.so")
+    console.log("libvulkan.so.1 => " + (process.env.FIXTURE_VULKAN_LOADER ? "/usr/lib/libvulkan.so.1 (0x1234)" : "not found"));
 }
 
 console.log("libc.so.6 => /lib/libc.so.6 (0x1234)\\nlibm.so.6 => /lib/libm.so.6 (0x1234)\\n/lib64/ld-linux-x86-64.so.2 (0x1234)");
@@ -172,7 +172,7 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
   for (const source of ["AGENT.md", "prompt.md"]) {
     write(path.join(project, "templates/agent-instructions/coordinator", source), fs.readFileSync(path.join(repo, "templates/agent-instructions/coordinator", source)));
   }
-  write(path.join(bin, "curl"), "#!/usr/bin/env bash\nset -eu\nurl=\nfor arg in \"$@\"; do\n  destination=$arg\n  case \"$arg\" in https://*) url=$arg ;; esac\ndone\nprintf 'download\\n' >> \"$FIXTURE_REQUESTS\"\ncase \"$url\" in\n  *.tar.gz.sha256) cp \"$FIXTURE_RELEASE_SHA\" \"$destination\" ;;\n  *.tar.gz) cp \"$FIXTURE_RELEASE\" \"$destination\" ;;\n  *) exit 44 ;;\nesac\n");
+  write(path.join(bin, "curl"), "#!/usr/bin/env bash\nset -eu\nurl=\nfor arg in \"$@\"; do\n  destination=$arg\n  case \"$arg\" in https://*) url=$arg ;; esac\ndone\nprintf 'download\\n' >> \"$FIXTURE_REQUESTS\"\ncase \"$url\" in\n  *.tar.xz.sha256) cp \"$FIXTURE_RELEASE_SHA\" \"$destination\" ;;\n  *.tar.xz) cp \"$FIXTURE_RELEASE\" \"$destination\" ;;\n  *) exit 44 ;;\nesac\n");
   fs.chmodSync(path.join(bin, "curl"), 0o755);
   process.env.FIXTURE_REQUESTS = path.join(temp, "requests");
   write(process.env.FIXTURE_REQUESTS, "");
@@ -192,11 +192,11 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
     receipt();
     const dist = output("dist");
     okay(run("bash", [path.join(project, "scripts/package-release.sh"), "linux-amd64", artifactsReceipt, dist]));
-    const release = path.join(dist, "graphit-linux-amd64.tar.gz");
+    const release = path.join(dist, "graphit-linux-amd64.tar.xz");
     assert.equal(fs.readFileSync(release + ".sha256", "utf8").split("  ")[0], hash(release));
     const extracted = output("release");
     fs.mkdirSync(extracted);
-    okay(run("tar", ["-xzf", release, "-C", extracted]));
+    okay(run("tar", ["-xJf", release, "-C", extracted]));
     const root = path.join(extracted, "graphit-linux-amd64");
     assert.ok(fs.existsSync(path.join(root, "graphit-model-server")));
     const installed = JSON.parse(fs.readFileSync(path.join(root, "graphit-runtime/installed-files.json")));
@@ -274,37 +274,53 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
     });
   }
 
-  for (const major of ["12", "13"]) check("Cargo shared engine and CUDA " + major + " runtime use selected build output and relative loader paths", () => {
+  for (const loader of ["absent", "present"]) check("Cargo dynamic engine and backends with the Vulkan loader " + loader + " use selected build output and relative loader paths", () => {
     const engine = output("selected-engine");
-    const toolkit = output("selected-toolkit-" + major);
     const outside = output("unselected-engine");
-    const engineNames = ["libllama.so", "libggml.so", "libggml-base.so", "libggml-cpu.so", "libggml-cuda.so"];
-    const cudaNames = ["libcudart.so.", "libcublas.so.", "libcublasLt.so."].map(name => name + major);
-    for (const root of [engine, outside]) for (const name of engineNames) write(path.join(root, "lib", name), "native engine: " + name);
-    for (const name of cudaNames) write(path.join(toolkit, "lib64", name), "NVIDIA runtime: " + name);
-    const env = { FIXTURE_NATIVE_ENGINE: engine, FIXTURE_NATIVE_OUTSIDE: outside, CUDA_PATH: toolkit, FIXTURE_CUDA_MAJOR: major };
+    const engineNames = ["libllama.so", "libggml.so", "libggml-base.so"];
+    const backendNames = ["libggml-cpu-haswell.so", "libggml-cpu-x64.so", "libggml-vulkan.so"];
+    for (const root of [engine, outside]) {
+      for (const name of engineNames) write(path.join(root, "lib", name), "native engine: " + name);
+      for (const name of backendNames) write(path.join(root, "backends", name), "native backend: " + name);
+    }
+    const env = { FIXTURE_NATIVE_ENGINE: engine, FIXTURE_NATIVE_OUTSIDE: outside, ...(loader === "present" ? { FIXTURE_VULKAN_LOADER: "1" } : {}) };
     const select = () => receipt((messages) => messages.splice(-1, 0, {
-      reason: "build-script-executed", package_id: "resolved-llama", out_dir: engine, linked_libs: ["dylib=ggml-cuda"],
+      reason: "build-script-executed", package_id: "resolved-llama", out_dir: engine, linked_libs: ["dylib=llama"],
     }));
     select();
-    const dist = output("dynamic-dist-" + major);
+    const dist = output("dynamic-dist-" + loader);
     okay(run("bash", [path.join(project, "scripts/package-release.sh"), "linux-amd64", artifactsReceipt, dist], env));
-    const extract = output("dynamic-release-" + major);
+    const extract = output("dynamic-release-" + loader);
     fs.mkdirSync(extract);
-    okay(run("tar", ["-xzf", path.join(dist, "graphit-linux-amd64.tar.gz"), "-C", extract]));
+    okay(run("tar", ["-xJf", path.join(dist, "graphit-linux-amd64.tar.xz"), "-C", extract]));
     const root = path.join(extract, "graphit-linux-amd64/graphit-runtime");
     const manifest = JSON.parse(fs.readFileSync(path.join(root, "linux-libraries.json")));
-    for (const name of [...engineNames, ...cudaNames]) {
+    for (const name of engineNames) {
       const entry = manifest.libraries.find((entry) => entry.soname === name);
-      assert.equal(entry.origin.kind, engineNames.includes(name) ? "cargo" : "nvidia");
+      assert.equal(entry.origin.kind, "cargo");
+      assert.equal(entry.origin.source, llamaSource);
       assert.equal(entry.runpath, "$ORIGIN");
       assert.equal(hash(path.join(root, "lib", name)), entry.sha256);
-      if (entry.origin.kind === "cargo") assert.equal(entry.origin.source, llamaSource);
     }
+    assert.deepEqual(manifest.backends.map((entry) => entry.file), backendNames);
+    for (const entry of manifest.backends) {
+      assert.equal(entry.origin.source, llamaSource);
+      assert.equal(entry.runpath, "$ORIGIN");
+      assert.equal(entry.input_sha256, hash(path.join(engine, "backends", entry.file)));
+      assert.equal(hash(path.join(root, "lib", entry.file)), entry.sha256);
+    }
+    assert.deepEqual(manifest.optional_host_libraries, ["libvulkan.so.1"]);
+    assert.ok(!fs.existsSync(path.join(root, "lib/libvulkan.so.1")));
     assert.ok(!JSON.stringify(manifest).includes(temp));
     const wrong = run("bash", [path.join(project, "scripts/package-release.sh"), "linux-amd64", artifactsReceipt, output("outside-engine-dist")], { ...env, FIXTURE_LINUX_ISSUE: "outside-engine" });
     assert.notEqual(wrong.status, 0);
     assert.match(wrong.stderr, /outside its selected Cargo/);
+    fs.renameSync(path.join(engine, "backends/libggml-vulkan.so"), path.join(engine, "vulkan.moved"));
+    try {
+      const partial = run("bash", [path.join(project, "scripts/package-release.sh"), "linux-amd64", artifactsReceipt, output("partial-engine-dist")], env);
+      assert.notEqual(partial.status, 0);
+      assert.match(partial.stderr, /CPU variants and Vulkan/);
+    } finally { fs.renameSync(path.join(engine, "vulkan.moved"), path.join(engine, "backends/libggml-vulkan.so")); }
     receipt((messages) => messages.splice(-1, 0, ...[1, 2].map(() => ({ reason: "build-script-executed", package_id: "resolved-llama", out_dir: engine }))));
     const ambiguous = run("bash", [path.join(project, "scripts/package-release.sh"), "linux-amd64", artifactsReceipt, output("ambiguous-engine-dist")], env);
     assert.notEqual(ambiguous.status, 0);
@@ -425,7 +441,7 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
   });
 
   check("Unix product installer preserves the complete namespaced release layout", () => {
-    const release = path.join(baseline, "graphit-linux-amd64.tar.gz");
+    const release = path.join(baseline, "graphit-linux-amd64.tar.xz");
     const destination = output("user-bin");
     fs.mkdirSync(destination);
     write(path.join(destination, "LICENSE"), "unrelated installed product license\n");
@@ -446,9 +462,9 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
   });
 
   check("Unix product installer rejects a bad release digest before modifying the destination", () => {
-    const release = path.join(baseline, "graphit-linux-amd64.tar.gz");
+    const release = path.join(baseline, "graphit-linux-amd64.tar.xz");
     const badDigest = output("bad-release-sha");
-    write(badDigest, "0".repeat(64) + "  graphit-linux-amd64.tar.gz\n");
+    write(badDigest, "0".repeat(64) + "  graphit-linux-amd64.tar.xz\n");
     const destination = output("bad-user-install");
     const result = run("sh", [path.join(project, "install.sh"), "--dir", destination], {
       FIXTURE_RELEASE: release,
@@ -460,7 +476,7 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
   });
 
   check("Unix local installer verifies the complete package offline and replaces active files by rename", () => {
-    const release = path.join(baseline, "graphit-linux-amd64.tar.gz");
+    const release = path.join(baseline, "graphit-linux-amd64.tar.xz");
     const destination = output("local-user-bin");
     fs.mkdirSync(destination);
     const executable = path.join(destination, "graphit");
@@ -493,10 +509,10 @@ else console.log((process.env.FIXTURE_LINUX_ISSUE === "missing-license" ? "no-su
   });
 
   check("Unix local installer rejects checksum errors and ambiguous selection without network or effects", () => {
-    const release = path.join(baseline, "graphit-linux-amd64.tar.gz");
-    const badRelease = output("local-bad-package.tar.gz");
+    const release = path.join(baseline, "graphit-linux-amd64.tar.xz");
+    const badRelease = output("local-bad-package.tar.xz");
     fs.copyFileSync(release, badRelease);
-    write(badRelease + ".sha256", "0".repeat(64) + "  graphit-linux-amd64.tar.gz\n");
+    write(badRelease + ".sha256", "0".repeat(64) + "  graphit-linux-amd64.tar.xz\n");
     const destination = output("local-rejected-bin");
     const requests = fs.readFileSync(process.env.FIXTURE_REQUESTS, "utf8");
     for (const args of [["--archive", badRelease], ["--archive", release, "--version", "v1"], ["--archive"]]) {
@@ -566,9 +582,9 @@ function Invoke-WebRequest { throw 'Offline installation must not access the net
     for (const name of ["graphit", "graphit-model-server", "graphit-runtime/LICENSE", "graphit-runtime/build.json"]) {
       write(path.join(root, name), "controlled macOS package file\n");
     }
-    const archive = path.join(fixture, "graphit-darwin-arm64.tar.gz");
-    okay(run("tar", ["-czf", archive, "-C", fixture, "graphit-darwin-arm64"]));
-    write(archive + ".sha256", hash(archive) + "  graphit-darwin-arm64.tar.gz\n");
+    const archive = path.join(fixture, "graphit-darwin-arm64.tar.xz");
+    okay(run("tar", ["-cJf", archive, "-C", fixture, "graphit-darwin-arm64"]));
+    write(archive + ".sha256", hash(archive) + "  graphit-darwin-arm64.tar.xz\n");
     const uname = path.join(bin, "uname");
     write(uname, '#!/bin/sh\ncase "$1" in -s) echo Darwin;; -m) echo arm64;; *) exit 1;; esac\n');
     fs.chmodSync(uname, 0o755);
@@ -585,6 +601,22 @@ function Invoke-WebRequest { throw 'Offline installation must not access the net
     const result = run("sh", [path.join(project, "install.sh"), "--dir"]);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /requires a path/);
+    assert.equal(fs.readFileSync(process.env.FIXTURE_REQUESTS, "utf8"), requests);
+  });
+
+  check("Linux installer names xz before network IO when the host lacks it", () => {
+    const tools = output("tools-without-xz");
+    fs.mkdirSync(tools);
+    for (const name of ["sh", "tar", "awk", "find", "mktemp", "sha256sum", "uname", "rm", "curl"]) {
+      const found = name === "curl" ? path.join(bin, "curl") : spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
+      fs.symlinkSync(found, path.join(tools, name));
+    }
+    const requests = fs.readFileSync(process.env.FIXTURE_REQUESTS, "utf8");
+    const destination = output("no-xz-user-bin");
+    const result = run(path.join(tools, "sh"), [path.join(project, "install.sh"), "--dir", destination], { PATH: tools });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Required tool not found: xz/);
+    assert.ok(!fs.existsSync(destination));
     assert.equal(fs.readFileSync(process.env.FIXTURE_REQUESTS, "utf8"), requests);
   });
 

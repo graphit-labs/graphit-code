@@ -84,7 +84,7 @@ fn preflight_preserves_context_limits_and_explicit_execution_without_capture() {
     send_sync::<GgufRerankWorker>();
 }
 #[test]
-#[ignore = "requires the pinned real v2-m3 F16 GGUF; paired CPU smoke (the full token bound runs on CUDA only), independent of reference qualification"]
+#[ignore = "requires the pinned real v2-m3 F16 GGUF; paired CPU smoke (the full token bound runs on a GPU only), independent of reference qualification"]
 fn actual_v2_m3_f16_cpu_pairs() {
     actual_v2_m3_f16_pairs(LocalProvider::CPU);
 }
@@ -94,9 +94,9 @@ fn actual_v2_m3_f16_bounded_output_cpu() {
     actual_v2_m3_f16_bounded_output(LocalProvider::CPU);
 }
 #[test]
-#[ignore = "requires the pinned real v2-m3 F16 GGUF and actual CUDA backend; bounded output-allocation regression"]
-fn actual_v2_m3_f16_bounded_output_cuda() {
-    actual_v2_m3_f16_bounded_output(LocalProvider::CUDA);
+#[ignore = "requires the pinned real v2-m3 F16 GGUF and actual Vulkan backend; bounded output-allocation regression"]
+fn actual_v2_m3_f16_bounded_output_vulkan() {
+    actual_v2_m3_f16_bounded_output(LocalProvider::Vulkan);
 }
 fn actual_v2_m3_f16_bounded_output(provider: LocalProvider) {
     let (_snapshot_root, snapshot_parent) = crate::model_artifact::test_snapshot_parent();
@@ -167,9 +167,9 @@ fn actual_v2_m3_f16_bounded_output(provider: LocalProvider) {
     assert!(!bundle.exists());
 }
 #[test]
-#[ignore = "requires the pinned real v2-m3 F16 GGUF and actual CUDA backend; paired GPU smoke including the full token bound, independent of reference qualification"]
-fn actual_v2_m3_f16_cuda_pairs() {
-    actual_v2_m3_f16_pairs(LocalProvider::CUDA);
+#[ignore = "requires the pinned real v2-m3 F16 GGUF and actual Vulkan backend; paired GPU smoke including the full token bound, independent of reference qualification"]
+fn actual_v2_m3_f16_vulkan_pairs() {
+    actual_v2_m3_f16_pairs(LocalProvider::Vulkan);
 }
 fn actual_v2_m3_f16_pairs(provider: LocalProvider) {
     let (_snapshot_root, snapshot_parent) = crate::model_artifact::test_snapshot_parent();
@@ -186,8 +186,8 @@ fn actual_v2_m3_f16_pairs(provider: LocalProvider) {
     )
     .unwrap();
     assert!(client.registered_device().matches_request(provider, 0));
-    if provider == LocalProvider::CUDA {
-        assert_eq!(client.registered_device().provider, LocalProvider::CUDA);
+    if provider == LocalProvider::Vulkan {
+        assert_eq!(client.registered_device().provider, LocalProvider::Vulkan);
     }
     let raw = client
         .score(
@@ -253,7 +253,7 @@ fn actual_v2_m3_f16_pairs(provider: LocalProvider) {
         bounded.token_count, bounded.context_tokens
     );
     // A full 8192-token pair takes minutes on CPU; the bound itself is backend-independent.
-    if provider == LocalProvider::CUDA {
+    if provider == LocalProvider::Vulkan {
         let document = "Paris. ".repeat(5000);
         let request = RequestState::new(context(&signal));
         let pair = client
@@ -360,12 +360,12 @@ fn actual_v2_m3_f16_matches_f32_reference() {
     compare_f32_reference(options(), "cpu");
 }
 #[test]
-#[ignore = "requires pinned v2-m3 F16 GGUF, upstream F32 reference and actual CUDA backend"]
-fn actual_v2_m3_f16_cuda_matches_f32_reference() {
+#[ignore = "requires pinned v2-m3 F16 GGUF, upstream F32 reference and actual Vulkan backend"]
+fn actual_v2_m3_f16_vulkan_matches_f32_reference() {
     let mut selected = options();
-    selected.provider = LocalProvider::CUDA;
+    selected.provider = LocalProvider::Vulkan;
     selected.device_id = 0;
-    compare_f32_reference(selected, "cuda");
+    compare_f32_reference(selected, "vulkan");
 }
 fn load_diagnostic(
     snapshot_parent: &Path,
@@ -418,8 +418,8 @@ fn compare_f32_reference(selected: GgufRerankOptions, device: &str) {
             .registered_device()
             .matches_request(selected.provider, selected.device_id)
     );
-    if selected.provider == LocalProvider::CUDA {
-        assert_eq!(client.registered_device().provider, LocalProvider::CUDA);
+    if selected.provider == LocalProvider::Vulkan {
+        assert_eq!(client.registered_device().provider, LocalProvider::Vulkan);
     }
     // This finite conversion regression bound is declared before measuring these cases.
     // It is neither a zero-loss claim nor a retrieval-quality benchmark.

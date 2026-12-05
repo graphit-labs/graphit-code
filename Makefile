@@ -16,6 +16,8 @@ PLATFORM ?= windows-amd64
 else
 PLATFORM ?= unsupported
 endif
+# Linux and Windows releases load the Vulkan GPU backend at runtime (needs the Vulkan SDK to build).
+RELEASE_FEATURES ?= $(if $(filter darwin-arm64,$(PLATFORM)),,--features graphit-app/vulkan)
 
 build:
 	$(CARGO) xtask cargo build --locked -p graphit-app -p graphit-daemon --bin graphit --bin graphit-model-server
@@ -59,14 +61,14 @@ grammars:
 
 release:
 	mkdir -p "$(TARGET_DIR)"
-	$(CARGO) xtask cargo build --locked --release --target-dir "$(TARGET_DIR)" -p graphit-app -p graphit-daemon --bin graphit --bin graphit-model-server --message-format=json-render-diagnostics > "$(TARGET_DIR)/release-artifacts.jsonl"
+	$(CARGO) xtask cargo build --locked --release --target-dir "$(TARGET_DIR)" -p graphit-app -p graphit-daemon --bin graphit --bin graphit-model-server $(RELEASE_FEATURES) --message-format=json-render-diagnostics > "$(TARGET_DIR)/release-artifacts.jsonl"
 	bash scripts/package-release.sh "$(PLATFORM)" "$(TARGET_DIR)/release-artifacts.jsonl" "$(DIST_DIR)"
 
 install: release
 ifeq ($(PLATFORM),windows-amd64)
 	powershell -NoProfile -File install.ps1 -Archive "$(DIST_DIR)/graphit-$(PLATFORM).tar.gz" -Dir "$(PREFIX)/bin"
 else
-	sh install.sh --archive "$(DIST_DIR)/graphit-$(PLATFORM).tar.gz" --dir "$(PREFIX)/bin"
+	sh install.sh --archive "$(DIST_DIR)/graphit-$(PLATFORM).tar.xz" --dir "$(PREFIX)/bin"
 endif
 
 clean:

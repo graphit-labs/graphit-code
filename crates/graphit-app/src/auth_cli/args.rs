@@ -144,7 +144,7 @@ pub enum ServiceMode {
 pub enum Device {
     Auto,
     Cpu,
-    Cuda,
+    Vulkan,
     Metal,
 }
 #[derive(Clone, Copy, ValueEnum, Serialize, Deserialize)]
@@ -499,7 +499,7 @@ fn service(old: &AiService, input: ServiceFields) -> Result<AiService, &'static 
                 device: device.map_or(old.device, |d| match d {
                     Device::Auto => LocalDevice::Auto,
                     Device::Cpu => LocalDevice::Cpu,
-                    Device::Cuda => LocalDevice::Cuda,
+                    Device::Vulkan => LocalDevice::Vulkan,
                     Device::Metal => LocalDevice::Metal,
                 }),
                 device_id: device_id.unwrap_or(old.device_id),

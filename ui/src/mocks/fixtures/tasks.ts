@@ -92,11 +92,11 @@ export const sessions: Session[] = [
   {
     kind: 'session',
     project: PROJECT.code,
-    id: SESSION.cuda,
-    title: 'Rerank smoke tests on CUDA',
+    id: SESSION.vulkan,
+    title: 'Rerank smoke tests on Vulkan',
     status: 'in_progress',
     owner: ACTOR.claude,
-    progress: { summary: 'CPU smoke passes with a short pair.', next_step: 'Run the 8192-token pair in the CUDA container.', at: at(130) },
+    progress: { summary: 'CPU smoke passes with a short pair.', next_step: 'Run the 8192-token pair in the Vulkan container.', at: at(130) },
     references: [],
     revision: 4,
     created_at: at(60 * 8),
@@ -252,17 +252,17 @@ const mysqlTasks = [
   }),
 ]
 
-const cuda = SESSION.cuda
-const cudaTasks = [
-  task(cuda, code, 'CPU smoke with a short pair', { status: 'completed', minutes: 60 * 6, owner: ACTOR.claude }),
-  task(cuda, code, 'CUDA container with the release toolchain', {
+const vulkan = SESSION.vulkan
+const vulkanTasks = [
+  task(vulkan, code, 'CPU smoke with a short pair', { status: 'completed', minutes: 60 * 6, owner: ACTOR.claude }),
+  task(vulkan, code, 'Vulkan container with the release toolchain', {
     status: 'in_progress',
     minutes: 130,
     owner: ACTOR.claude,
     progress: { summary: 'Image builds.', next_step: 'Run the 8192-token pair.', at: at(130) },
   }),
-  task(cuda, code, 'Budget the real-GGUF fixture copy', { minutes: 60 * 7 }),
-  task(cuda, code, 'Document the CUDA test entry point', { minutes: 60 * 7, task_type: 'docs', priority: 3 }),
+  task(vulkan, code, 'Budget the real-GGUF fixture copy', { minutes: 60 * 7 }),
+  task(vulkan, code, 'Document the Vulkan test entry point', { minutes: 60 * 7, task_type: 'docs', priority: 3 }),
 ]
 
 const doneS3 = [1, 2, 3, 4, 5].map((n) =>
@@ -296,7 +296,7 @@ export const tasks: Task[] = [
   a11y,
   wire,
   ...mysqlTasks,
-  ...cudaTasks,
+  ...vulkanTasks,
   ...doneS3,
   ...doneJson,
   ...brokerTasks,

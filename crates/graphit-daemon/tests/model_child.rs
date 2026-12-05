@@ -95,7 +95,7 @@ fn cpu_lifecycle_environment() -> Vec<(OsString, OsString)> {
 }
 fn executable_with_spaces(directory: &Path) -> PathBuf {
     let executable = directory.join("model server α with spaces");
-    // CUDA Release tests consume the qualified complete package. Raw Cargo
+    // Release tests with the Vulkan feature consume the qualified complete package. Raw Cargo
     // executables do not carry the package's relative loader paths/runtime.
     let source = std::env::var_os("GRAPHIT_TEST_MODEL_SERVER")
         .map(PathBuf::from)

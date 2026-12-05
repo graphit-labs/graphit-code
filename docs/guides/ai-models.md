@@ -73,7 +73,7 @@ graphit config --global set search.rerank true
 The local provider downloads the reranker with the embedding model; that does not enable it,
 `search.rerank` does (globally or per project). In the
 web UI, **Code → Advanced** offers *Use configuration / On / Off*. **Status** shows each configured
-model, whether its last call worked, and the device (CPU, CUDA or Metal) it ran on.
+model, whether its last call worked, and the device (CPU, Vulkan or Metal) it ran on.
 
 Local models load on first use and unload after `models.idle_timeout_seconds` (default 300) idle.
 
@@ -87,12 +87,15 @@ the current one and is active at once:
 ```bash
 graphit provider add workstation --type local \
   --embedding-mode local --embedding-device cpu \
-  --rerank-mode local --rerank-device cuda --rerank-device-id 0
+  --rerank-mode local --rerank-device vulkan --rerank-device-id 0
 ```
 
-Devices: `cpu`, `cuda`, `metal` (macOS) or `auto`. Each service has a mode: `local` (this machine),
-`direct` (a remote API: OpenAI, OpenAI-compatible, Cohere, Voyage, Google Gemini, Jina), `broker`
-(your Graphit Broker) or `disabled`. A new local configuration (another model, device or remote
+Devices: `cpu`, `vulkan` (Linux, Windows), `metal` (macOS) or `auto`. On Linux and Windows the CPU
+backend matching the host's instruction set loads at startup, and `vulkan` uses any GPU with a
+Vulkan driver (NVIDIA, AMD, Intel); `auto` uses the CPU on a host without a Vulkan loader or
+device. Each service has a mode: `local` (this machine), `direct` (a remote API: OpenAI,
+OpenAI-compatible, Cohere, Voyage, Google Gemini, Jina), `broker` (your Graphit Broker) or
+`disabled`. A new local configuration (another model, device or remote
 API) replaces the previous one; when it changes the embedding space, the indexes re-embed.
 
 A remote OpenAI-compatible embedding endpoint:

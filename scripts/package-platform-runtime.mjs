@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 // Native platform tools own dependency inspection. This only stages their resolved files.
-export function packagePlatformRuntime(platform, stage, executables, { env = process.env, run, runtimeSubdir = 'graphit-runtime' } = {}) {
+export function packagePlatformRuntime(platform, stage, executables, { env = process.env, run, runtimeSubdir = 'graphit-runtime', engine } = {}) {
   if (!['darwin-arm64', 'windows-amd64'].includes(platform)) throw new Error('unsupported native runtime platform');
   const environment = { ...env, LC_ALL: 'C', VSLANG: '1033' };
   for (const key of ['DYLD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES']) delete environment[key];
@@ -23,6 +23,8 @@ export function packagePlatformRuntime(platform, stage, executables, { env = pro
   const runtime = path.join(stage, runtimeSubdir);
   const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
   const manifest = { platform, host_libraries: [], libraries: [], executables: [] };
+  // The Cargo-built engine (llama-cpp-sys-2 output) when it is linked dynamically.
+  engine = engine ? fs.realpathSync(engine) : null;
   const inputExecutables = new Map(executables.map(name => [name, digest(path.join(stage, name))]));
   const regular = file => {
     if (!fs.statSync(file).isFile() || fs.statSync(file).size === 0) throw new Error('missing native runtime file');
@@ -54,6 +56,7 @@ export function packagePlatformRuntime(platform, stage, executables, { env = pro
     opensslRetained = true;
   };
   const host = new Set();
+  const optionalHost = new Set();
   const retained = new Map();
   const minimumMacOS = new Map();
   const add = (name, source, target, origin) => {
@@ -123,6 +126,9 @@ export function packagePlatformRuntime(platform, stage, executables, { env = pro
     const system = new Set(['advapi32.dll', 'avrt.dll', 'bcrypt.dll', 'bcryptprimitives.dll', 'cabinet.dll', 'cfgmgr32.dll', 'combase.dll', 'comctl32.dll', 'comdlg32.dll', 'crypt32.dll', 'cryptbase.dll', 'cryptnet.dll', 'cryptui.dll', 'd3d11.dll', 'dbghelp.dll', 'dnsapi.dll', 'dwmapi.dll', 'dxgi.dll', 'gdi32.dll', 'hid.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll', 'msimg32.dll', 'msvcrt.dll', 'ncrypt.dll', 'netapi32.dll', 'normaliz.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll', 'powrprof.dll', 'propsys.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll', 'setupapi.dll', 'shell32.dll', 'shlwapi.dll', 'user32.dll', 'userenv.dll', 'usp10.dll', 'ucrtbase.dll', 'uxtheme.dll', 'version.dll', 'wevtapi.dll', 'winhttp.dll', 'wininet.dll', 'winmm.dll', 'winspool.drv', 'wintrust.dll', 'wldap32.dll', 'ws2_32.dll', 'wtsapi32.dll']);
     const crtRoot = env.VCToolsRedistDir ? path.join(fs.realpathSync(env.VCToolsRedistDir), 'x64', 'Microsoft.VC143.CRT') : null;
     let crtRetained = false;
+    // The Vulkan loader ships with the host's GPU drivers. Without it only the Vulkan backend fails to load.
+    const optional = new Set(['vulkan-1.dll']);
+    const engineOrigin = 'llama.cpp engine; Cargo-built llama-cpp-sys-2';
     const dependencies = file => {
       if (!/8664 machine \(x64\)/i.test(run('dumpbin', ['/nologo', '/headers', file]))) throw new Error('release PE must target x64');
       const output = run('dumpbin', ['/nologo', '/dependents', file]);
@@ -133,6 +139,12 @@ export function packagePlatformRuntime(platform, stage, executables, { env = pro
       return [...output.matchAll(/^\s+([A-Za-z0-9_.-]+\.(?:dll|drv))\s*$/gim)].map(match => match[1].toLowerCase());
     };
     const select = name => {
+      if (/^(?:llama|ggml|ggml-base)\.dll$/.test(name)) {
+        if (!engine) throw new Error('missing Cargo engine directory for Windows runtime');
+        const source = regular(path.join(engine, 'bin', name));
+        if (!source.startsWith(engine + path.sep)) throw new Error('engine runtime escapes its Cargo build');
+        return add(name, source, path.join(stage, name), engineOrigin);
+      }
       if (/^lib(?:ssl|crypto)-3-x64\.dll$/.test(name)) {
         if (!openssl) throw new Error('missing explicit OPENSSL_DIR for Windows runtime');
         const source = regular(path.join(openssl, 'bin', name));
@@ -153,14 +165,22 @@ export function packagePlatformRuntime(platform, stage, executables, { env = pro
       }
       throw new Error(`unsupported Windows runtime dependency: ${name}`);
     };
-    const visit = file => {
+    const visit = (file, allowed = new Set()) => {
       for (const dependency of dependencies(file)) {
         if (system.has(dependency) || /^(?:api|ext)-ms-win-[a-z0-9-]+\.dll$/.test(dependency)) { host.add(dependency); continue; }
+        if (allowed.has(dependency)) { optionalHost.add(dependency); continue; }
         select(dependency);
       }
     };
     for (const name of executables) visit(path.join(stage, name));
-    for (const entry of retained.values()) visit(entry.target);
+    // Runtime-loaded engine backends: the CPU variants and Vulkan, beside the executables.
+    const backendRoot = engine && path.join(engine, 'backends');
+    const backends = backendRoot && fs.existsSync(backendRoot) ? fs.readdirSync(backendRoot).filter(name => /^ggml-[a-z0-9_.-]+\.dll$/i.test(name)).sort() : [];
+    if (backends.length && (!backends.some(name => name.startsWith('ggml-cpu-')) || !backends.includes('ggml-vulkan.dll'))) {
+      throw new Error('dynamic engine must provide CPU variants and Vulkan');
+    }
+    for (const name of backends) visit(add(name, path.join(backendRoot, name), path.join(stage, name), engineOrigin).target, optional);
+    for (const entry of retained.values()) visit(entry.target, optional);
   }
   if (platform === 'darwin-arm64') {
     manifest.minimum_macos = [...minimumMacOS.values()].sort((a, b) => {
@@ -174,6 +194,7 @@ export function packagePlatformRuntime(platform, stage, executables, { env = pro
   }
   const platformMinimum = file => platform === 'darwin-arm64' ? { minimum_macos: minimumMacOS.get(file) } : {};
   manifest.host_libraries = [...host].sort();
+  if (platform === 'windows-amd64') manifest.optional_host_libraries = [...optionalHost].sort();
   manifest.libraries = [...retained.entries()].map(([name, entry]) => ({ name, file: path.relative(stage, entry.target).split(path.sep).join('/'), origin: entry.origin, input_sha256: entry.input_sha256, sha256: digest(entry.target), ...platformMinimum(entry.target) }));
   manifest.executables = executables.map(name => ({ file: name, input_sha256: inputExecutables.get(name), sha256: digest(path.join(stage, name)), ...platformMinimum(path.join(stage, name)) }));
   fs.mkdirSync(runtime, { recursive: true });
@@ -183,5 +204,5 @@ export function packagePlatformRuntime(platform, stage, executables, { env = pro
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const [platform, stage, runtimeSubdir, ...executables] = process.argv.slice(2);
-  packagePlatformRuntime(platform, stage, executables, { runtimeSubdir });
+  packagePlatformRuntime(platform, stage, executables, { runtimeSubdir, engine: process.env.GRAPHIT_NATIVE_ENGINE_DIR || undefined });
 }

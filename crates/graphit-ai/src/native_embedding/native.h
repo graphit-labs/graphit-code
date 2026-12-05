@@ -14,12 +14,12 @@ struct NativeDeviceInfo;
 class Kernel;
 class NativeSdkRoot {
 public:
-    NativeSdkRoot();
+    explicit NativeSdkRoot(rust::Str backends);
     ~NativeSdkRoot();
 private:
     std::shared_ptr<Kernel> kernel_;
 };
-std::unique_ptr<NativeSdkRoot> make_sdk_root();
+std::unique_ptr<NativeSdkRoot> make_sdk_root(rust::Str backends);
 class NativeOwner {
 public:
     NativeOwner(rust::Str path, const RequestState& request, unsigned threads, uint8_t precision, uint8_t provider, unsigned device_id, uint8_t task);

@@ -275,7 +275,7 @@ macro_rules! object {
     }
 }
 object!(ExecutionSeed, LocalExecution, s, device => string(s, literal), device_id => Unsigned(s); {
-    let device = match req!(s, device).as_str() { "auto" => LocalDevice::Auto, "cpu" => LocalDevice::Cpu, "cuda" => LocalDevice::Cuda, "metal" => LocalDevice::Metal, _ => return Err(s.invalid()) };
+    let device = match req!(s, device).as_str() { "auto" => LocalDevice::Auto, "cpu" => LocalDevice::Cpu, "vulkan" => LocalDevice::Vulkan, "metal" => LocalDevice::Metal, _ => return Err(s.invalid()) };
     Ok(LocalExecution { device, device_id: u32::try_from(req!(s, device_id)).map_err(|_| s.invalid())? })
 });
 object!(AiSeed, AiService, s, mode => string(s, literal), execution => ExecutionSeed(s), protocol => string(s, literal), endpoint => string(s, text), model => string(s, text), model_revision => string(s, text), recipe => string(s, text), dimensions => Unsigned(s), request_dimensions => Unsigned(s), batch_endpoint => string(s, text); {
@@ -582,7 +582,7 @@ fn write_execution(w: &mut Writer<'_, '_, '_>, o: &LocalExecution) -> Result<(),
         w.text(match o.device {
             LocalDevice::Auto => "auto",
             LocalDevice::Cpu => "cpu",
-            LocalDevice::Cuda => "cuda",
+            LocalDevice::Vulkan => "vulkan",
             LocalDevice::Metal => "metal",
         })
     );

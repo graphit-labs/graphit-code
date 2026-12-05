@@ -5,18 +5,19 @@ archive as `graphit-runtime/NATIVE-RUNTIME.md` (copied by `scripts/package-relea
 
 ## Archive layout
 
-`graphit-<platform>.tar.gz` (+ `.sha256`), platforms `linux-amd64`, `darwin-arm64`,
-`windows-amd64`:
+`graphit-linux-amd64.tar.xz`, `graphit-darwin-arm64.tar.xz` and `graphit-windows-amd64.tar.gz`
+(each with a `.sha256`). xz (`-9e`) halves the Linux package against gzip; Windows keeps gzip
+because its `tar.exe`, which `install.ps1` uses, reads no xz:
 
 ```text
 graphit-<platform>/
 ├── graphit[.exe]                    CLI, daemon, MCP proxy, hooks
 ├── graphit-model-server[.exe]       local GGUF inference child
-├── *.dll                            Windows: OpenSSL and VC++ runtime next to the executables
+├── *.dll                            Windows: llama.cpp engine and backends, OpenSSL, VC++ runtime
 └── graphit-runtime/
     ├── LICENSE, NATIVE-RUNTIME.md
     ├── build.json                   platform, Cargo.lock SHA-256, native source versions
-    ├── licenses/                    Cargo, grammar, ANTLR, platform/NVIDIA notices
+    ├── licenses/                    Cargo, grammar, ANTLR and platform notices
     ├── installed-files.json         SHA-256 of every file in the archive
     └── lib/                         Linux: shared libraries (below)
         + linux-libraries.json | macos-libraries.json | windows-libraries.json
@@ -27,16 +28,28 @@ relative to themselves. Copying only the `graphit` binary is not a working insta
 
 ### Shared libraries
 
-- **Linux** — `graphit-runtime/lib/` holds llama.cpp/ggml (`libllama`, `libggml*`,
-  `libggml-cuda`), the CUDA runtime and cuBLAS, and redistributable `libstdc++`, `libgcc_s`,
-  OpenSSL 3 (`libssl`, `libcrypto`), `libz`, `libzstd`. Libraries get RUNPATH `$ORIGIN`;
-  executables get `$ORIGIN/graphit-runtime/lib` (`patchelf`). glibc, libm, the dynamic loader and,
-  for GPU use, the NVIDIA driver come from the host. `linux-libraries.json` records package
-  provenance and the minimum glibc symbol versions.
+- **Linux** — `graphit-runtime/lib/` holds llama.cpp/ggml (`libllama`, `libggml`,
+  `libggml-base`), the engine's runtime-loaded backends (`libggml-cpu-<variant>.so`,
+  `libggml-vulkan.so`) and redistributable `libstdc++`, `libgcc_s`, OpenSSL 3 (`libssl`,
+  `libcrypto`), `libz`, `libzstd`. Libraries get RUNPATH `$ORIGIN`; executables get
+  `$ORIGIN/graphit-runtime/lib` (`patchelf`). glibc, libm, the dynamic loader and, for GPU use,
+  the Vulkan loader (`libvulkan.so.1`) and driver come from the host. `linux-libraries.json`
+  records package provenance, the backends and the minimum glibc symbol versions.
 - **macOS** — only OpenSSL dylibs are bundled; install names are rewritten to `@loader_path` and
-  the binaries are ad-hoc signed (`scripts/package-platform-runtime.mjs`). Metal is used for GPU.
-- **Windows** — OpenSSL DLLs and the VC++ runtime (`msvcp140*`, `vcruntime140*`, `concrt140`)
-  are staged beside the executables, found with `dumpbin`.
+  the binaries are ad-hoc signed (`scripts/package-platform-runtime.mjs`). The engine is linked
+  into the model server with Metal for GPU.
+- **Windows** — the engine (`llama.dll`, `ggml.dll`, `ggml-base.dll`), its backends
+  (`ggml-cpu-<variant>.dll`, `ggml-vulkan.dll`), OpenSSL DLLs and the VC++ runtime (`msvcp140*`,
+  `vcruntime140*`, `concrt140`) are staged beside the executables, found with `dumpbin`. The
+  Vulkan loader (`vulkan-1.dll`) comes with the GPU driver.
+
+### Model engine backends
+
+On Linux and Windows the model server loads its backends at startup from the package (never from
+the working directory): the CPU build that best matches the host's instruction set (from plain
+x86-64 up to AVX-512/AMX variants) and Vulkan. A host without a Vulkan loader, driver or device
+keeps the CPU without error; the model status reports the device each model runs on (`CPU`,
+`Vulkan` or `Metal`). Nothing from a GPU vendor is bundled.
 
 Packaging inspects the real dependency closure and fails on unresolved, unexpected or ambiguous
 libraries rather than shipping a partial runtime.
@@ -61,15 +74,17 @@ optimized, non-test artifact each) — never from an arbitrary directory. Linux 
 `patchelf`, `ldd`, `readelf` and `dpkg-query`; macOS/Windows packaging needs Node 22 plus
 `otool`/`install_name_tool` or MSVC `dumpbin` with `OPENSSL_DIR` and `VCToolsRedistDir`.
 `GRAPHIT_BUILD_VERSION` sets the product version (`dev` otherwise); the Cargo package version is
-not the product version. Linux CUDA builds add `--features graphit-app/cuda`.
+not the product version. Linux and Windows releases add `--features graphit-app/vulkan`, which
+needs the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home) (`VULKAN_SDK`, `glslc` on
+`PATH`) or the `docker/vulkan` container.
 
 On Windows enable `git config --global core.longpaths true` before Cargo fetches git
 dependencies.
 
 ## Installation
 
-- `install.sh` / `install.ps1` download `graphit-<platform>.tar.gz` from GitHub Releases (latest
-  or `--version TAG`), verify the `.sha256`, and install into `~/.local/bin` (or `--dir`).
+- `install.sh` / `install.ps1` download the platform archive from GitHub Releases (latest
+  or `--version TAG`; on Linux `install.sh` needs `xz`, from xz-utils), verify the `.sha256`, and install into `~/.local/bin` (or `--dir`).
   `--archive PATH` installs a local archive (requires the adjacent `.sha256`).
 - `graphit self-update` fetches the latest GitHub release, verifies the checksum, extracts under
   size/layout limits, then replaces files atomically in order: `graphit-runtime/**`, root assets,
@@ -85,8 +100,10 @@ dependencies.
 The root `Dockerfile` packages an extracted `linux-amd64` archive; it does not compile Graphit.
 The release workflow extracts the archive into `.build/release/` (the only build context
 `.dockerignore` lets through) and builds on `debian:trixie-slim`, pinned by digest. Debian 13
-has glibc 2.41, newer than the Ubuntu 22.04 release build (2.35) and the `docker/cuda` build
-container (2.39); the archive brings its other libraries in `graphit-runtime/lib`. Native Git
+has glibc 2.41, newer than the Ubuntu 22.04 release build (2.35) and the `docker/vulkan` build
+container (2.39); the archive brings its other libraries in `graphit-runtime/lib`. The image adds
+the Vulkan loader (`libvulkan1`) so a GPU passed in with its driver (see
+[Remote sharing](../guides/remote-sharing.md)) can run the models. Native Git
 hooks need Git 2.54 or newer and Debian 13 ships 2.47, so a build stage compiles the upstream
 Git release (version and SHA-256 pinned in the `Dockerfile`, without Rust, Perl, Python or Tcl);
 the runtime adds `ca-certificates`, `libcurl4t64`, `libexpat1`, `tzdata` and `docker-cli` (an
@@ -104,24 +121,26 @@ indexing worker runs the SCIP images through it when the host's Docker socket is
   runs that command instead (`docker run … graphit provider list`). Health check:
   `graphit --non-interactive daemon status`.
 
-To build the image on a host with glibc newer than 2.41, build and package the release in the
-`docker/cuda` container (Ubuntu 24.04, also used by `cargo xtask cuda`); packaging copies the
-build environment's `libstdc++` and OpenSSL, so it runs there too:
+To build the image on a host with glibc newer than 2.41 or without the Vulkan SDK, build and
+package the release in the `docker/vulkan` container (Ubuntu 24.04 with the LunarG SDK, also used
+by `cargo xtask vulkan`); packaging copies the build environment's `libstdc++` and OpenSSL, so it
+runs there too:
 
 ```sh
-docker build -t graphit-cuda:12.9.1 docker/cuda
+docker build -t graphit-vulkan:1.4.363.1 docker/vulkan
 box() { docker run --rm --user "$(id -u):$(id -g)" -v "$HOME:$HOME" -w "$PWD" -e HOME \
-  -e PATH="$HOME/.cargo/bin:/usr/bin:/bin" -e CARGO_TARGET_DIR="$PWD/target/cuda" \
-  graphit-cuda:12.9.1 "$@"; }
+  -e PATH="$HOME/.cargo/bin:/opt/vulkan-sdk/x86_64/bin:/usr/bin:/bin" \
+  -e CARGO_TARGET_DIR="$PWD/target/vulkan" graphit-vulkan:1.4.363.1 "$@"; }
 box cargo xtask cargo build --locked --release -p graphit-app -p graphit-daemon \
-  --bin graphit --bin graphit-model-server --message-format=json-render-diagnostics \
-  > target/cuda/release-artifacts.jsonl
-box bash scripts/package-release.sh linux-amd64 target/cuda/release-artifacts.jsonl .build/dist
-mkdir -p .build/release && tar -xzf .build/dist/graphit-linux-amd64.tar.gz -C .build/release
+  --bin graphit --bin graphit-model-server --features graphit-app/vulkan \
+  --message-format=json-render-diagnostics > target/vulkan/release-artifacts.jsonl
+box bash scripts/package-release.sh linux-amd64 target/vulkan/release-artifacts.jsonl .build/dist
+mkdir -p .build/release && tar -xJf .build/dist/graphit-linux-amd64.tar.xz -C .build/release
 docker build -t graphit-code:dev .
 ```
 
-On an Ubuntu 22.04 to 24.04 or Debian 13 host, `make release` builds and packages directly.
+On an Ubuntu 22.04 to 24.04 or Debian 13 host with the Vulkan SDK, `make release` builds and
+packages directly.
 
 Running the image, configuring it and the Compose example are in
 [Remote sharing](../guides/remote-sharing.md#run-a-shared-server-in-a-container).
@@ -131,14 +150,15 @@ Running the image, configuring it and the Compose example are in
 `.github/workflows/release.yml` runs on `v*.*.*` tags or manual dispatch (`platform`,
 `native_integrations`):
 
-1. **build** (ubuntu-22.04 with CUDA 12.9.1, macos-15, windows-2022): build the UI, prepare
-   Ladybug, release build with `GRAPHIT_BUILD_VERSION=<tag>`, package, upload the archive.
-2. On Linux for tags (or `native_integrations=true`): check out the Broker at the locked revision,
-   build its S3 fixture, download the pinned GGUF models (size + SHA-256), run
-   `cargo xtask qualify`.
-3. Install smoke tests with `install.sh --archive` / `install.ps1` (`graphit --version`, model
+1. **build** (ubuntu-22.04 and windows-2022 with the LunarG Vulkan SDK, macos-15): build the
+   UI, prepare Ladybug, release build with `GRAPHIT_BUILD_VERSION=<tag>`, package, upload the
+   archive.
+2. Install smoke tests with `install.sh --archive` / `install.ps1` (`graphit --version`, model
    server start). On macOS/Windows, the `graphit-daemon` `model_child` tests run against the
    installed model server.
+3. On Linux for tags (or `native_integrations=true`): download the pinned GGUF models (size +
+   SHA-256) and run `cargo xtask qualify` against the installed model server, whose engine loads
+   its CPU backend at runtime (the runner has no Vulkan device).
 4. **publish** (tags): combined `checksums.sha256`, GitHub Release marked latest.
 5. **publish-image** (tags): build the container from the Linux archive, verify health, uid,
    `daemon status` and that unauthenticated `/admin/daemon` is rejected, across a restart, then

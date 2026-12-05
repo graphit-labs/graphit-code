@@ -71,7 +71,7 @@ describe('Status', () => {
     const user = userEvent.setup()
     renderApp('/status')
     expect(await screen.findByText('2.0.0-dev')).toBeInTheDocument()
-    expect(await screen.findByText(/Last run on CUDA #0/)).toBeInTheDocument()
+    expect(await screen.findByText(/Last run on Vulkan #0/)).toBeInTheDocument()
     const rescan = (await screen.findAllByRole('button', { name: 'Rescan' }))[0]!
     await waitFor(() => expect(rescan).toBeEnabled())
     await user.click(rescan)
