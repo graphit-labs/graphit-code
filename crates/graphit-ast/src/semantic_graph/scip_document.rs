@@ -117,6 +117,15 @@ pub fn scip_edge_uid(
 fn invalid(reason: &'static str) -> AstGraphError {
     AstGraphError::NativeContract(reason)
 }
+/// A symbol this document can carry. A local symbol is an opaque identity inside one document, so
+/// any id without whitespace is accepted: scip-python writes `local 6(item)` for lambda parameters,
+/// outside the grammar's simple identifier.
+fn valid_symbol(value: &str) -> bool {
+    match value.strip_prefix("local ") {
+        Some(id) => !id.is_empty() && !id.contains(char::is_whitespace),
+        None => symbol::parse_symbol(value).is_ok(),
+    }
+}
 fn text<'a>(node: &'a AstGraphNode, key: &str) -> Option<&'a str> {
     match node.properties.get(key) {
         Some(AstGraphValue::String(value)) => Some(value),
@@ -292,8 +301,8 @@ fn new_definition(
         .map(|info| info.enclosing_symbol.as_str())
         .filter(|symbol| !symbol.is_empty())
     {
-        symbol::parse_symbol(enclosing).map_err(|_| invalid("invalid SCIP enclosing symbol"))?;
-        if !symbol::is_local_symbol(enclosing) {
+        // A malformed enclosing symbol from a compiler names no scope.
+        if valid_symbol(enclosing) && !symbol::is_local_symbol(enclosing) {
             scopes.push(CodeScope::ScipSymbol(enclosing));
         }
     }
@@ -686,7 +695,18 @@ pub fn apply_scip_document(
             if occurrence.symbol.is_empty() {
                 continue;
             }
-            symbol::parse_symbol(&occurrence.symbol).map_err(|_| invalid("invalid SCIP symbol"))?;
+            if !valid_symbol(&occurrence.symbol) {
+                // Our own syntax SCIP must conform. A compiler's malformed symbol has no
+                // identity to join, so only that occurrence is dropped, not the file.
+                if origin == AstScipDocumentOrigin::Syntax {
+                    return Err(invalid("invalid SCIP symbol"));
+                }
+                eprintln!(
+                    "AST SCIP {}: skipped occurrence with invalid symbol {:?}",
+                    document.relative_path, occurrence.symbol
+                );
+                continue;
+            }
             // An empty range names no source text: scip-typescript defines each module at
             // [0,0,0]. It has no FILE entity to enrich or reference.
             if range.start() == range.end() {
@@ -1406,6 +1426,43 @@ mod tests {
         assert_eq!(result.definitions[0].symbol, SYMBOL);
         assert!(result.definitions.iter().all(|d| d.start_byte < d.end_byte));
         assert!(result.references.iter().all(|r| r.start_byte < r.end_byte));
+    }
+    #[test]
+    fn compiler_local_ids_outside_the_grammar_are_kept_and_malformed_globals_skipped() {
+        // scip-python names lambda parameters `local 6(item)`; one bad symbol failed ast.pipeline.
+        let malformed = "scip-rust cargo demo 1.0.0 foo(";
+        let mut doc = document();
+        doc.occurrences[1].symbol = "local 6(item)".into();
+        doc.occurrences.push(Occurrence {
+            symbol: malformed.into(),
+            range: vec![0, 14, 17],
+            ..Default::default()
+        });
+        let result = apply_scip_document(
+            parts(),
+            &doc,
+            SOURCE,
+            AstScipDocumentOrigin::Compiler,
+            &original(),
+        )
+        .unwrap();
+        assert_eq!(result.definitions.len(), 1);
+        assert_eq!(result.definitions[0].symbol, SYMBOL);
+        assert!(result.references.iter().all(|r| r.symbol != malformed));
+        // Graphit's own syntax SCIP must still conform.
+        assert!(matches!(
+            apply_scip_document(
+                parts(),
+                &doc,
+                SOURCE,
+                AstScipDocumentOrigin::Syntax,
+                &original()
+            ),
+            Err(AstGraphError::NativeContract("invalid SCIP symbol"))
+        ));
+        assert!(valid_symbol("local 0") && valid_symbol("local 6(item)"));
+        assert!(!valid_symbol("local ") && !valid_symbol("local 6 item"));
+        assert!(valid_symbol(SYMBOL) && !valid_symbol(malformed));
     }
     #[test]
     fn promotes_parser_identity_and_preserves_its_entities_metadata_and_bindings() {
