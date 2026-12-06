@@ -24,6 +24,9 @@ pub struct KnowledgeSemanticModel<'a> {
     pub metadata: &'a EmbeddingMetadata,
     pub batch_limits: RpcLimits,
     pub rpc_timeout: Duration,
+    /// Bytes per embedding window (`MemoryJobResources::window_bytes`): a chunk
+    /// over it is split into windows whose vectors are pooled.
+    pub window_bytes: usize,
 }
 pub struct KnowledgeSemanticIndexLimits {
     pub read: KnowledgeIndexReadLimits,
@@ -309,14 +312,12 @@ where
                         }
                         continue;
                     }
-                    // A chunk over the provider's input limit is split; its parts' vectors are pooled.
+                    // A chunk over the model window is split; its parts' vectors are pooled.
+                    let window = model.window_bytes.min(rpc.max_input_bytes).max(1);
                     let mut layout = Vec::with_capacity(projected.chunks().len());
                     let mut parts = Vec::new();
                     for chunk in projected.chunks() {
-                        let pieces = graphit_core::embedding_windows::windows(
-                            &chunk.text,
-                            rpc.max_input_bytes,
-                        );
+                        let pieces = graphit_core::embedding_windows::windows(&chunk.text, window);
                         layout.push(pieces.len());
                         parts.extend(pieces.into_iter().map(str::to_owned));
                     }
@@ -1036,6 +1037,7 @@ mod callback_tests {
             metadata: &metadata,
             batch_limits: RpcLimits::new(65536, 2, 32768, 4).unwrap(),
             rpc_timeout: Duration::from_secs(30),
+            window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
         };
         let text = "# Literal α\r\n\r\n".repeat(1500);
         let inputs = vec![
@@ -1113,6 +1115,7 @@ mod callback_tests {
             metadata: &metadata,
             batch_limits: RpcLimits::new(65536, 2, 32768, 4).unwrap(),
             rpc_timeout: Duration::from_secs(10),
+            window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
         };
         let started = Instant::now();
         let error = infer_vectors(

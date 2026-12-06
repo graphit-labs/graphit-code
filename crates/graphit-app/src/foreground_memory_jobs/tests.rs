@@ -2641,6 +2641,7 @@ async fn knowledge_cpu_search_fixture_configured(
                 .limit(graphit_hub::policy::ResourceSetting::RequestDeadlineMs)
                 .value,
         ),
+        window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
     };
     let indexed = index_knowledge_semantics(
         request.snapshot(),

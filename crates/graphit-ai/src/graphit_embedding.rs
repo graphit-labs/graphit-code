@@ -285,6 +285,7 @@ mod tests {
             dimensions: 2,
             max_batch: 2,
             max_input_bytes: 5,
+            max_input_tokens: Some(2048),
         }
     }
     const SPACE: &str = "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3";

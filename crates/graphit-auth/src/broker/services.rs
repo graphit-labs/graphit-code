@@ -12,7 +12,11 @@ pub struct BrokerEmbeddingService {
     pub space_id: String,
     pub dimensions: u32,
     pub max_batch: usize,
+    /// The most input bytes in one request.
     pub max_input_bytes: usize,
+    /// The model's input window in tokens, the provider's query/document prefix
+    /// included; `None` when the Broker does not report it.
+    pub max_input_tokens: Option<usize>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -29,6 +33,8 @@ struct EmbeddingsWire {
     dimensions: NonZeroU32,
     max_batch: NonZeroUsize,
     max_input_bytes: NonZeroUsize,
+    #[serde(default)]
+    max_input_tokens: Option<NonZeroUsize>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +95,7 @@ impl BrokerServices {
             dimensions: wire.dimensions.get(),
             max_batch: wire.max_batch.get(),
             max_input_bytes: wire.max_input_bytes.get(),
+            max_input_tokens: wire.max_input_tokens.map(NonZeroUsize::get),
         }))
     }
 
@@ -127,7 +134,7 @@ mod tests {
         json!({
             "storage": true,
             "embeddings": {"model":"embeddinggemma-2", "space_id":SPACE, "dimensions":768,
-                "max_batch":64, "max_input_bytes":8192},
+                "max_batch":64, "max_input_bytes":8192, "max_input_tokens":2048},
             "rerank": {"model":"reranker", "max_documents":100}
         })
     }
@@ -153,6 +160,7 @@ mod tests {
                 dimensions: 768,
                 max_batch: 64,
                 max_input_bytes: 8192,
+                max_input_tokens: Some(2048),
             }
         );
         assert_eq!(
@@ -194,7 +202,12 @@ mod tests {
             value["embeddings"].as_object_mut().unwrap().remove(field);
             assert!(parse(&value).is_err(), "missing {field}");
         }
-        for field in ["dimensions", "max_batch", "max_input_bytes"] {
+        for field in [
+            "dimensions",
+            "max_batch",
+            "max_input_bytes",
+            "max_input_tokens",
+        ] {
             let mut value = services();
             value["embeddings"][field] = json!(0);
             assert!(parse(&value).is_err(), "zero {field}");
@@ -219,6 +232,18 @@ mod tests {
                 .embedding(|_| Err(BrokerError::Cancelled)),
             Err(BrokerError::Cancelled)
         ));
+    }
+
+    #[test]
+    fn the_token_window_is_optional() {
+        let mut value = services();
+        value["embeddings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("max_input_tokens");
+        assert_eq!(parse(&value).unwrap().unwrap().max_input_tokens, None);
+        value["embeddings"]["max_input_tokens"] = json!("2048");
+        assert!(parse(&value).is_err());
     }
 
     #[test]

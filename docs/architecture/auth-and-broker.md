@@ -40,10 +40,14 @@ them.
 1. **Discovery** — `GET <endpoint>/.well-known/openid-configuration`. Besides the standard
    members (scopes come from `scopes_supported`), its `graphit` member carries the client id,
    API audience, redirect path, MCP resources and a `services` map: `storage` (a boolean),
-   and `embeddings` (`model`, `space_id`, `dimensions`, `max_batch`, `max_input_bytes`) and
-   `rerank` (`model`, `max_documents`) when configured. Service routes are fixed paths. Code
-   sends no input longer than `max_input_bytes` (nor 8192 bytes): longer texts become
-   deterministic line-aligned windows, so `max_input_bytes` must fit the model's token window.
+   and `embeddings` (`model`, `space_id`, `dimensions`, `max_batch`, `max_input_bytes`,
+   `max_input_tokens`) and `rerank` (`model`, `max_documents`) when configured. Service routes
+   are fixed paths. `max_input_bytes` bounds the input bytes of one request and
+   `max_input_tokens` is the model's input window, its query/document prefix included. Code
+   sends no input longer than 8192 bytes, `max_input_bytes`, or `max_input_tokens` less 64
+   tokens for the prefix (a token covers at least one byte): longer texts become deterministic
+   line-aligned windows, so the provider never truncates one. Without `max_input_tokens` the
+   byte bounds alone apply.
 2. **Login** — Authorization Code with PKCE through a loopback redirect (the CLI opens the
    browser), the device flow (`--device`), or a **service credential**
    (`--service-credential-file`): an opaque `gb_sc_…` token an administrator issues to a service

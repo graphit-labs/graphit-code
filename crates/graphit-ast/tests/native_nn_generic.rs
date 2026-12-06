@@ -783,3 +783,91 @@ fn windows_of(batch: &RecordBatch) -> Vec<Vec<Vec<f32>>> {
     )
     .unwrap()
 }
+
+/// A C `typedef enum … { … } Name;` names the typedef after its enum body: the
+/// enum stays inline in the typedef's own text, so the stored name points still
+/// lie in verbatim text and the FILE validates, with every line in one input.
+#[tokio::test]
+async fn name_after_a_nested_body_keeps_the_body_inline_and_validates() -> TestResult {
+    let temp = TempDir::new()?;
+    let original = Arc::new(SnapshotContext::service(Cancellation::default()));
+    let text = "typedef enum ContextType {\n  ALPHA,\n  BETA,\n} ContextType;\n\n\
+                typedef struct Point {\n  int x;\n  int y;\n} Point;\n\n\
+                int norm(Point p) {\n  return p.x * p.x + p.y * p.y;\n}\n";
+    let raw = capture_raw(&temp, "source.lance", "scanner.c", text, &original).await;
+    let IndexedSource::Available(text) = raw.source(&original)? else {
+        panic!("missing Source")
+    };
+    let yaml = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles/queries/c.yaml"),
+    )?;
+    let draft = catalog(&yaml);
+    let factory = factory(&draft.profiles()[0], &original)?;
+    let segments = [OriginSegment::Direct {
+        prepared: ByteSpan {
+            start: 0,
+            end: text.len() as u64,
+        },
+        original: ByteSpan {
+            start: 0,
+            end: text.len() as u64,
+        },
+    }];
+    let input = PreparedInput::new(
+        text.as_bytes(),
+        text.as_bytes(),
+        OriginPlan {
+            segments: &segments,
+            removed_original: &[],
+            anchors: &[],
+        },
+        &original,
+    )?;
+    let parsed = factory.collect(&input, &["scanner.c"], limits())?;
+    let document = parsed.assemble()?;
+    let indices = document
+        .code_projections()?
+        .iter()
+        .filter_map(|projection| match projection {
+            GenericCodeProjection::Available { entity_index, .. } => Some(*entity_index),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!indices.is_empty());
+    let pending = graphit_ast::native_nn::prepare_native_nn_generic(
+        &document,
+        NativeNnSource::Indexed(&raw),
+        &indices,
+        &original,
+    )?;
+    graphit_ast::native_nn::validate_native_nn_projection(&pending, &original)?;
+    let projections = strings(&pending, "projection");
+    let names = strings(&pending, "name");
+    let rows = (0..pending.num_rows())
+        .map(|row| (names.value(row), projections.value(row)))
+        .collect::<Vec<_>>();
+    let typedef = rows
+        .iter()
+        .find(|(name, text)| *name == "ContextType" && text.ends_with("} ContextType;"))
+        .ok_or_else(|| format!("typedef row missing: {rows:?}"))?;
+    assert!(typedef.1.contains("  ALPHA,\n  BETA,\n"), "{typedef:?}");
+    // Rows sharing one extent share one input, which is sent once.
+    let seen = rows
+        .iter()
+        .map(|(_, text)| *text)
+        .collect::<std::collections::HashSet<_>>();
+    for line in [
+        "  ALPHA,",
+        "  BETA,",
+        "  int x;",
+        "  int y;",
+        "  return p.x * p.x + p.y * p.y;",
+    ] {
+        let holders = seen
+            .iter()
+            .filter(|text| text.lines().any(|candidate| candidate == line))
+            .count();
+        assert_eq!(holders, 1, "{line:?} in one input: {rows:?}");
+    }
+    Ok(())
+}

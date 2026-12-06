@@ -76,7 +76,7 @@ Unknown fields make the file invalid; invalid files are reported and skipped.
 | `anon_func_types` | Node kinds treated as anonymous functions assigned to names. |
 | `declaration_types` | Declaration kinds whose preceding comment is the docstring. |
 | `comment_types` | Node kinds treated as comments. |
-| `embed_labels` | Labels that receive semantic vectors, in priority order. Empty means none. All entities are still lexically searchable. A labelled entity embeds its own text; members (fields, variables, columns, enum members and similar), single-line nested entities and data leaves stay in their container's text and get no vector of their own. |
+| `embed_labels` | Labels that receive semantic vectors, in priority order. Empty means none. All entities are still lexically searchable. A labelled entity embeds its own text; members (fields, variables, columns, enum members and similar), single-line nested entities, nested entities that start before their container's name (the enum of `typedef enum {…} T;`) and data leaves stay in their container's text and get no vector of their own. |
 | `target_rules` | Per relationship type: allowed target labels and fallback. |
 | `complexity` | Decision points for complexity metrics. |
 | `text_normalizers` | Named text-decoding rules for embedded blocks. |

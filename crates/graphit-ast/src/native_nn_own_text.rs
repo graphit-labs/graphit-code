@@ -6,8 +6,9 @@
 //! replaced by a stub: the child's doc summary (first line of its leading doc
 //! comment, or a Python docstring) and the child's first line. Leading doc
 //! comments and attributes directly above an entity belong to that entity.
-//! Members (fields, variables, enum members), single-line nested entities and
-//! data-format leaves stay inline in their parent and get no vector of their own;
+//! Members (fields, variables, enum members), single-line nested entities,
+//! children that start before their parent's name ends (`typedef enum {…} T;`)
+//! and data-format leaves stay inline in their parent and get no vector of their own;
 //! top-level comments and data-format leaves that no entity covers are merged
 //! into one vector per contiguous run. Entities sharing one extent (several
 //! labels or data keys of the same code) share one input, which the embedding
@@ -17,11 +18,15 @@
 use super::*;
 use arrow_array::BooleanArray;
 
-/// One entity of a FILE: byte extent, graph label and profile language.
+/// One entity of a FILE: byte extent, end of its name, graph label and profile
+/// language.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnTextEntity<'a> {
     pub start: usize,
     pub end: usize,
+    /// End of the entity's name (at most `end`). The text up to it stays verbatim
+    /// in the entity's input, so a child that starts before it stays inline.
+    pub name_end: usize,
     pub kind: &'a str,
     pub language: &'a str,
 }
@@ -198,6 +203,14 @@ pub fn own_text_projections(source: &str, entities: &[OwnTextEntity<'_>]) -> Vec
             cursor = above;
         }
     }
+    // The latest name end among entities sharing an extent: their shared input
+    // keeps the text up to every one of their names verbatim.
+    let mut name_ends = HashMap::<(usize, usize), usize>::new();
+    for entity in entities {
+        let end = name_ends.entry((entity.start, entity.end)).or_default();
+        *end = (*end).max(entity.name_end);
+    }
+    let name_end = |entity: &OwnTextEntity<'_>| name_ends[&(entity.start, entity.end)];
     let mut owner = vec![None; entities.len()];
     // An entity with its parent's exact extent (another label or data key of the
     // same code) shares the parent's input instead of nesting in it.
@@ -219,7 +232,10 @@ pub fn own_text_projections(source: &str, entities: &[OwnTextEntity<'_>]) -> Vec
         });
         let nested = owner[index].is_some();
         let multiline = source[entity.start..entity.end].trim_end().contains('\n');
+        let before_name =
+            owner[index].is_some_and(|owner| entity.start < name_end(&entities[owner]));
         nodes[index].embedded = !duplicate
+            && !before_name
             && entity.kind != "Comment"
             && (!nested || multiline)
             && if data_like(entity) {
@@ -370,6 +386,7 @@ pub(crate) fn apply_with_mask(
     let kinds = column::<StringArray>(&batch, "kind")?;
     let languages = column::<StringArray>(&batch, "language")?;
     let extents = column::<StructArray>(&batch, "extent")?;
+    let anchors = column::<StructArray>(&batch, "name_anchor")?;
     let projections = column::<StringArray>(&batch, "projection")?;
     let mut entities = Vec::with_capacity(batch.num_rows());
     for row in 0..batch.num_rows() {
@@ -380,9 +397,14 @@ pub(crate) fn apply_with_mask(
             // Extents are not in this Source's coordinates: keep the parser text.
             return Ok((batch, None));
         }
+        let name = read_range(anchors, row)?;
+        let name_end = usize::try_from(name.end)
+            .map_err(|_| NativeNnError::Representation)?
+            .clamp(start, end);
         entities.push(OwnTextEntity {
             start,
             end,
+            name_end,
             kind: kinds.value(row),
             language: languages.value(row),
         });

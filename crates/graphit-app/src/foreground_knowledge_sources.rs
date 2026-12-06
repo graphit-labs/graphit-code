@@ -399,6 +399,9 @@ impl ForegroundKnowledgeSources {
                 metadata,
                 batch_limits: resources.rpc_limits(),
                 rpc_timeout: background_embedding_rpc_timeout(&self.config.policy),
+                window_bytes: resources
+                    .window_bytes(&resources.runtime_service().map_err(io::Error::other)?)
+                    .await?,
             };
             let selected = BTreeSet::from([slug]);
             latest = Some(

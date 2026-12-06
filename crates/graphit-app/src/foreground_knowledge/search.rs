@@ -651,6 +651,7 @@ pub(crate) async fn query_vector_capture(
             metadata,
             batch_limits: resources.rpc_limits(),
             rpc_timeout,
+            window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
         },
         options,
         move |operation| async move {

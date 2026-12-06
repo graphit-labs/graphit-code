@@ -56,6 +56,7 @@ impl LocalInference<'_> {
             metadata,
             batch_limits,
             rpc_timeout: self.rpc_timeout,
+            window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
         }
     }
     async fn infer<S, F>(
@@ -1669,6 +1670,7 @@ async fn actual_direct_embedding_stream_scenario() {
         metadata: &metadata,
         batch_limits: rpc,
         rpc_timeout: Duration::from_secs(30),
+        window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
     };
     let connections = AtomicUsize::new(0);
     let direct = RemoteInference {
@@ -2042,6 +2044,7 @@ index_limits(),
         metadata: &fresh_metadata,
         batch_limits: rpc,
         rpc_timeout: Duration::from_secs(30),
+        window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
     };
     let selected = std::collections::BTreeSet::from(["one".to_owned(), "two".to_owned()]);
     let replaced = index_knowledge_semantics_selection(
@@ -2169,6 +2172,7 @@ fn null_vector_with_retained_identity_is_embedded_once_and_then_reused() {
                         metadata: &metadata,
                         batch_limits: RpcLimits::new(65536, 2, 32768, 4).unwrap(),
                         rpc_timeout: Duration::from_secs(10),
+                        window_bytes: graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
                     };
                     let calls = AtomicUsize::new(0);
                     let selected = std::collections::BTreeSet::from(["a".to_owned()]);

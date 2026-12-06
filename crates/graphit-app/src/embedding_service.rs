@@ -353,26 +353,26 @@ async fn broker_service(
 }
 
 /// Bytes per embedding window for `service` (see `graphit_core::embedding_windows`):
-/// the Broker's `max_input_bytes`, capped at the default window. A Broker reports
-/// no token window; a byte bound is one because a token covers at least one byte.
+/// within the Broker's `max_input_bytes` and its model window `max_input_tokens`
+/// (less the prefix reserve), capped at the default window. Other services, and a
+/// Broker that reports no token window, use the default window.
 pub async fn window_bytes(
     service: &Service,
     resources: &EmbeddingResources<'_>,
 ) -> Result<usize, EmbeddingServiceError> {
-    let window = graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES;
     Ok(match service.binding() {
         ServiceBinding::Broker {
             purpose: ServicePurpose::Embedding,
             ..
         } => {
             let original = operation_context(Instant::now() + METADATA_TIMEOUT)?;
-            window.min(
-                broker_service(service, resources, &original)
-                    .await?
-                    .max_input_bytes,
+            let broker = broker_service(service, resources, &original).await?;
+            graphit_core::embedding_windows::window_bytes(
+                Some(broker.max_input_bytes),
+                broker.max_input_tokens,
             )
         }
-        _ => window,
+        _ => graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES,
     })
 }
 

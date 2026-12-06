@@ -434,7 +434,7 @@ impl MemoryJobResources {
         Ok(window.min(self.rpc_limits().max_input_bytes).max(1))
     }
     /// The installation's own embedding service, for daemon maintenance jobs.
-    fn runtime_service(&self) -> Result<Service, EmbeddingServiceError> {
+    pub(crate) fn runtime_service(&self) -> Result<Service, EmbeddingServiceError> {
         let caller = self.auth.issuer().installation_principal();
         Ok(self
             .auth

@@ -88,6 +88,7 @@ mod tests {
             dimensions: 768,
             max_batch: 16,
             max_input_bytes: 8192,
+            max_input_tokens: Some(2048),
         }
     }
 

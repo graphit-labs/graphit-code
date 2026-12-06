@@ -14,6 +14,25 @@
 /// default `max_input_bytes`).
 pub const DEFAULT_WINDOW_BYTES: usize = 8192;
 
+/// Tokens of a model window left for the provider's query/document prefix and
+/// special tokens, which the reported window includes.
+pub const PREFIX_RESERVE_TOKENS: usize = 64;
+
+/// Bytes per window for a service reporting `max_input_bytes` (the most input
+/// bytes in one request) and `max_input_tokens` (the model's window, prefix
+/// included): at most [`DEFAULT_WINDOW_BYTES`]. A token covers at least one
+/// byte, so a window of no more bytes than the tokens left after the prefix
+/// reserve is never truncated by the model.
+pub fn window_bytes(max_input_bytes: Option<usize>, max_input_tokens: Option<usize>) -> usize {
+    let tokens = max_input_tokens.map(|tokens| tokens - PREFIX_RESERVE_TOKENS.min(tokens / 2));
+    [Some(DEFAULT_WINDOW_BYTES), max_input_bytes, tokens]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(DEFAULT_WINDOW_BYTES)
+        .max(1)
+}
+
 /// Split `text` into windows of at most `max_bytes` bytes (at least one window).
 pub fn windows(text: &str, max_bytes: usize) -> Vec<&str> {
     let max_bytes = max_bytes.max(4);
@@ -42,6 +61,25 @@ pub fn windows(text: &str, max_bytes: usize) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_fits_the_request_and_the_model_window_after_the_prefix() {
+        assert_eq!(window_bytes(None, None), DEFAULT_WINDOW_BYTES);
+        assert_eq!(window_bytes(Some(65_536), None), DEFAULT_WINDOW_BYTES);
+        assert_eq!(window_bytes(Some(4096), None), 4096);
+        assert_eq!(
+            window_bytes(Some(8192), Some(2048)),
+            2048 - PREFIX_RESERVE_TOKENS
+        );
+        assert_eq!(
+            window_bytes(Some(8192), Some(8191)),
+            DEFAULT_WINDOW_BYTES - 65
+        );
+        assert_eq!(window_bytes(Some(8192), Some(32_768)), DEFAULT_WINDOW_BYTES);
+        assert_eq!(window_bytes(Some(1024), Some(2048)), 1024);
+        assert_eq!(window_bytes(Some(8192), Some(100)), 50);
+        assert_eq!(window_bytes(Some(8192), Some(1)), 1);
+    }
 
     #[test]
     fn short_text_is_one_window() {

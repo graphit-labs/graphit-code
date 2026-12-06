@@ -4,6 +4,7 @@ use super::{OwnTextEntity, own_text_projections};
 fn at<'a>(source: &str, text: &str, kind: &'a str, language: &'a str) -> OwnTextEntity<'a> {
     let start = source.find(text).expect("fixture text present");
     OwnTextEntity {
+        name_end: 0,
         start,
         end: start + text.len(),
         kind,
@@ -102,6 +103,7 @@ fn class_keeps_method_signatures_and_doc_summaries_while_methods_keep_bodies() {
     let total_end = TYPESCRIPT[total_start..].find("\n  }").unwrap() + total_start + 4;
     let entities = [
         OwnTextEntity {
+            name_end: 0,
             start: TYPESCRIPT.find("export class").unwrap() + 7,
             end: TYPESCRIPT.trim_end().len(),
             kind: "Class",
@@ -109,12 +111,14 @@ fn class_keeps_method_signatures_and_doc_summaries_while_methods_keep_bodies() {
         },
         at(TYPESCRIPT, "balance = 0", "Field", "typescript"),
         OwnTextEntity {
+            name_end: 0,
             start: deposit_start,
             end: deposit_end,
             kind: "Method",
             language: "typescript",
         },
         OwnTextEntity {
+            name_end: 0,
             start: total_start,
             end: total_end,
             kind: "Method",
@@ -165,6 +169,7 @@ fn python_docstrings_summarize_methods_in_their_class() {
     let method = &PYTHON[PYTHON.find("def get").unwrap()..PYTHON.trim_end().len()];
     let entities = [
         OwnTextEntity {
+            name_end: 0,
             start: 0,
             end: PYTHON.trim_end().len(),
             kind: "Class",
@@ -363,4 +368,32 @@ fn identical_extents_share_one_input_and_single_line_nested_entities_stay_inline
     );
     assert_eq!(planned[2], None, "a single-line nested entity stays inline");
     assert_eq!(planned[3].as_deref(), Some(name));
+}
+
+#[test]
+fn a_child_before_the_parent_name_stays_inline() {
+    let source = "typedef enum Kind {\n  A,\n  B,\n} Kind;\n";
+    let typedef_end = source.trim_end().len();
+    let entities = [
+        OwnTextEntity {
+            start: 0,
+            end: typedef_end,
+            name_end: typedef_end - 1,
+            kind: "Type",
+            language: "c",
+        },
+        OwnTextEntity {
+            start: source.find("enum").unwrap(),
+            end: source.find('}').unwrap() + 1,
+            name_end: source.find(" {").unwrap(),
+            kind: "Enum",
+            language: "c",
+        },
+    ];
+    let projections = own_text_projections(source, &entities);
+    assert_eq!(projections[0].as_deref(), Some(source.trim_end()));
+    assert_eq!(
+        projections[1], None,
+        "the enum is part of the typedef's text"
+    );
 }
