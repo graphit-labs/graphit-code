@@ -580,6 +580,19 @@ pub fn assemble_scip_source(
     limits: crate::symbols::IdentityLimits,
     original: &Arc<SnapshotContext>,
 ) -> Result<AstSemanticGraphBatch, AstGraphError> {
+    assemble_scip_source_as(document, &document.language, source, limits, original)
+}
+
+/// [`assemble_scip_source`] under a language the caller already knows: scip-typescript and
+/// scip-python leave `Document.language` empty, so the parser's language for the FILE or the
+/// compiler family names it.
+pub fn assemble_scip_source_as(
+    document: &Document,
+    language: &str,
+    source: NativeNnSource<'_>,
+    limits: crate::symbols::IdentityLimits,
+    original: &Arc<SnapshotContext>,
+) -> Result<AstSemanticGraphBatch, AstGraphError> {
     original.check()?;
     let result = (|| {
         let raw = source.raw();
@@ -596,7 +609,7 @@ pub fn assemble_scip_source(
             crate::symbols::IdentityDocumentInput {
                 relative_components: &components,
                 original_bytes: text.as_bytes(),
-                language: &document.language,
+                language,
                 grammar: "scip-compiler",
             },
             limits,

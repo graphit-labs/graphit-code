@@ -476,8 +476,10 @@ impl ForegroundAstSources {
                             let document = scip_index.compiler_document(graph,&path,original)?
                                 .ok_or_else(||io::Error::new(io::ErrorKind::Unsupported,
                                     format!("no SCIP compiler document or fallback grammar for {path}")))?;
-                            let batch = graphit_ast::semantic_graph::scip_document::assemble_scip_source(
-                                &document, source.native(), identity, original,
+                            // scip-typescript and scip-python leave the language empty.
+                            let language = if document.language.is_empty() { compiler.label() } else { &document.language };
+                            let batch = graphit_ast::semantic_graph::scip_document::assemble_scip_source_as(
+                                &document, language, source.native(), identity, original,
                             ).map_err(err)?;
                             super::graph::materialize(graph,batch,None,&scip_index,text,
                                 modules.enabled(Module::Embedding).then_some((source.native(), identity)),&mut file,original)?;

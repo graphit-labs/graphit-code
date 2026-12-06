@@ -56,7 +56,7 @@ impl ScipCompiler {
             Self::CustomImage(image) => image,
         }
     }
-    fn label(&self) -> &str {
+    pub(super) fn label(&self) -> &str {
         self.family().map_or("custom", ScipFamily::as_str)
     }
     /// The family's local command, `ast.scip.<family>.command`: an absolute path, run instead

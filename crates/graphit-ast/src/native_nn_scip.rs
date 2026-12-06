@@ -2,7 +2,7 @@
 use super::*;
 use crate::semantic_graph::{
     AstGraphValue,
-    scip_document::{AstScipGraphDocument, apply_scip_document, assemble_scip_source},
+    scip_document::{AstScipGraphDocument, apply_scip_document, assemble_scip_source_as},
 };
 
 /// Prepare only definitions introduced by SCIP, preserving the graph's real
@@ -22,8 +22,10 @@ pub fn prepare_native_nn_scip(
             SourceText::new(text.as_bytes(), text.len().max(1)).map_err(NativeNnError::Range)?;
         // Reuse the official producer to verify occurrence coordinates, symbols,
         // UIDs and extents against this same retained Raw/physical Source.
-        let associated =
-            assemble_scip_source(document, source, limits, original).map_err(graph_error)?;
+        // The FILE's parser language, since compilers may leave the document's empty.
+        let language = node_text(&graph.parts.file_observation, "lang")?;
+        let associated = assemble_scip_source_as(document, language, source, limits, original)
+            .map_err(graph_error)?;
         let captured = associated.association();
         let file = &graph.parts.association;
         if captured.path() != file.path()
@@ -53,7 +55,6 @@ pub fn prepare_native_nn_scip(
             .iter()
             .map(|node| (node.key(), node))
             .collect::<HashMap<_, _>>();
-        let language = node_text(&graph.parts.file_observation, "lang")?;
         let grammar = node_text(&graph.parts.file_observation, "grammar")?;
         let observation = raw.branch_observation();
         let mut columns = NnColumns::new();
@@ -230,8 +231,12 @@ mod tests {
             owner_depth: 64,
             uid_bytes: 32768,
         })?;
-        let batch =
-            assemble_scip_source(&document, NativeNnSource::Indexed(&raw), limits, &original)?;
+        let batch = crate::semantic_graph::scip_document::assemble_scip_source(
+            &document,
+            NativeNnSource::Indexed(&raw),
+            limits,
+            &original,
+        )?;
         let applied = apply_scip_document(
             batch.into_parts(),
             &document,
@@ -247,6 +252,19 @@ mod tests {
             &original,
         )?;
         assert_eq!(prepared.num_rows(), 1);
+        // scip-typescript and scip-python leave the language empty: the FILE's language applies.
+        let unnamed = Document {
+            language: String::new(),
+            ..document.clone()
+        };
+        let again = prepare_native_nn_scip(
+            &applied,
+            &unnamed,
+            NativeNnSource::Indexed(&raw),
+            limits,
+            &original,
+        )?;
+        assert_eq!(again, prepared);
         assert_eq!(
             column::<StringArray>(&prepared, "data_key")?.value(0),
             "scip_definitions"
