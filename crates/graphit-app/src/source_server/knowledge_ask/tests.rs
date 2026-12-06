@@ -655,15 +655,17 @@ fn kiro_stateless_v3_stream_is_private_and_precedes_real_terminal() {
             {
                 let request = client.call_tool(request);
                 tokio::pin!(request);
-                let mut ordinal = 0.0;
+                // rmcp hands each notification to its own task, so receipt order is not
+                // emission order; every ordinal must still be a new positive one.
+                let mut ordinals = std::collections::BTreeSet::new();
                 loop {
                     let event = tokio::select! {
                         event = rx.recv() => event.unwrap(),
                         _ = &mut request => panic!("terminal before gated native progress"),
                         _ = tokio::time::sleep(Duration::from_secs(10)) => panic!("no actual progress"),
                     };
-                    assert!(event.progress > ordinal);
-                    ordinal = event.progress;
+                    assert!(event.progress >= 1.0 && event.progress.fract() == 0.0);
+                    assert!(ordinals.insert(event.progress as u64), "repeated ordinal");
                     let message = event.message.unwrap();
                     assert!(!message.contains("private-kiro-fixture-session"));
                     assert!(!message.contains("session_id"));

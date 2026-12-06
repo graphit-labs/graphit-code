@@ -25,6 +25,9 @@ const QUEUED_BATCHES: usize = 16;
 // backends (FSEvents, ReadDirectoryChangesW) watch the root recursively and the
 // visible-directory map filters events.
 const PER_DIRECTORY: bool = cfg!(target_os = "linux");
+/// How often the checkout root is checked for presence: not every backend reports the removal
+/// or rename of the watched root itself (Windows reports neither).
+const ROOT_CHECK: Duration = Duration::from_secs(2);
 const PATHS_PER_BATCH: usize = 256;
 type NativeWatcher = Debouncer<CheckoutWatcher, NoCache>;
 type Scopes = [IgnoreScope; 2];
@@ -682,6 +685,18 @@ impl NativeState {
         true
     }
 
+    /// The periodic counterpart of the presence check in `process`, for a root whose removal
+    /// produced no native event. Returns a batch only once the root is back or on a failure.
+    fn check_root(&mut self) -> Option<ChangeBatch> {
+        self.watcher.as_ref()?;
+        let mut batch = ChangeBatch::default();
+        if self.root_absent(&mut batch) {
+            batch.rescan = false;
+            batch.paths.clear();
+        }
+        (batch.rescan || batch.error.is_some()).then_some(batch)
+    }
+
     fn release_anchor(&mut self, anchor: &Path) {
         if self.external_watches.contains(anchor) || self.directories.contains_key(anchor) {
             return;
@@ -830,6 +845,8 @@ pub struct ProjectWatcher {
     state: Arc<Mutex<NativeState>>,
     receiver: mpsc::Receiver<ChangeBatch>,
     overflow: Arc<Overflow>,
+    /// Kept across calls, so a `next` cancelled by its caller does not postpone the check.
+    root_check: Option<tokio::time::Instant>,
 }
 
 /// A live watcher configuration hint, with no read or publication authority.
@@ -872,6 +889,7 @@ impl ProjectWatcher {
                 })),
                 receiver,
                 overflow: Arc::new(Overflow::default()),
+                root_check: None,
             },
             sender,
         )
@@ -935,6 +953,7 @@ impl ProjectWatcher {
             state,
             receiver,
             overflow,
+            root_check: None,
         };
         {
             let mut state = lock(&owner.state);
@@ -997,9 +1016,18 @@ impl ProjectWatcher {
             if received {
                 return Some(batch);
             }
+            let root_check = *self
+                .root_check
+                .get_or_insert_with(|| tokio::time::Instant::now() + ROOT_CHECK);
             tokio::select! {
                 next = self.receiver.recv() => return next,
                 () = notified => {}
+                () = tokio::time::sleep_until(root_check) => {
+                    self.root_check = None;
+                    if let Some(batch) = lock(&self.state).check_root() {
+                        return Some(batch);
+                    }
+                }
             }
         }
     }
@@ -1708,6 +1736,7 @@ mod tests {
             })),
             receiver,
             overflow,
+            root_check: None,
         };
         for i in 0..QUEUED_BATCHES {
             delivery.send(ChangeBatch {
