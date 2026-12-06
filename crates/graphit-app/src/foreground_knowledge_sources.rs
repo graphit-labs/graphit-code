@@ -107,8 +107,9 @@ impl fmt::Display for KnowledgeAfterPublication {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Knowledge semantic phase failed after document generation {}",
-            selected_generation(&self.documents).version
+            "Knowledge semantic phase failed after document generation {}: {}",
+            selected_generation(&self.documents).version,
+            self.cause
         )
     }
 }
