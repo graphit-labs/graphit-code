@@ -44,6 +44,14 @@ pub struct AstGraphNode {
     properties: BTreeMap<String, AstGraphValue>,
 }
 impl AstGraphNode {
+    #[cfg(test)]
+    pub(crate) fn new(label: &str, key: &str, properties: BTreeMap<String, AstGraphValue>) -> Self {
+        Self {
+            label: label.into(),
+            key: key.into(),
+            properties,
+        }
+    }
     pub fn into_parts(self) -> (String, String, BTreeMap<String, AstGraphValue>) {
         (self.label, self.key, self.properties)
     }

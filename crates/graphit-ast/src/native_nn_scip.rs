@@ -49,11 +49,23 @@ pub fn prepare_native_nn_scip(
         let canonical =
             apply_scip_document(canonical_parts, document, text, graph.origin, original)
                 .map_err(graph_error)?;
+        // Matched by where the definition is, not by key: a compiler definition the parser
+        // already names creates no node in the graph, so without parser entities the canonical
+        // pass creates more and same-named local definitions take different identity ordinals.
+        // The identity stays the graph's, as published for the FILE.
+        let place = |node: &crate::semantic_graph::AstGraphNode| {
+            ["name_start_byte", "name_end_byte", "start_byte", "end_byte"].map(|key| {
+                match node.properties().get(key) {
+                    Some(AstGraphValue::Int64(value)) => Some(*value),
+                    _ => None,
+                }
+            })
+        };
         let canonical = canonical
             .parts
             .nodes
             .iter()
-            .map(|node| (node.key(), node))
+            .map(|node| ((place(node), node.label()), node))
             .collect::<HashMap<_, _>>();
         let grammar = node_text(&graph.parts.file_observation, "grammar")?;
         let observation = raw.branch_observation();
@@ -66,26 +78,14 @@ pub fn prepare_native_nn_scip(
                 continue;
             }
             let expected = canonical
-                .get(node.key())
+                .get(&(place(node), node.label()))
                 .ok_or(NativeNnError::InvalidInput)?;
-            if node.label() != expected.label() {
-                return Err(NativeNnError::InvalidInput);
-            }
-            for key in [
-                "uid",
-                "data_key",
-                "name_start_byte",
-                "name_end_byte",
-                "start_byte",
-                "end_byte",
-                "source_sha256",
-                "raw_version",
-            ] {
+            for key in ["data_key", "source_sha256", "raw_version"] {
                 if node.properties().get(key) != expected.properties().get(key) {
                     return Err(NativeNnError::InvalidInput);
                 }
             }
-            let uid = node_text(expected, "uid")?;
+            let uid = node_text(node, "uid")?;
             if !seen.insert(uid) {
                 return Err(NativeNnError::DuplicateIdentity);
             }
@@ -361,6 +361,117 @@ mod tests {
                 &original
             )
             .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_compiler_definition_beside_a_parser_named_one_keeps_its_published_identity()
+    -> Result<(), Box<dyn Error>> {
+        // scripts/verify-daemon-multiproject.py: the parser names `proxy = ...` and scip-python
+        // also defines the later `for proxy in ...`; both are same-named locals.
+        let original = Arc::new(SnapshotContext::service(Cancellation::default()));
+        let directory = tempfile::tempdir()?;
+        let schema = crate::indexed_source::source_schema();
+        let text = "a = 1\na = 2\n";
+        let store = LanceModuleStore::create(
+            directory.path().join("raw.lance").to_str().unwrap(),
+            schema.clone(),
+            vec![RecordBatch::try_new(
+                schema,
+                vec![
+                    Arc::new(StringArray::from(vec!["source.custom"])),
+                    Arc::new(StringArray::from(vec![text])),
+                ],
+            )?],
+        )
+        .await?;
+        let raw = crate::indexed_source::read_indexed_source(
+            &store.snapshot(),
+            "source.custom",
+            &original,
+        )
+        .await?;
+        let definition = |line: i32, symbol: &str| Occurrence {
+            range: vec![line, 0, 1],
+            enclosing_range: vec![line, 0, line, 5],
+            symbol: symbol.into(),
+            symbol_roles: 1,
+            ..Default::default()
+        };
+        let document = Document {
+            relative_path: "source.custom".into(),
+            language: "custom-compiler-language".into(),
+            position_encoding: PositionEncoding::UTF8CodeUnitOffsetFromLineStart.into(),
+            occurrences: vec![definition(0, "local 0"), definition(1, "local 1")],
+            ..Default::default()
+        };
+        let limits = crate::symbols::IdentityLimits::new(crate::symbols::IdentityLimitsInput {
+            source_bytes: 1 << 20,
+            path_components: 32,
+            path_component_bytes: 4096,
+            identity_text_bytes: 4096,
+            owner_depth: 64,
+            uid_bytes: 32768,
+        })?;
+        let mut parts = crate::semantic_graph::scip_document::assemble_scip_source(
+            &document,
+            NativeNnSource::Indexed(&raw),
+            limits,
+            &original,
+        )?
+        .into_parts();
+        let mut parser = std::collections::BTreeMap::new();
+        for (key, value) in [
+            ("name", "a"),
+            ("uid", "parser-a"),
+            ("data_key", "variables"),
+        ] {
+            parser.insert(key.into(), AstGraphValue::String(value.into()));
+        }
+        for (key, value) in [
+            ("name_start_byte", 0),
+            ("name_end_byte", 1),
+            ("start_byte", 0),
+            ("end_byte", 5),
+        ] {
+            parser.insert(key.into(), AstGraphValue::Int64(value));
+        }
+        parts.nodes.push(crate::semantic_graph::AstGraphNode::new(
+            "Variable", "parser-a", parser,
+        ));
+        let applied = apply_scip_document(
+            parts,
+            &document,
+            text,
+            crate::semantic_graph::scip_document::AstScipDocumentOrigin::Compiler,
+            &original,
+        )?;
+        let added: Vec<_> = applied
+            .parts
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.properties().get("data_key")
+                    == Some(&AstGraphValue::String("scip_definitions".into()))
+            })
+            .collect();
+        assert_eq!(added.len(), 1);
+        assert_eq!(
+            added[0].properties().get("name_start_byte"),
+            Some(&AstGraphValue::Int64(6))
+        );
+        let prepared = prepare_native_nn_scip(
+            &applied,
+            &document,
+            NativeNnSource::Indexed(&raw),
+            limits,
+            &original,
+        )?;
+        assert_eq!(prepared.num_rows(), 1);
+        assert_eq!(
+            column::<StringArray>(&prepared, "uid")?.value(0),
+            node_text(added[0], "uid")?
         );
         Ok(())
     }
