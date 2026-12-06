@@ -463,10 +463,23 @@ impl ScipService {
             return Err(io::ErrorKind::Interrupted.into());
         }
         if state.container.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "AST SCIP cleanup remains pending",
-            ));
+            // A cleanup that failed earlier (Docker unreachable for a moment, say) is retried
+            // before this run; only one that still fails holds the next run back.
+            let retry_cancel = Cancellation::default();
+            let retry = policy
+                .request_context(Instant::now(), &retry_cancel)
+                .map_err(err)?;
+            if self
+                .remove_container(&mut state, retry.snapshot())
+                .await
+                .is_err()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "AST SCIP cleanup remains pending",
+                ));
+            }
+            state.container = None;
         }
         if let Some(command) = compiler.local_command(config)? {
             let directory = compiler.cache_directory(installation, &image)?;
@@ -557,7 +570,8 @@ impl ScipService {
         state.container = Some(Container {
             name,
             docker: docker.clone(),
-            cwd: project.root().to_owned(),
+            // Cleanup runs from the cache, which outlives a checkout deleted mid-run.
+            cwd: directory.clone(),
             output,
         });
         let result = self
@@ -1970,6 +1984,25 @@ esac
                         )
                         .await;
                     assert_eq!(blocked.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+                    // Once Docker removes containers again, the next run clears the pending
+                    // cleanup first and indexes.
+                    std::fs::write(temp.path().join("mode"), "repaired\n").unwrap();
+                    let retried = service
+                        .index(
+                            ScipFamily::Go,
+                            &context,
+                            &installation,
+                            &config,
+                            &policy,
+                            &cancellation,
+                            &|| Ok(()),
+                        )
+                        .await;
+                    if let Err(error) = &retried {
+                        assert_ne!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
+                    }
+                    assert!(temp.path().join("removed").exists());
+                    assert!(service.state.lock().await.container.is_none());
                 }
                 _ => unreachable!(),
             }

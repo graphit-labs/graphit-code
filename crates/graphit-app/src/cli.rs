@@ -3347,7 +3347,34 @@ fn daemon_selections(
         .unwrap_or_default();
     for entry in inventory.projects() {
         for checkout in entry.checkouts() {
-            let project = ProjectPaths::at(checkout.path(), installation)?;
+            // A registered checkout that was deleted, moved or stripped of its project files must
+            // not keep the daemon down: the others are still served, and the checkout is picked up
+            // again once its directory is back.
+            let identity = |project: &ProjectPaths| {
+                match graphit_core::project_identity::ProjectIdentityStore::at(project).load()? {
+                    Some(identity) if identity.id() == entry.identity().id() => Ok(()),
+                    Some(_) => Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the directory now holds another project",
+                    )),
+                    None => Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "its project identity is absent (graphit init restores it)",
+                    )),
+                }
+            };
+            let project = match ProjectPaths::at(checkout.path(), installation)
+                .and_then(|project| identity(&project).map(|()| project))
+            {
+                Ok(project) => project,
+                Err(error) => {
+                    eprintln!(
+                        "Graphit daemon: skipped unavailable checkout {}: {error}",
+                        checkout.path().display()
+                    );
+                    continue;
+                }
+            };
             // Retained versions describe history, not additional source trees.
             let selected = checkout.selected_version();
             if !selections
@@ -3449,6 +3476,21 @@ mod tests {
             Some(&directory.path().join("installation")),
         )
         .unwrap();
+        for project in [&current, &sibling] {
+            graphit_core::project_identity::ProjectIdentityStore::at(
+                &ProjectPaths::at(project, &installation).unwrap(),
+            )
+            .writer(
+                std::time::Duration::from_secs(5),
+                &graphit_core::file_lock::Cancellation::default(),
+            )
+            .unwrap()
+            .ensure_with_id(
+                &graphit_core::project_identity::ProjectMetadata::new("example").unwrap(),
+                "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            )
+            .unwrap();
+        }
         (directory, installation, current, sibling)
     }
 
@@ -3501,6 +3543,49 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["main", "feature", "retained-without-checkout"]
         );
+    }
+
+    #[test]
+    fn daemon_selections_skip_checkouts_whose_directory_is_gone() {
+        use graphit_core::native_path::NativePath;
+        let (directory, installation, current, sibling) = project_selection_fixture();
+        let current = ProjectPaths::at(&current, &installation).unwrap();
+        let sibling_root = NativePath::new(sibling.clone()).unwrap();
+        let deleted = NativePath::new(directory.path().join("deleted")).unwrap();
+        let inventory: ProjectInventorySnapshot = serde_json::from_value(serde_json::json!({
+            "schema": 1,
+            "brand": installation.brand().key(),
+            "projects": [{
+                "identity": {
+                    "id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                    "metadata": {"name": "example", "ephemeral": false}
+                },
+                "versions": ["main", "feature"],
+                "checkouts": [{
+                    "path": deleted,
+                    "selected_version": "feature", "default_version": "main",
+                    "source": "Explicit", "checkout": {"kind": "Branch", "name": "feature"}
+                }, {
+                    "path": NativePath::new(current.root().to_owned()).unwrap(),
+                    "selected_version": "main", "default_version": "main",
+                    "source": "Checkout", "checkout": {"kind": "Branch", "name": "main"}
+                }, {
+                    "path": sibling_root,
+                    "selected_version": "main", "default_version": "main",
+                    "source": "Checkout", "checkout": {"kind": "Branch", "name": "main"}
+                }]
+            }]
+        }))
+        .unwrap();
+        // The sibling loses its project files (its directory stays); only the current checkout
+        // is left to serve.
+        std::fs::remove_dir_all(sibling.join(".graphit")).unwrap();
+        let selections = daemon_selections(&installation, None, &inventory).unwrap();
+        let pairs: Vec<_> = selections
+            .iter()
+            .map(|(p, version)| (p.root(), version.as_str()))
+            .collect();
+        assert_eq!(pairs, vec![(current.root(), "main")]);
     }
 
     #[test]

@@ -380,6 +380,9 @@ struct NativeState {
     directories: HashMap<PathBuf, Scopes>,
     external: ExternalControls,
     external_watches: BTreeSet<PathBuf>,
+    /// While the checkout root is gone (deleted or moved away): its nearest existing ancestor,
+    /// watched so the root's return is noticed.
+    root_anchor: Option<PathBuf>,
 }
 
 impl NativeState {
@@ -626,8 +629,77 @@ impl NativeState {
             || config.wiki.filename.as_deref() == Some(name)
     }
 
+    /// A checkout root that is gone (deleted, or moved away) has no directory left to watch.
+    /// Until it is back, watch its nearest existing ancestor and report nothing: producers would
+    /// only fail, and must never read the absence as every file deleted. Once the root is back,
+    /// rebuild its watches and request a full rescan, so the checkout is observed again without
+    /// a daemon restart. Returns whether the root is absent.
+    fn root_absent(&mut self, batch: &mut ChangeBatch) -> bool {
+        let Some(root) = self.config.as_ref().map(|config| config.root.clone()) else {
+            return false;
+        };
+        let is_dir = |path: &Path| fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
+        if is_dir(&root) {
+            if let Some(anchor) = self.root_anchor.take() {
+                self.release_anchor(&anchor);
+                batch.rescan = true;
+                batch.controls_changed = true;
+                match self.rebuild() {
+                    Ok(rebuilt) => batch.merge(rebuilt),
+                    Err(error) => batch.failed(error),
+                }
+            }
+            return false;
+        }
+        if !self.directories.is_empty() {
+            // The backend already dropped the deleted directories' watches; a failed unwatch
+            // here only repeats that.
+            let _ = self.remove_tree(&root);
+            if !PER_DIRECTORY && let Some(watcher) = self.watcher.as_mut() {
+                let _ = watcher.unwatch(&root);
+            }
+        }
+        let anchor = root
+            .ancestors()
+            .skip(1)
+            .find(|path| is_dir(path))
+            .map(Path::to_owned);
+        if anchor != self.root_anchor {
+            if let Some(previous) = self.root_anchor.take() {
+                self.release_anchor(&previous);
+            }
+            if let Some(anchor) = &anchor
+                && !self.external_watches.contains(anchor)
+                && let Err(error) = self.watcher().and_then(|w| {
+                    w.watch(anchor, RecursiveMode::NonRecursive)
+                        .map_err(native_error)
+                })
+            {
+                batch.failed(error);
+            }
+            self.root_anchor = anchor;
+        }
+        true
+    }
+
+    fn release_anchor(&mut self, anchor: &Path) {
+        if self.external_watches.contains(anchor) || self.directories.contains_key(anchor) {
+            return;
+        }
+        if let Some(watcher) = self.watcher.as_mut() {
+            // The anchor may itself have been removed meanwhile.
+            let _ = watcher.unwatch(anchor);
+        }
+    }
+
     fn process(&mut self, result: DebounceEventResult) -> ChangeBatch {
         let mut batch = ChangeBatch::default();
+        if self.root_absent(&mut batch) {
+            // Only an anchor watch failure is worth reporting while the root is gone.
+            batch.rescan = false;
+            batch.paths.clear();
+            return batch;
+        }
         let events = match result {
             Ok(events) => events,
             Err(errors) => {
@@ -796,6 +868,7 @@ impl ProjectWatcher {
                     directories: HashMap::new(),
                     external: ExternalControls::default(),
                     external_watches: BTreeSet::new(),
+                    root_anchor: None,
                 })),
                 receiver,
                 overflow: Arc::new(Overflow::default()),
@@ -837,6 +910,7 @@ impl ProjectWatcher {
             directories: HashMap::new(),
             external: ExternalControls::default(),
             external_watches: BTreeSet::new(),
+            root_anchor: None,
         }));
         let weak = Arc::downgrade(&state);
         let watcher = new_debouncer_opt::<_, CheckoutWatcher, NoCache>(
@@ -935,6 +1009,7 @@ impl ProjectWatcher {
             let mut state = lock(&self.state);
             state.directories.clear();
             state.external_watches.clear();
+            state.root_anchor = None;
             state.watcher.take()
         };
         // SDK stop joins its callback thread; never hold our callback mutex while joining.
@@ -1439,6 +1514,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_checkout_root_that_goes_away_is_observed_again_once_back() {
+        let dir = canonical_tempdir();
+        let root = dir.path().join("checkout");
+        let away = dir.path().join("away");
+        fs::create_dir_all(root.join("src")).unwrap();
+        let mut watcher = ProjectWatcher::start(config(&root)).unwrap();
+        fs::rename(&root, &away).unwrap();
+        // While the root is gone the watcher anchors on its parent and reports no rescan.
+        timeout(Duration::from_secs(8), async {
+            loop {
+                if lock(&watcher.state).root_anchor.as_deref() == Some(dir.path()) {
+                    break;
+                }
+                // Deliveries from before the move may still arrive; they carry no error.
+                if let Ok(Some(batch)) = timeout(Duration::from_millis(200), watcher.next()).await {
+                    assert!(batch.error.is_none(), "{:?}", batch.error);
+                }
+            }
+        })
+        .await
+        .expect("the parent of a removed root was not watched");
+        assert!(lock(&watcher.state).directories.is_empty());
+        fs::rename(&away, &root).unwrap();
+        timeout(Duration::from_secs(8), async {
+            loop {
+                let batch = watcher.next().await.expect("watcher open");
+                assert!(batch.error.is_none(), "{:?}", batch.error);
+                if batch.rescan && lock(&watcher.state).root_anchor.is_none() {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the returned root was not rescanned");
+        assert!(
+            lock(&watcher.state)
+                .directories
+                .contains_key(&root.join("src"))
+        );
+        let file = root.join("src/returned.rs");
+        fs::write(&file, "fn returned() {}").unwrap();
+        changed(&mut watcher, &file).await;
+    }
+
+    #[tokio::test]
     async fn native_rename_moves_directory_scope_and_watches_new_children() {
         let dir = canonical_tempdir();
         let old = dir.path().join("old");
@@ -1584,6 +1704,7 @@ mod tests {
                 directories: HashMap::new(),
                 external: ExternalControls::default(),
                 external_watches: BTreeSet::new(),
+                root_anchor: None,
             })),
             receiver,
             overflow,
@@ -2167,6 +2288,7 @@ mod tests {
             watcher: None,
             external: ExternalControls::default(),
             external_watches: BTreeSet::new(),
+            root_anchor: None,
             directories: HashMap::new(),
         };
         let reads = [

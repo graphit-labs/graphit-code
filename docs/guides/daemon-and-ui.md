@@ -45,6 +45,13 @@ graphit projects maintain-checkout --project-id <id>   # resume it
 
 Labels group projects for filtering in the UI.
 
+A checkout that was deleted, moved, or lost its `.graphit` folder does not stop the daemon: it
+starts with the other projects and names the skipped checkout in its log. A checkout deleted while
+the daemon runs is left as it was indexed, and it is watched and rescanned again as soon as its
+folder is back. Run `graphit init` in a checkout that lost its `.graphit` folder, and
+`graphit projects retire-checkout --project-id <id> --project-dir <old folder>` for one that
+is gone for good.
+
 ## The web UI
 
 ```bash

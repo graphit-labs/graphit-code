@@ -9,10 +9,15 @@ use std::path::{Path, PathBuf};
 /// Resolve a directory, including aliases in the caller's captured input.
 pub fn canonical_directory(path: &Path) -> io::Result<PathBuf> {
     crate::native_path::valid_native(path)?;
-    let path = fs::canonicalize(path)?;
+    let named =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+    let path = fs::canonicalize(path).map_err(named)?;
     crate::native_path::valid_native(&path)?;
     if !path.is_dir() {
-        return Err(invalid_input("expected a directory"));
+        return Err(invalid_input(&format!(
+            "{} is not a directory",
+            path.display()
+        )));
     }
     Ok(path)
 }
@@ -237,6 +242,18 @@ pub(crate) fn invalid_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_directory_is_reported_with_its_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("gone");
+        let error = canonical_directory(&missing).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error.to_string().contains(&*missing.to_string_lossy()),
+            "{error}"
+        );
+    }
 
     #[cfg(windows)]
     #[test]
