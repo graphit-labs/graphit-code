@@ -148,8 +148,8 @@ pub(crate) async fn query(
     {
         for document in documents {
             opened.check(hub)?;
-            let text = projection::document_text(original, &document).map_err(semantic)?;
-            let fingerprint = projection::fingerprint(&text, &identity).map_err(semantic)?;
+            let fingerprint = projection::document_fingerprint(original, &document, &identity)
+                .map_err(semantic)?;
             observed.push((document.slug, fingerprint));
         }
     }
@@ -203,6 +203,21 @@ pub(crate) async fn query(
     )
     .await
     .map_err(ErrorKind::Search)?;
+    let mut page = page;
+    let slugs = page
+        .hits
+        .iter()
+        .filter(|hit| hit.best_chunk.is_some())
+        .map(|hit| hit.slug.as_str())
+        .collect::<Vec<_>>();
+    if !slugs.is_empty() {
+        let selected = capture
+            .read_selected_documents_guarded(original, &slugs, guard)
+            .await
+            .map_err(ErrorKind::Search)?;
+        projection::resolve_section_anchors(original, &mut page.hits, &selected.documents)
+            .map_err(semantic)?;
+    }
     opened.check(hub)?;
     let result = rerank
         .snapshot(

@@ -1,4 +1,4 @@
-use arrow_array::{FixedSizeBinaryArray, RecordBatch, StringArray, UInt64Array};
+use arrow_array::{Array, FixedSizeBinaryArray, RecordBatch, StringArray, UInt64Array};
 use graphit_ast::{
     antlr_engine::{
         generic_model::{GenericAntlrObservations, GenericAntlrTree, ParsedGenericAntlrDocument},
@@ -87,8 +87,20 @@ fn assert_nn<'profile: 'source, 'source>(
         pending.schema(),
         graphit_ast::native_nn::native_nn_projection_schema()
     );
-    let completed =
-        graphit_ast::native_nn::complete_native_nn(&pending, &model, Some(7), &vectors, original)?;
+    let completed = graphit_ast::native_nn::complete_native_nn(
+        &pending,
+        &model,
+        Some(7),
+        &graphit_ast::native_nn::row_windows(
+            batch
+                .column_by_name("vector")
+                .unwrap()
+                .as_any()
+                .downcast_ref()
+                .unwrap(),
+        )?,
+        original,
+    )?;
     assert_eq!(completed, batch);
 
     let remote = encode_native_nn_antlr_generic(
@@ -147,7 +159,12 @@ fn assert_nn<'profile: 'source, 'source>(
             };
             assert_eq!(text(column, row), value);
         }
-        assert_eq!(text("projection", row), entity.extent().unwrap().text());
+        // Own text: the extent, after the comment lines attached above it.
+        assert!(
+            text("projection", row).ends_with(entity.extent().unwrap().text()),
+            "{}",
+            text("projection", row)
+        );
         assert_eq!(
             batch
                 .column_by_name("raw_version")

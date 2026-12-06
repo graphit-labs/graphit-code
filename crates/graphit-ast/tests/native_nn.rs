@@ -33,11 +33,11 @@ fn digest(text: &str) -> [u8; 32] {
 mod native_nn_codec {
     use super::*;
     use arrow_array::{
-        Array, ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, ListArray,
-        RecordBatch, StringArray, StructArray, UInt64Array,
-        builder::{FixedSizeListBuilder, Float32Builder},
+        Array, ArrayRef, FixedSizeBinaryArray, Float32Array, ListArray, RecordBatch, StringArray,
+        StructArray, UInt64Array,
+        builder::{FixedSizeListBuilder, Float32Builder, ListBuilder},
     };
-    use arrow_schema::{Field, Schema};
+    use arrow_schema::{DataType, Field, Schema};
     use futures::TryStreamExt;
     use graphit_ast::{
         indexed_source::{
@@ -231,12 +231,16 @@ mod native_nn_codec {
         StructArray::try_new(array.fields().clone(), columns, None).unwrap()
     }
 
+    /// One row with one window of `values`.
     fn vector(values: Vec<Option<f32>>, width: i32) -> ArrayRef {
-        let mut builder = FixedSizeListBuilder::new(Float32Builder::new(), width);
-        builder.values().append_option(values[0]);
-        for value in &values[1..] {
-            builder.values().append_option(*value);
+        let window =
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), width);
+        let mut builder = ListBuilder::new(FixedSizeListBuilder::new(Float32Builder::new(), width))
+            .with_field(Arc::new(Field::new("item", window, true)));
+        for value in &values {
+            builder.values().values().append_option(*value);
         }
+        builder.values().append(true);
         builder.append(true);
         Arc::new(builder.finish())
     }
@@ -452,7 +456,8 @@ mod native_nn_codec {
             .unwrap();
         assert_extent(owner_extents, 0, [0, 71, 0, 0, 4, 1], [1, 5]);
         assert_extent(owner_extents, 1, [15, 68, 1, 2, 3, 3], [2, 4]);
-        let values = col::<FixedSizeListArray>(&batch, "vector").value(0);
+        let values =
+            graphit_ast::native_nn::first_windows(col::<ListArray>(&batch, "vector"))?.value(0);
         assert_eq!(
             values
                 .as_any()

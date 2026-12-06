@@ -115,7 +115,7 @@ async fn native_raw_provenance_and_literal_targets_paginate_without_source_loss(
     let identity = graphit_data::knowledge_embeddings::KnowledgeEmbeddingIdentity::new(
         [7; 32],
         std::num::NonZeroU32::new(2).unwrap(),
-        "knowledge-document-json-v1".into(),
+        "knowledge-section-chunks-v1".into(),
     )?;
     let vector_input =
         graphit_data::knowledge_embeddings::native_knowledge_embedding_schema(&identity);

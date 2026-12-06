@@ -1,7 +1,6 @@
 //! Actual foreground Raw -> native model -> authenticated M -> SDK NativeNN publication.
 use arrow_array::{
-    Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, RecordBatch, StringArray,
-    UInt64Array,
+    Array, FixedSizeBinaryArray, Float32Array, RecordBatch, StringArray, UInt64Array,
 };
 use futures_util::{FutureExt, TryStreamExt};
 use graphit_app::{
@@ -348,12 +347,10 @@ impl Fixture {
                 .as_any()
                 .downcast_ref::<FixedSizeBinaryArray>()
                 .unwrap();
-            let vectors = batch
-                .column_by_name("vector")
-                .unwrap()
-                .as_any()
-                .downcast_ref::<FixedSizeListArray>()
-                .unwrap();
+            let vectors = &graphit_ast::native_nn::first_windows(
+                batch.column_by_name("vector").unwrap().as_ref(),
+            )
+            .unwrap();
             for row in 0..batch.num_rows() {
                 let path = strings("path").value(row);
                 let source = match path {
@@ -1422,12 +1419,10 @@ fn vectors(batches: &[RecordBatch]) -> std::collections::BTreeMap<(String, Strin
             .as_any()
             .downcast_ref::<StringArray>()
             .unwrap();
-        let values = batch
-            .column_by_name("vector")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<FixedSizeListArray>()
-            .unwrap();
+        let values = &graphit_ast::native_nn::first_windows(
+            batch.column_by_name("vector").unwrap().as_ref(),
+        )
+        .unwrap();
         for i in 0..batch.num_rows() {
             let vector = values.value(i);
             let vector = vector.as_any().downcast_ref::<Float32Array>().unwrap();
@@ -1562,7 +1557,7 @@ async fn incremental_go_callback_publishes_real_model_vectors_and_current_raw() 
                     let strings = |name: &str| {
                         batch.column_by_name(name).unwrap().as_any().downcast_ref::<StringArray>().unwrap()
                     };
-                    let vectors = batch.column_by_name("vector").unwrap().as_any().downcast_ref::<FixedSizeListArray>().unwrap();
+                    let vectors = &graphit_ast::native_nn::first_windows(batch.column_by_name("vector").unwrap().as_ref()).unwrap();
                     let hashes = batch.column_by_name("full_source_sha256").unwrap().as_any().downcast_ref::<FixedSizeBinaryArray>().unwrap();
                     for row in 0..batch.num_rows() {
                         if strings("path").value(row) != "gamma.go" { continue; }
@@ -1616,8 +1611,7 @@ async fn incremental_ecma_callbacks_publish_graphs_and_real_model_vectors() -> T
                         batch.column_by_name(name).unwrap().as_any()
                             .downcast_ref::<StringArray>().unwrap()
                     };
-                    let vectors = batch.column_by_name("vector").unwrap().as_any()
-                        .downcast_ref::<FixedSizeListArray>().unwrap();
+                    let vectors = &graphit_ast::native_nn::first_windows(batch.column_by_name("vector").unwrap().as_ref()).unwrap();
                     let hashes = batch.column_by_name("full_source_sha256").unwrap().as_any()
                         .downcast_ref::<FixedSizeBinaryArray>().unwrap();
                     for row in 0..batch.num_rows() {
@@ -1899,7 +1893,7 @@ async fn foreground_python_publishes_native_graph_real_vectors_and_current_sourc
             for batch in &batches {
                 let strings = |name: &str| batch.column_by_name(name).unwrap().as_any().downcast_ref::<StringArray>().unwrap();
                 let hashes = batch.column_by_name("full_source_sha256").unwrap().as_any().downcast_ref::<FixedSizeBinaryArray>().unwrap();
-                let vectors = batch.column_by_name("vector").unwrap().as_any().downcast_ref::<FixedSizeListArray>().unwrap();
+                let vectors = &graphit_ast::native_nn::first_windows(batch.column_by_name("vector").unwrap().as_ref()).unwrap();
                 for row in 0..batch.num_rows() {
                     if strings("path").value(row) != path { continue; }
                     python_rows += 1;

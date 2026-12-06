@@ -1190,7 +1190,7 @@ fn observed_antlr_publication(
     credential: &str,
     resources: &crate::foreground_memory_jobs::MemoryJobResources,
 ) -> io::Result<AntlrPublication> {
-    use arrow_array::{FixedSizeListArray, Float32Array, StringArray, UInt64Array};
+    use arrow_array::{Float32Array, StringArray, UInt64Array};
     use futures_util::TryStreamExt;
     let cancellation = Cancellation::default();
     let original = owner
@@ -1284,12 +1284,10 @@ fn observed_antlr_publication(
                         .as_any()
                         .downcast_ref::<UInt64Array>()
                         .unwrap();
-                    let values = batch
-                        .column_by_name("vector")
-                        .unwrap()
-                        .as_any()
-                        .downcast_ref::<FixedSizeListArray>()
-                        .unwrap();
+                    let values = &graphit_ast::native_nn::first_windows(
+                        batch.column_by_name("vector").unwrap().as_ref(),
+                    )
+                    .unwrap();
                     for row in 0..batch.num_rows() {
                         assert!(versions.value(row) > 0);
                         let path = text("path").value(row);

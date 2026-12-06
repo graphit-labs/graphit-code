@@ -121,10 +121,9 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
         };
         let mut inputs = Vec::with_capacity(documents.len());
         for document in documents {
-            let text = projection::document_text(self.reader.original, &document)
-                .map_err(E::Projection)?;
             let input_fingerprint =
-                projection::fingerprint(&text, identity).map_err(E::Projection)?;
+                projection::document_fingerprint(self.reader.original, &document, identity)
+                    .map_err(E::Projection)?;
             inputs.push(ImportedKnowledgeEmbeddingInput {
                 slug: document.slug,
                 input_fingerprint,
@@ -186,7 +185,7 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
             },
             ..query
         };
-        query_knowledge_vector_snapshots_guarded(
+        let page = query_knowledge_vector_snapshots_guarded(
             self.reader.original,
             &self.capture,
             identity,
@@ -205,7 +204,24 @@ impl<'r, 'a> CapturedImportedKnowledgeSemantic<'r, 'a> {
             },
         )
         .await
-        .map_err(E::Query)
+        .map_err(E::Query)?;
+        let mut page = page;
+        let slugs = page
+            .hits
+            .iter()
+            .filter(|hit| hit.best_chunk.is_some())
+            .map(|hit| hit.slug.as_str())
+            .collect::<Vec<_>>();
+        if !slugs.is_empty() {
+            let selected = self.read_selected_documents(&slugs).await?;
+            crate::embedding_projection::resolve_section_anchors(
+                self.reader.original,
+                &mut page.hits,
+                &selected.documents,
+            )
+            .map_err(E::Projection)?;
+        }
+        Ok(page)
     }
     pub async fn source_search(
         &self,

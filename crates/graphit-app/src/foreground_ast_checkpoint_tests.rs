@@ -6,8 +6,7 @@ use crate::foreground_ast_sources::semantic::checkpoint::{
 use crate::foreground_ast_sources::{ForegroundAstSourceConfig, ForegroundAstSources};
 use crate::foreground_memory_jobs::MemoryJobResources;
 use arrow_array::{
-    Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, RecordBatch, StringArray,
-    UInt64Array,
+    Array, FixedSizeBinaryArray, Float32Array, RecordBatch, StringArray, UInt64Array,
 };
 use futures_util::TryStreamExt;
 use graphit_ast::native_nn::validate_native_nn;
@@ -50,7 +49,10 @@ fn rows(batches: &[RecordBatch]) -> BTreeMap<RowKey, Row> {
         let versions = column::<UInt64Array>(batch, "raw_version");
         let hashes = column::<FixedSizeBinaryArray>(batch, "projection_sha256");
         let generations = column::<UInt64Array>(batch, "model_generation");
-        let vectors = column::<FixedSizeListArray>(batch, "vector");
+        let vectors = &graphit_ast::native_nn::first_windows(
+            batch.column_by_name("vector").unwrap().as_ref(),
+        )
+        .unwrap();
         for i in 0..batch.num_rows() {
             assert!(!generations.is_null(i));
             let vector = vectors.value(i);
@@ -575,9 +577,10 @@ async fn refresh_paths(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partial_file_checkpoint_survives_stream_failure_without_pruning_and_reuses_on_retry()
 -> TestResult {
-    // The two shipped profiles each produce a table and column projection per
-    // statement. Seventeen statements cross the 64-row checkpoint in one FILE.
-    let (mut storage, mut owner, tasks, credential, selected, ast, resources) = fixture(17).await?;
+    // The two shipped profiles each embed the table of every statement (the
+    // column is a member, inline in its table's input). Forty statements cross
+    // the 64-row checkpoint in one FILE.
+    let (mut storage, mut owner, tasks, credential, selected, ast, resources) = fixture(40).await?;
     let source = owner.server.as_ref().unwrap().clone();
     let cancel = Cancellation::default();
     let request = owner.policy.request_context(Instant::now(), &cancel)?;
@@ -610,7 +613,14 @@ async fn partial_file_checkpoint_survives_stream_failure_without_pruning_and_reu
             "checkpoint table",
         )
         .await?;
-        let hits = partial["results"].as_array().unwrap();
+        // Lexical matches of pending rows carry no distance; the vector hits
+        // must all come from rows embedded in the current snapshot.
+        let hits = partial["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|hit| hit["distance"].is_number())
+            .collect::<Vec<_>>();
         assert!(
             !hits.is_empty(),
             "completed embeddings are immediately queryable"

@@ -146,7 +146,11 @@ pub fn prepare_native_nn_scip(
             push_text(&mut columns.data_keys, "scip_definitions")?;
             push_text(&mut columns.name_kinds, NameKind::ScipSource.wire())?;
         }
-        let batch = columns.finish(native_nn_projection_schema())?;
+        let batch = super::own_text::apply(
+            columns.finish(native_nn_projection_schema())?,
+            text,
+            original,
+        )?;
         validate_native_nn_projection(&batch, original)?;
         Ok(batch)
     })();
@@ -261,8 +265,13 @@ mod tests {
             model_id: "compiler/fixture",
             revision: "one",
         };
-        let completed =
-            complete_native_nn(&prepared, &model, Some(8), &[vec![0.25, 0.75]], &original)?;
+        let completed = complete_native_nn(
+            &prepared,
+            &model,
+            Some(8),
+            &[vec![vec![0.25, 0.75]]],
+            &original,
+        )?;
         validate_native_nn(&completed, &model, &original)?;
         assert_eq!(
             node_text(&applied.parts.nodes[0], "uid")?,

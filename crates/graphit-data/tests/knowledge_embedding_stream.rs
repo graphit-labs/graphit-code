@@ -1465,15 +1465,27 @@ async fn stream_rejects_duplicate_incomplete_identity_null_and_nonfinite() {
                     } else {
                         arrow_array::Float32Array::from(vec![1., f32::NAN])
                     };
+                    let windows = arrow_array::cast::AsArray::as_list::<i32>(columns[5].as_ref());
+                    let arrow_schema::DataType::List(item) = arrow_array::Array::data_type(windows)
+                    else {
+                        panic!("window list");
+                    };
+                    let window = arrow_array::FixedSizeListArray::try_new(
+                        Arc::new(arrow_schema::Field::new(
+                            "item",
+                            arrow_schema::DataType::Float32,
+                            true,
+                        )),
+                        2,
+                        Arc::new(values),
+                        None,
+                    )
+                    .unwrap();
                     columns[5] = Arc::new(
-                        arrow_array::FixedSizeListArray::try_new(
-                            Arc::new(arrow_schema::Field::new(
-                                "item",
-                                arrow_schema::DataType::Float32,
-                                true,
-                            )),
-                            2,
-                            Arc::new(values),
+                        arrow_array::ListArray::try_new(
+                            item.clone(),
+                            windows.offsets().clone(),
+                            Arc::new(window),
                             None,
                         )
                         .unwrap(),

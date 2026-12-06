@@ -11,8 +11,8 @@ use crate::{
     lance_module_store::StoreError,
 };
 use arrow_array::{
-    Array, ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, RecordBatch,
-    StringArray, UInt8Array, builder::FixedSizeBinaryBuilder,
+    Array, ArrayRef, FixedSizeBinaryArray, Float32Array, ListArray, RecordBatch, StringArray,
+    UInt8Array, builder::FixedSizeBinaryBuilder,
 };
 use arrow_schema::{DataType, Field, Schema};
 use futures::TryStreamExt;
@@ -81,7 +81,8 @@ pub struct KnowledgeEmbeddingInput<'a> {
 }
 pub struct KnowledgeEmbeddingRow<'a> {
     pub input: KnowledgeEmbeddingInput<'a>,
-    pub vector: &'a [f32],
+    /// One vector per chunk of the document's projection, in chunk order.
+    pub vectors: &'a [Vec<f32>],
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KnowledgeEmbeddingGeneration {
@@ -445,7 +446,7 @@ fn schema(width: i32) -> Arc<Schema> {
         Field::new("role", DataType::Utf8, false),
         Field::new(
             "vector",
-            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), width),
+            crate::lance_branch_store::window_vector_type(width),
             false,
         ),
     ]))
@@ -490,7 +491,7 @@ async fn scan_semantic_pin(
     pin: &BranchSnapshot,
     limits: KnowledgeIndexReadLimits,
     before: impl FnMut() -> Result<(), KnowledgeEmbeddingError>,
-    visit: impl FnMut(StoredRow, &[f32]) -> Result<(), KnowledgeEmbeddingError>,
+    visit: impl FnMut(StoredRow, &[Vec<f32>]) -> Result<(), KnowledgeEmbeddingError>,
 ) -> Result<(), KnowledgeEmbeddingError> {
     scan_semantic_reader(original, pin, pin.scan(), limits, before, visit).await
 }
@@ -500,7 +501,7 @@ async fn scan_semantic_reader(
     mut scanner: lance::dataset::scanner::Scanner,
     limits: KnowledgeIndexReadLimits,
     mut before: impl FnMut() -> Result<(), KnowledgeEmbeddingError>,
-    mut visit: impl FnMut(StoredRow, &[f32]) -> Result<(), KnowledgeEmbeddingError>,
+    mut visit: impl FnMut(StoredRow, &[Vec<f32>]) -> Result<(), KnowledgeEmbeddingError>,
 ) -> Result<(), KnowledgeEmbeddingError> {
     let dimensions = u32::try_from(width(pin.schema())?)
         .map_err(|_| KnowledgeEmbeddingError::InvalidStored("dimensions"))?;
@@ -521,7 +522,7 @@ async fn scan_semantic_reader(
                 let configs = column::<FixedSizeBinaryArray>(&batch, 2, "config")?;
                 let recipes = column::<StringArray>(&batch, 3, "recipe")?;
                 let roles = column::<StringArray>(&batch, 4, "role")?;
-                let vectors = column::<FixedSizeListArray>(&batch, 5, "vector")?;
+                let vectors = column::<ListArray>(&batch, 5, "vector")?;
                 for row in 0..batch.num_rows() {
                     original.check()?;
                     let absent = vectors.is_null(row);
@@ -543,17 +544,8 @@ async fn scan_semantic_reader(
                     {
                         return Err(KnowledgeEmbeddingError::InvalidStored("content"));
                     }
-                    let value = vectors.value(row);
-                    let floats = value
-                        .as_any()
-                        .downcast_ref::<Float32Array>()
-                        .ok_or(KnowledgeEmbeddingError::InvalidStored("vector"))?;
-                    if floats.len() != dimensions.get() as usize
-                        || floats.null_count() != 0
-                        || floats.values().iter().any(|v| !v.is_finite())
-                    {
-                        return Err(KnowledgeEmbeddingError::InvalidStored("vector"));
-                    }
+                    let windows = index::semantic::window_vectors(&vectors.value(row), dimensions)
+                        .map_err(|_| KnowledgeEmbeddingError::InvalidStored("vector"))?;
                     visit(
                         StoredRow {
                             slug: slug.to_owned(),
@@ -568,7 +560,7 @@ async fn scan_semantic_reader(
                                 recipe.to_owned(),
                             )?,
                         },
-                        floats.values().as_ref(),
+                        &windows,
                     )?;
                 }
                 Ok(())
@@ -643,7 +635,7 @@ async fn matching_stored_rows(
                 .ok_or(KnowledgeEmbeddingError::Conflict)?;
             let same_input =
                 stored.fingerprint == row.input.input_fingerprint && &stored.identity == identity;
-            if same_input && vector == row.vector {
+            if same_input && vector == row.vectors {
                 equal.insert(stored.slug);
             } else if same_input && matches!(mode, KnowledgeEmbeddingWriteMode::Attach) {
                 return Err(KnowledgeEmbeddingError::InvalidInput("already embedded"));
@@ -786,15 +778,20 @@ fn encode(
 ) -> Result<RecordBatch, KnowledgeEmbeddingError> {
     let width = i32::try_from(identity.dimensions.get())
         .map_err(|_| KnowledgeEmbeddingError::InvalidInput("dimensions"))?;
-    rows.len()
-        .checked_mul(identity.dimensions.get() as usize)
+    rows.iter()
+        .map(|row| row.vectors.len())
+        .try_fold(0usize, usize::checked_add)
+        .and_then(|v| v.checked_mul(identity.dimensions.get() as usize))
         .and_then(|v| v.checked_mul(size_of::<f32>()))
         .ok_or(KnowledgeEmbeddingError::InvalidInput("vector overflow"))?;
     let mut fingerprints = FixedSizeBinaryBuilder::with_capacity(rows.len(), 32);
     let mut configs = FixedSizeBinaryBuilder::with_capacity(rows.len(), 32);
     for row in rows {
-        if row.vector.len() != identity.dimensions.get() as usize
-            || row.vector.iter().any(|v| !v.is_finite())
+        if row.vectors.is_empty()
+            || row.vectors.iter().any(|vector| {
+                vector.len() != identity.dimensions.get() as usize
+                    || vector.iter().any(|v| !v.is_finite())
+            })
         {
             return Err(KnowledgeEmbeddingError::InvalidInput("vector"));
         }
@@ -813,14 +810,13 @@ fn encode(
         Arc::new(StringArray::from_iter_values(
             rows.iter().map(|_| "Document"),
         )),
-        Arc::new(FixedSizeListArray::try_new(
-            Arc::new(Field::new("item", DataType::Float32, true)),
-            width,
-            Arc::new(Float32Array::from_iter_values(
-                rows.iter().flat_map(|v| v.vector.iter().copied()),
-            )),
-            None,
-        )?),
+        Arc::new(
+            index::semantic::encode_windows(
+                identity.dimensions,
+                rows.iter().map(|row| row.vectors),
+            )
+            .map_err(|_| KnowledgeEmbeddingError::InvalidInput("vector"))?,
+        ),
     ];
     Ok(RecordBatch::try_new(schema(width), columns)?)
 }
@@ -1240,9 +1236,12 @@ async fn query_embedding_pin(
             false,
         ),
     );
+    // The ranking covers every eligible document. A multivector index fetches a
+    // bounded number of windows and can leave a document with many chunks out,
+    // so documents are scored exactly by their best chunk.
     scanner
         .nearest("vector", &query, top_k.get())?
-        .use_index(true)
+        .use_index(false)
         .distance_metric(match metric {
             KnowledgeEmbeddingMetric::L2 => DistanceType::L2,
             KnowledgeEmbeddingMetric::Cosine => DistanceType::Cosine,

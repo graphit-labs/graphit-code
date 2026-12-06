@@ -37,7 +37,9 @@ graphit knowledge get --path docs/payments/retries.md --start 1 --end 60
 ```
 
 Search returns slugs; `get` reads a page by slug or by source path, whole or a line range. Modes:
-`fts` (default, no model), `semantic`, `hybrid` (see [AI models](ai-models.md)).
+`fts` (default, no model), `semantic`, `hybrid` (see [AI models](ai-models.md)). A semantic hit
+also names its best-matching section (`section`, the heading's anchor) when that is not the page's
+opening text.
 
 ## Keep documentation healthy
 

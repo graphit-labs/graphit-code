@@ -134,6 +134,13 @@ pub async fn publish_knowledge_embeddings_stream(
                     target = target.drop_vector("vector", original).await?;
                     confirmed = Some(index::generation(&capture.corpus.uri, &target));
                 }
+                if index::semantic::dimensions(target.schema())?.is_none()
+                    && target.schema().field_with_name("vector").is_ok()
+                {
+                    // One vector per document from before section chunks.
+                    target = target.drop_vector("vector", original).await?;
+                    confirmed = Some(index::generation(&capture.corpus.uri, &target));
+                }
                 let canonical = index::semantic::schema(identity.dimensions)?;
                 if index::semantic::dimensions(target.schema())?.is_none() {
                     let missing = canonical
@@ -397,11 +404,13 @@ async fn select_batch(
     let configs: &FixedSizeBinaryArray = column(&batch, 2, "config")?;
     let recipes: &StringArray = column(&batch, 3, "recipe")?;
     let roles: &StringArray = column(&batch, 4, "role")?;
-    let vectors: &FixedSizeListArray = column(&batch, 5, "vector")?;
-    // These are local Arrow views. No vector contents are copied into a corpus image.
-    let values: Vec<_> = (0..batch.num_rows())
-        .map(|row| vectors.value(row))
-        .collect();
+    let vectors: &ListArray = column(&batch, 5, "vector")?;
+    let values = (0..batch.num_rows())
+        .map(|row| {
+            index::semantic::window_vectors(&vectors.value(row), identity.dimensions)
+                .map_err(|_| KnowledgeEmbeddingError::InvalidInput("vector"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut rows = Vec::with_capacity(batch.num_rows());
     for (row, value) in values.iter().enumerate() {
         before()?;
@@ -419,16 +428,6 @@ async fn select_batch(
         {
             return Err(KnowledgeEmbeddingError::InvalidInput("identity"));
         }
-        let vector = value
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .ok_or(KnowledgeEmbeddingError::InvalidInput("vector"))?;
-        if vector.null_count() != 0
-            || vector.len() != identity.dimensions.get() as usize
-            || vector.values().iter().any(|v| !v.is_finite())
-        {
-            return Err(KnowledgeEmbeddingError::InvalidInput("vector"));
-        }
         let fingerprint = fingerprints
             .value(row)
             .try_into()
@@ -438,7 +437,7 @@ async fn select_batch(
                 slug,
                 input_fingerprint: fingerprint,
             },
-            vector: vector.values(),
+            vectors: value,
         });
     }
     selection.saw_batch = true;

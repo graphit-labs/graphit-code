@@ -66,6 +66,7 @@ pub use fts::{JsonFtsIndexMode, PreparedIndex};
 pub use fts_state::JsonFtsIndexState;
 /// Typed SDK failures already exposed by BranchError::Sdk.
 pub use lance::Error as LanceError;
+pub use vector::window_vector_type;
 
 #[derive(Debug)]
 pub enum BranchError {

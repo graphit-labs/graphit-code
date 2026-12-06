@@ -614,11 +614,9 @@ async fn genuine_python_mixed_name_kinds_survive_sdk_publication_and_query() -> 
                 strings("data_key").value(i) == "variables" && strings("name").value(i) == "a"
             })
             .collect::<Vec<_>>();
-        assert_eq!(variables.len(), 3);
-        assert_ne!(
-            strings("uid").value(variables[0]),
-            strings("uid").value(variables[1])
-        );
+        // The class attributes named `a` are single-line members, inline in
+        // their class's input; only the module-level `a` has a row.
+        assert_eq!(variables.len(), 1);
         let mut columns = batch.columns().to_vec();
         let name_index = batch.schema().index_of("name")?;
         let mut names = strings("name")

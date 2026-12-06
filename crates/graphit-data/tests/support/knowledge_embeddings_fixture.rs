@@ -219,7 +219,7 @@ fn identity(config: u8, dimensions: u32) -> KnowledgeEmbeddingIdentity {
     KnowledgeEmbeddingIdentity::new(
         [config; 32],
         NonZeroU32::new(dimensions).unwrap(),
-        "knowledge-document-json-v1".into(),
+        "knowledge-section-chunks-v1".into(),
     )
     .unwrap()
 }
@@ -229,10 +229,11 @@ fn input<'a>(slug: &'a str, fingerprint: u8) -> KnowledgeEmbeddingInput<'a> {
         input_fingerprint: [fingerprint; 32],
     }
 }
+/// One single-chunk row. The window list is leaked: fixtures build a handful.
 fn row<'a>(slug: &'a str, fingerprint: u8, vector: &'a [f32]) -> KnowledgeEmbeddingRow<'a> {
     KnowledgeEmbeddingRow {
         input: input(slug, fingerprint),
-        vector,
+        vectors: Box::leak(vec![vector.to_vec()].into_boxed_slice()),
     }
 }
 // This fixture may retain bodies for image/ABI assertions; productive consumers do not.

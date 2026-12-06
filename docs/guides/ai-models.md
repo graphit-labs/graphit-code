@@ -54,6 +54,14 @@ graphit models install bge-reranker-v2-m3 --file <path>
 ```
 
 The daemon computes vectors in the background; search uses the vectors that already exist.
+Each text is sent once: a code entity embeds its own text (its doc comments and body, with each
+nested entity reduced to its doc summary and first line, since that entity has its own vector),
+and members, single-line nested entities and data leaves stay in their container's text. A Knowledge
+page embeds one text per heading section. A text longer than the model window (8192 bytes, or the
+Broker's `max_input_bytes` when smaller) is split at line and paragraph breaks into windows that
+are stored with the same entity or section, and a hit is the entity or page ranked by its best
+window. Vectors are reused by content: the same text in the same embedding space, at any path or
+after a rename, is not sent again.
 
 ```bash
 graphit ast search "retry on timeout" --mode hybrid

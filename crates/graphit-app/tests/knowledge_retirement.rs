@@ -450,7 +450,7 @@ async fn publish_semantic(
     let identity = KnowledgeEmbeddingIdentity::new(
         [7; 32],
         NonZeroU32::new(2).unwrap(),
-        "knowledge-document-json-v1".into(),
+        "knowledge-section-chunks-v1".into(),
     )
     .unwrap();
     let rows = [KnowledgeEmbeddingRow {
@@ -458,7 +458,7 @@ async fn publish_semantic(
             slug: "literal-default",
             input_fingerprint: [1; 32],
         },
-        vector: &[1.0, 0.0],
+        vectors: &[vec![1.0, 0.0]],
     }];
     let KnowledgeEmbeddingPublication::Committed { generation, .. } = publish_knowledge_embeddings(
         ctx.snapshot(),

@@ -512,13 +512,11 @@ exports: {strategy: none}
                             .as_any()
                             .downcast_ref::<arrow_array::FixedSizeBinaryArray>()
                             .ok_or("projection SHA type")?;
-                        let vectors = batch
-                            .column_by_name("vector")
-                            .ok_or("vector")?
-                            .as_any()
-                            .downcast_ref::<arrow_array::FixedSizeListArray>()
-                            .ok_or("vector type")?
-                            .value(row);
+                        let vectors = graphit_ast::native_nn::first_windows(
+                            batch.column_by_name("vector").ok_or("vector")?.as_ref(),
+                        )
+                        .map_err(|_| "vector type")?
+                        .value(row);
                         let vector = vectors
                             .as_any()
                             .downcast_ref::<arrow_array::Float32Array>()

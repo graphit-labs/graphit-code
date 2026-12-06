@@ -1,7 +1,9 @@
 //! Immediate per-FILE structural publication and independent prepared NN inference.
 use super::*;
 use crate::foreground_memory_jobs::{MemoryJobResources, background_embedding_request};
-use arrow_array::{Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, UInt64Array};
+use arrow_array::{
+    Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, ListArray, UInt64Array,
+};
 use graphit_ast::{
     antlr_engine::generic_model::ParsedGenericAntlrDocument,
     antlr_engine::model::AntlrProjection,
@@ -24,7 +26,7 @@ use tokio_stream::StreamExt;
 pub(super) mod generic;
 #[path = "semantic_reuse.rs"]
 mod reuse;
-use reuse::{FileEmbedding, embedding_key, file_embeddings};
+use reuse::{ContentKey, FileEmbedding, content_embeddings};
 #[path = "semantic_checkpoint.rs"]
 pub(crate) mod checkpoint;
 
@@ -1010,6 +1012,9 @@ impl<'a> GenericNnFile<'a> {
 /// Infer an already admitted, current FILE's durable projections. The caller
 /// owns current authorization/Source-SHA checks and publication CAS; no parser,
 /// discovery or graph export is retained while this operation runs.
+///
+/// A projection whose text already has vectors in `snapshots` (any path, any
+/// entity) reuses them; only new texts reach the provider.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn embed_prepared_file<F, Fut>(
     resources: &MemoryJobResources,
@@ -1027,10 +1032,6 @@ where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = io::Result<()>>,
 {
-    let mut existing = HashMap::new();
-    for snapshot in snapshots {
-        existing.extend(file_embeddings(Some(snapshot), path, model, original).await?);
-    }
     if batches.is_empty() {
         let pending = RecordBatch::new_empty(graphit_ast::native_nn::native_nn_projection_schema());
         let batch =
@@ -1042,27 +1043,39 @@ where
     for pending in batches {
         recheck().await?;
         graphit_ast::native_nn::validate_native_nn_projection(pending, original).map_err(err)?;
-        let string_column = |name: &str| {
-            pending
-                .column_by_name(name)
-                .and_then(|column| column.as_any().downcast_ref::<StringArray>())
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
-        };
-        let paths = string_column("path")?;
-        let uid = string_column("uid")?;
-        let key = string_column("data_key")?;
-        let projections = string_column("projection")?;
+        let paths = pending
+            .column_by_name("path")
+            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let projections = pending
+            .column_by_name("projection")
+            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let hashes = pending
+            .column_by_name("projection_sha256")
+            .and_then(|column| column.as_any().downcast_ref::<FixedSizeBinaryArray>())
+            .ok_or(io::ErrorKind::InvalidData)?;
         let mut texts = Vec::with_capacity(pending.num_rows());
-        let mut reused = Vec::with_capacity(pending.num_rows());
+        let mut keys = Vec::with_capacity(pending.num_rows());
         for row in 0..pending.num_rows() {
             original.check()?;
             if paths.value(row) != path {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let text = projections.value(row);
-            texts.push(text);
-            reused.push(existing.remove(&embedding_key(uid.value(row), key.value(row), text)));
+            texts.push(projections.value(row));
+            keys.push(ContentKey::try_from(hashes.value(row)).map_err(err)?);
         }
+        let wanted = keys.iter().copied().collect::<BTreeSet<_>>();
+        let mut existing = HashMap::new();
+        for snapshot in snapshots {
+            let missing = wanted
+                .iter()
+                .filter(|key| !existing.contains_key(*key))
+                .copied()
+                .collect();
+            existing.extend(content_embeddings(snapshot, &missing, model, original).await?);
+        }
+        let reused = keys.iter().map(|key| existing.get(key).cloned()).collect();
         if !embed_file(
             (resources, model),
             (selected, cancellation, original),
@@ -1089,6 +1102,9 @@ where
     Ok(true)
 }
 
+/// Embed `texts` in order, each as the windows of its text, and hand each
+/// contiguous range to `encode` with one window-vector list per text. Reused
+/// entries are not sent; identical windows within one request are sent once.
 async fn embed_file<F, Check, Fut>(
     (resources, model): (
         &MemoryJobResources,
@@ -1102,7 +1118,7 @@ async fn embed_file<F, Check, Fut>(
     mut encode: F,
 ) -> io::Result<bool>
 where
-    F: FnMut(std::ops::Range<usize>, Option<u64>, &[Vec<f32>]) -> io::Result<RecordBatch>,
+    F: FnMut(std::ops::Range<usize>, Option<u64>, &[Vec<Vec<f32>>]) -> io::Result<RecordBatch>,
     Check: Fn() -> Fut,
     Fut: std::future::Future<Output = io::Result<()>>,
 {
@@ -1122,11 +1138,12 @@ where
     if max_rows == 0 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let inference_rows = max_rows;
     if texts.is_empty() {
         recheck().await?;
         return Ok(sender.send(Ok(encode(0..0, None, &[])?)).await.is_ok());
     }
+    let caller = resources.auth.issuer().installation_principal();
+    let mut window = None;
     let mut offset = 0;
     while offset < texts.len() {
         recheck().await?;
@@ -1143,7 +1160,7 @@ where
             }
             let vectors: Vec<_> = reused[offset..end]
                 .iter_mut()
-                .map(|value| value.take().expect("contiguous cached embeddings").vector)
+                .map(|value| value.take().expect("contiguous cached embeddings").vectors)
                 .collect();
             let batch = encode(offset..end, generation, &vectors)?;
             if sender.send(Ok(batch)).await.is_err() {
@@ -1152,69 +1169,225 @@ where
             offset = end;
             continue;
         }
-        let mut end = offset;
-        let mut bytes = 0usize;
-        while end < texts.len() && end - offset < inference_rows && reused[end].is_none() {
-            let next = bytes
-                .checked_add(texts[end].len())
-                .ok_or(io::ErrorKind::InvalidInput)?;
-            if next > limits.max_input_bytes {
-                break;
-            }
-            bytes = next;
-            end += 1;
-        }
-        if end == offset {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "one code projection exceeds embedding RPC input",
-            ));
-        }
-        let request = background_embedding_request(&resources.policy, original, cancellation)?;
-        let caller = resources.auth.issuer().installation_principal();
         let service = resources
             .auth
             .issuer()
             .service(&caller, graphit_auth::ServicePurpose::Embedding)
             .map_err(err)?;
-        let output = resources.embed_within(
-            request.snapshot(),
-            &service,
-            &metadata,
-            graphit_daemon::model_service::EmbedOperation {
-                input: EmbedInput::CodeDocument,
-                texts: texts[offset..end].iter().map(|text| (*text).to_owned()).collect(),
-                deadline: request.snapshot().required_deadline()?,
-            },
-        )            .await
-            .inspect_err(|cause| {
-                use std::io::Write;
-                let local_error = match cause {
-                    crate::embedding_service::EmbeddingServiceError::Local(error) => Some(error),
-                    _ => None,
-                };
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "AST NN embedding RPC failed: project_id={} project_version={:?} input_bytes={} error_kind={:?} local_error={:?}",
-                    selected.id,
-                    selected.version.version(),
-                    bytes,
-                    cause.kind(),
-                    local_error
-                );
-            })
-            .map_err(crate::embedding_service::EmbeddingServiceError::into_io)?;
-        recheck().await?;
-        let batch = encode(
-            offset..end,
-            output.metadata.local_generation,
-            &output.vectors,
-        )?;
-        drop(output);
+        let window = match window {
+            Some(window) => window,
+            None => *window.insert(resources.window_bytes(&service).await?),
+        };
+        let pending = (offset..texts.len())
+            .take_while(|&at| reused[at].is_none())
+            .map(|at| texts[at])
+            .collect::<Vec<_>>();
+        let plan = plan_windows(&pending, window, max_rows, limits.max_input_bytes);
+        let (inputs, layout) = (plan.inputs, plan.layout);
+        let end = offset + layout.len();
+        let mut vectors = Vec::with_capacity(inputs.len());
+        let mut generation = None;
+        for range in request_ranges(&inputs, max_rows, limits.max_input_bytes) {
+            let (start, stop) = (range.start, range.end);
+            let request_bytes = inputs[range].iter().map(|text| text.len()).sum::<usize>();
+            let request = background_embedding_request(&resources.policy, original, cancellation)?;
+            tracing::debug!(
+                inputs = stop - start,
+                bytes = request_bytes,
+                "AST embedding request"
+            );
+            let output = resources
+                .embed_within(
+                    request.snapshot(),
+                    &service,
+                    &metadata,
+                    graphit_daemon::model_service::EmbedOperation {
+                        input: EmbedInput::CodeDocument,
+                        texts: inputs[start..stop]
+                            .iter()
+                            .map(|text| (*text).to_owned())
+                            .collect(),
+                        deadline: request.snapshot().required_deadline()?,
+                    },
+                )
+                .await
+                .inspect_err(|cause| {
+                    use std::io::Write;
+                    let local_error = match cause {
+                        crate::embedding_service::EmbeddingServiceError::Local(error) => {
+                            Some(error)
+                        }
+                        _ => None,
+                    };
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "AST NN embedding RPC failed: project_id={} project_version={:?} input_bytes={} error_kind={:?} local_error={:?}",
+                        selected.id,
+                        selected.version.version(),
+                        request_bytes,
+                        cause.kind(),
+                        local_error
+                    );
+                })
+                .map_err(crate::embedding_service::EmbeddingServiceError::into_io)?;
+            recheck().await?;
+            if start > 0 && generation != output.metadata.local_generation {
+                // The local model changed between two requests of one text.
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            generation = output.metadata.local_generation;
+            vectors.extend(output.vectors);
+        }
+        if vectors.len() != inputs.len() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let grouped = layout
+            .iter()
+            .map(|positions| positions.iter().map(|&at| vectors[at].clone()).collect())
+            .collect::<Vec<Vec<Vec<f32>>>>();
+        drop(vectors);
+        let batch = encode(offset..end, generation, &grouped)?;
         if sender.send(Ok(batch)).await.is_err() {
             return Ok(false);
         }
         offset = end;
     }
     Ok(true)
+}
+
+/// The embedding inputs of a run of texts.
+struct WindowPlan<'a> {
+    /// Distinct windows, in first-seen order.
+    inputs: Vec<&'a str>,
+    /// Per planned text (a prefix of the run), its windows' positions in `inputs`.
+    layout: Vec<Vec<usize>>,
+}
+
+/// Split each text into windows of at most `window` bytes and plan as many
+/// texts (at least one) as one request carries; a text never fails for its
+/// size, it only gets more windows. Identical windows are one input.
+fn plan_windows<'a>(
+    texts: &[&'a str],
+    window: usize,
+    max_rows: usize,
+    max_input_bytes: usize,
+) -> WindowPlan<'a> {
+    let mut inputs: Vec<&str> = Vec::new();
+    let mut positions = HashMap::<&str, usize>::new();
+    let mut layout = Vec::new();
+    let mut bytes = 0usize;
+    for text in texts.iter().take(max_rows) {
+        let parts = graphit_core::embedding_windows::windows(text, window);
+        let fresh = parts
+            .iter()
+            .filter(|part| !positions.contains_key(*part))
+            .collect::<BTreeSet<_>>();
+        let added = fresh.iter().map(|part| part.len()).sum::<usize>();
+        if !layout.is_empty()
+            && (inputs.len() + fresh.len() > max_rows
+                || bytes.saturating_add(added) > max_input_bytes)
+        {
+            break;
+        }
+        bytes = bytes.saturating_add(added);
+        layout.push(
+            parts
+                .iter()
+                .map(|part| {
+                    *positions.entry(part).or_insert_with(|| {
+                        inputs.push(part);
+                        inputs.len() - 1
+                    })
+                })
+                .collect(),
+        );
+    }
+    WindowPlan { inputs, layout }
+}
+
+/// Consecutive requests over `inputs`, each within the RPC limits (a single
+/// input over `max_input_bytes` still gets its own request).
+fn request_ranges(
+    inputs: &[&str],
+    max_rows: usize,
+    max_input_bytes: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < inputs.len() {
+        let mut stop = start;
+        let mut bytes = 0usize;
+        while stop < inputs.len()
+            && stop - start < max_rows
+            && (stop == start || bytes + inputs[stop].len() <= max_input_bytes)
+        {
+            bytes += inputs[stop].len();
+            stop += 1;
+        }
+        ranges.push(start..stop);
+        start = stop;
+    }
+    ranges
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_projection_becomes_bounded_windows_in_bounded_requests() {
+        let body = (0..4000)
+            .map(|i| format!("    let value_{i} = compute({i});\n"))
+            .collect::<String>();
+        let text = format!("fn huge() {{\n{body}}}\n");
+        assert!(text.len() > 100_000);
+        let plan = plan_windows(&[text.as_str(), "fn small() {}"], 8192, 64, 1 << 20);
+        assert_eq!(plan.layout.len(), 2, "both texts fit one run");
+        let windows = plan.layout[0]
+            .iter()
+            .map(|&at| plan.inputs[at])
+            .collect::<Vec<_>>();
+        assert!(windows.len() > 10);
+        assert!(windows.iter().all(|window| window.len() <= 8192));
+        assert_eq!(
+            windows.concat(),
+            text,
+            "windows cover the text once, without overlap"
+        );
+        assert_eq!(plan.inputs[plan.layout[1][0]], "fn small() {}");
+        for range in request_ranges(&plan.inputs, 4, 20_000) {
+            assert!(range.len() <= 4);
+            assert!(
+                plan.inputs[range]
+                    .iter()
+                    .map(|input| input.len())
+                    .sum::<usize>()
+                    <= 20_000
+            );
+        }
+    }
+
+    #[test]
+    fn identical_windows_are_sent_once_and_runs_respect_request_limits() {
+        let plan = plan_windows(&["fn a() {}", "fn b() {}", "fn a() {}"], 8192, 64, 1 << 20);
+        assert_eq!(plan.inputs, ["fn a() {}", "fn b() {}"]);
+        assert_eq!(plan.layout, [vec![0], vec![1], vec![0]]);
+        let limited = plan_windows(&["first", "second", "third"], 8192, 2, 1 << 20);
+        assert_eq!(
+            limited.layout.len(),
+            2,
+            "a run carries at most max_rows inputs"
+        );
+        let long = "a".repeat(100);
+        let one = plan_windows(&[long.as_str(), "b"], 8192, 64, 50);
+        assert_eq!(
+            one.layout.len(),
+            1,
+            "a text over the byte limit is planned alone"
+        );
+        assert_eq!(
+            request_ranges(&one.inputs, 64, 50),
+            std::iter::once(0..1).collect::<Vec<_>>()
+        );
+    }
 }

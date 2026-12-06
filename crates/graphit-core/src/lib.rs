@@ -6,6 +6,7 @@ pub mod artifact_store;
 pub mod brand;
 pub mod config;
 pub mod embedding_coverage;
+pub mod embedding_windows;
 pub mod file_io;
 pub mod file_lock;
 pub mod git_checkout;

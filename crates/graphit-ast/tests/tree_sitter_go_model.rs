@@ -650,7 +650,9 @@ async fn genuine_go_codec_and_source_integrity_use_explicit_controlled_vectors()
         assert_eq!(name.value(0), literal.entities()?[0].name());
         let batch = encode(&indices, &vectors, &original)?;
         validate_native_nn(&batch, &model_config, &original)?;
-        assert_eq!(batch.num_rows(), 10);
+        // Of the ten entities, the single-line members nested in other
+        // entities stay inline in their container's input.
+        assert_eq!(batch.num_rows(), 8);
         let languages = batch
             .column_by_name("language")
             .unwrap()
@@ -789,7 +791,10 @@ async fn genuine_go_codec_and_source_integrity_use_explicit_controlled_vectors()
     )
     .await?;
     let rows = found.rows(&original)?;
-    assert_eq!(rows.iter().map(RecordBatch::num_rows).sum::<usize>(), 10);
+    assert_eq!(
+        rows.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        batch.num_rows()
+    );
     for queried in rows {
         validate_native_nn(queried, &model_config, &original)?;
         let keys = queried

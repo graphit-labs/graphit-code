@@ -54,6 +54,7 @@ async fn prepared_projections_survive_parser_release_and_persistence_without_mod
         revision: "r1",
     };
     let vectors = [vec![0.25, 0.75], vec![0.75, 0.25]];
+    let windows: Vec<Vec<Vec<f32>>> = vectors.iter().map(|v| vec![v.clone()]).collect();
     let (pending, expected) = {
         rust_document!(document, &["src", "code.rs"], source, &original);
         let indices = rust_semantic::indices(&document)?;
@@ -111,7 +112,7 @@ async fn prepared_projections_survive_parser_release_and_persistence_without_mod
         .try_next()
         .await?
         .unwrap();
-    let completed = complete_native_nn(&pending, &model, Some(7), &vectors, &original)?;
+    let completed = complete_native_nn(&pending, &model, Some(7), &windows, &original)?;
     assert_eq!(completed, expected);
     for (name, column) in pending.schema().fields().iter().zip(pending.columns()) {
         assert!(
@@ -120,7 +121,7 @@ async fn prepared_projections_survive_parser_release_and_persistence_without_mod
         );
     }
     assert!(matches!(
-        complete_native_nn(&pending, &model, None, &vectors[..1], &original),
+        complete_native_nn(&pending, &model, None, &windows[..1], &original),
         Err(NativeNnError::InvalidVector)
     ));
     assert!(matches!(
@@ -128,17 +129,35 @@ async fn prepared_projections_survive_parser_release_and_persistence_without_mod
             &pending,
             &model,
             None,
-            &[vec![f32::NAN, 1.], vec![0., 1.]],
+            &[vec![vec![f32::NAN, 1.]], vec![vec![0., 1.]]],
             &original
         ),
         Err(NativeNnError::InvalidVector)
     ));
+    assert!(matches!(
+        complete_native_nn(
+            &pending,
+            &model,
+            None,
+            &[vec![], vec![vec![0., 1.]]],
+            &original
+        ),
+        Err(NativeNnError::InvalidVector)
+    ));
+    let two_windows = complete_native_nn(
+        &pending,
+        &model,
+        None,
+        &[vec![vec![1., 0.], vec![0., 1.]], vec![vec![0., 1.]]],
+        &original,
+    )?;
+    validate_native_nn(&two_windows, &model, &original)?;
     let mut corrupt_columns = pending.columns().to_vec();
     corrupt_columns[pending.schema().index_of("projection")?] =
         Arc::new(StringArray::from(vec!["wrong", "wrong"]));
     let corrupt = RecordBatch::try_new(pending.schema(), corrupt_columns)?;
     assert!(matches!(
-        complete_native_nn(&corrupt, &model, None, &vectors, &original),
+        complete_native_nn(&corrupt, &model, None, &windows, &original),
         Err(NativeNnError::InvalidRow)
     ));
     let other_model = NativeNnModel {
@@ -147,7 +166,7 @@ async fn prepared_projections_survive_parser_release_and_persistence_without_mod
         revision: "r2",
         ..model
     };
-    let other = complete_native_nn(&pending, &other_model, None, &vectors, &original)?;
+    let other = complete_native_nn(&pending, &other_model, None, &windows, &original)?;
     assert!(matches!(
         validate_native_nn(&other, &model, &original),
         Err(NativeNnError::SchemaMismatch)
@@ -161,14 +180,14 @@ async fn prepared_projections_survive_parser_release_and_persistence_without_mod
         ..model
     };
     assert!(matches!(
-        complete_native_nn(&pending, &invalid_model, None, &vectors, &original),
+        complete_native_nn(&pending, &invalid_model, None, &windows, &original),
         Err(NativeNnError::InvalidModel)
     ));
     let cancelled = Cancellation::default();
     cancelled.cancel();
     let cancelled = Arc::new(SnapshotContext::service(cancelled));
     assert!(matches!(
-        complete_native_nn(&pending, &model, None, &vectors, &cancelled),
+        complete_native_nn(&pending, &model, None, &windows, &cancelled),
         Err(NativeNnError::Operation(_))
     ));
     Ok(())

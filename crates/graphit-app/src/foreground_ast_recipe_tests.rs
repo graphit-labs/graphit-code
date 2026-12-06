@@ -2,7 +2,7 @@
 use super::super::foreground_memory_jobs_tests as support;
 use super::*;
 use crate::foreground_memory_jobs::{MemoryJobResources, OwnedLocalEmbedding};
-use arrow_array::{Array, FixedSizeListArray, Float32Array, RecordBatch, StringArray};
+use arrow_array::{Array, Float32Array, RecordBatch, StringArray};
 use futures_util::{FutureExt, TryStreamExt};
 use graphit_ast::native_nn_index_locator::{NativeNnIndexPresence, open_local_native_nn_index};
 use graphit_auth::ProjectSelection;
@@ -24,12 +24,10 @@ async fn vectors(snapshot: &BranchSnapshot) -> TestResult<BTreeMap<String, Vec<f
             .as_any()
             .downcast_ref::<StringArray>()
             .unwrap();
-        let values = batch
-            .column_by_name("vector")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<FixedSizeListArray>()
-            .unwrap();
+        let values = &graphit_ast::native_nn::first_windows(
+            batch.column_by_name("vector").unwrap().as_ref(),
+        )
+        .unwrap();
         for row in 0..batch.num_rows() {
             if values.is_null(row) {
                 continue;
@@ -189,10 +187,11 @@ async fn unchanged_file_keeps_source_and_vectors_and_foreign_recipe_is_rejected(
             expected: Arc::clone(&local.expected),
             address,
         });
+        let reuse_only = Arc::new(reuse_only);
         ast.index_semantic(
             selected.0.clone(),
             context.clone(),
-            Some(Arc::new(reuse_only)),
+            Some(Arc::clone(&reuse_only)),
             Some(BTreeSet::new()), std::collections::BTreeSet::new(),
             false,
             cancel.clone(),
@@ -254,6 +253,48 @@ async fn unchanged_file_keeps_source_and_vectors_and_foreign_recipe_is_rejected(
             "Source/model-compatible vectors are reused without inference"
         );
         drop(rows);
+        // A renamed FILE keeps its vectors by text: the endpoint above is
+        // unreachable, so any inference would fail this pass.
+        std::fs::rename(
+            selected.0.root().join("a.rs"),
+            selected.0.root().join("renamed.rs"),
+        )?;
+        ast.index(
+            &selected.0,
+            &context,
+            ChangeBatch {
+                rescan: true,
+                ..Default::default()
+            },
+            &cancel,
+        )
+        .await?;
+        ast.index_semantic(
+            selected.0.clone(),
+            context.clone(),
+            Some(Arc::clone(&reuse_only)),
+            None,
+            std::collections::BTreeSet::new(),
+            false,
+            cancel.clone(),
+            cancel.clone(),
+        )
+        .await?;
+        let NativeNnIndexPresence::Available(index) = open_local_native_nn_index(
+            owner.auth.installation(),
+            project,
+            original.snapshot(),
+        )
+        .await?
+        else {
+            return Err("renamed NN missing".into());
+        };
+        let renamed = vectors(index.snapshot(original.snapshot())?).await?;
+        assert_eq!(
+            renamed.values().collect::<Vec<_>>(),
+            before.values().collect::<Vec<_>>(),
+            "the renamed entity reuses its vectors by content"
+        );
         drop(current);
         for format in ["all-entity-1","all-entity-unknown"] {
         replace_fts_recipe(&fts, format).await?;

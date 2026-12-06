@@ -259,9 +259,11 @@ async fn genuine_rust_configured_data_keys_roundtrip_main_publish_query_and_phys
         .iter()
         .flat_map(|b| strings(b, "data_key").iter().flatten())
         .collect();
-    assert_eq!(keys.len(), 5);
+    // Both data keys of the same code share one input; the fields are members,
+    // inline in that input with no rows of their own.
+    assert_eq!(keys.len(), 2);
     assert!(keys.contains(&"first") && keys.contains(&"second"));
-    assert_eq!(keys.iter().filter(|key| **key == "fields").count(), 3);
+    assert_eq!(keys.iter().filter(|key| **key == "fields").count(), 0);
     for queried in rows {
         validate_native_nn(queried, &model(), &original)?;
         for row in 0..queried.num_rows() {
@@ -484,13 +486,20 @@ async fn stock_rust_full_declarations_and_causal_association_validation() -> Tes
             .value(0),
         raw.version()
     );
+    // The fields are members: inline in their container's input, no rows.
+    assert_eq!(batch.num_rows(), 1);
     assert!(
-        strings(&batch, "name")
-            .iter()
-            .flatten()
-            .any(|n| n == "type")
+        strings(&batch, "projection")
+            .value(0)
+            .contains("pub r#type: u32")
     );
-    for (row, index) in indices.iter().enumerate() {
+    let entities = document.entities()?;
+    let embedded = indices
+        .iter()
+        .copied()
+        .filter(|index| entities[*index].identity().label() != "Field")
+        .collect::<Vec<_>>();
+    for (row, index) in embedded.iter().enumerate() {
         let entity = &document.entities()?[*index];
         assert_eq!(
             strings(&batch, "uid").value(row),
@@ -507,28 +516,6 @@ async fn stock_rust_full_declarations_and_causal_association_validation() -> Tes
                 })
                 .unwrap()
         );
-        if entity.identity().label() == "Field" {
-            assert_eq!(entity.namespaces().len(), 1);
-            assert_eq!(entity.namespaces()[0].name, "Type");
-            let owners = batch
-                .column_by_name("namespace")
-                .unwrap()
-                .as_any()
-                .downcast_ref::<arrow_array::ListArray>()
-                .unwrap()
-                .value(row);
-            let owners = owners
-                .as_any()
-                .downcast_ref::<arrow_array::StructArray>()
-                .unwrap();
-            let names = owners
-                .column_by_name("name")
-                .unwrap()
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap();
-            assert_eq!(names.value(0), "Type");
-        }
     }
     validate_native_nn(&batch, &model(), &original)?;
     for (indices, vectors) in [
@@ -568,7 +555,7 @@ async fn stock_rust_full_declarations_and_causal_association_validation() -> Tes
         let corrupt = replace(
             &batch,
             column,
-            Arc::new(StringArray::from(vec![content; indices.len()])),
+            Arc::new(StringArray::from(vec![content; batch.num_rows()])),
         );
         assert!(matches!(
             validate_native_nn(&corrupt, &model(), &original),
@@ -808,7 +795,8 @@ async fn configured_impl_type_namespaces_preserve_native_type_expressions() -> T
         }],
         &original,
     )?;
-    assert_eq!(batch.num_rows(), 2);
+    // The field is a member, inline in the struct's input.
+    assert_eq!(batch.num_rows(), 1);
     for row in 0..batch.num_rows() {
         let owners = batch
             .column_by_name("namespace")

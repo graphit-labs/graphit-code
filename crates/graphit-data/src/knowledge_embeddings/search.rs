@@ -449,6 +449,20 @@ pub(super) async fn vector_search_guarded(
         .iter()
         .map(|(slug, _)| slug.clone())
         .collect();
+    let mut best = match (&readiness, query.vector, view.semantic) {
+        (KnowledgeEmbeddingSearchReadiness::Ready, Some(vector), Some(semantic)) => {
+            best_chunks(
+                semantic,
+                &selected,
+                vector,
+                query.metric,
+                identity,
+                &mut check,
+            )
+            .await?
+        }
+        _ => BTreeMap::new(),
+    };
     let materialized = search::materialize_hits(
         original,
         scan,
@@ -463,13 +477,15 @@ pub(super) async fn vector_search_guarded(
         .into_iter()
         .zip(&ranked[offset..end])
         .map(|(hit, (_, score))| KnowledgeVectorSearchHit {
-            slug: hit.slug,
             title: hit.title,
             lexical_score: score.lexical,
             semantic_distance: score.distance,
             rrf_score: (fused && readiness == KnowledgeEmbeddingSearchReadiness::Ready)
                 .then_some(score.rrf),
+            best_chunk: best.remove(&hit.slug),
+            slug: hit.slug,
             preview: hit.preview,
+            section_anchor: None,
         })
         .collect();
     let next_cursor = (end < total).then(|| KnowledgeSearchCursor {
@@ -495,4 +511,76 @@ pub(super) async fn vector_search_guarded(
         total,
         next_cursor,
     })
+}
+
+/// Each selected document's chunk closest to `query` under `metric`.
+async fn best_chunks(
+    semantic: &BranchSnapshot,
+    slugs: &[String],
+    query: &[f32],
+    metric: KnowledgeEmbeddingMetric,
+    identity: &KnowledgeEmbeddingIdentity,
+    check: &mut impl FnMut() -> Result<(), E>,
+) -> Result<std::collections::BTreeMap<String, usize>, E> {
+    use lance::deps::datafusion::logical_expr::{col, lit};
+    let mut best = std::collections::BTreeMap::new();
+    if slugs.is_empty() {
+        return Ok(best);
+    }
+    let stored = |reason| E::Capture(KnowledgeEmbeddingError::InvalidStored(reason));
+    let mut scanner = semantic.scan();
+    scanner
+        .project(&["slug", "vector_id", "vector"])
+        .map_err(|error| E::Capture(error.into()))?;
+    scanner.filter_expr(
+        col("slug")
+            .in_list(slugs.iter().map(|slug| lit(slug.as_str())).collect(), false)
+            .and(col("vector").is_not_null()),
+    );
+    let mut stream = scanner
+        .try_into_stream()
+        .await
+        .map_err(|error| E::Capture(error.into()))?;
+    while let Some(batch) = stream
+        .try_next()
+        .await
+        .map_err(|error| E::Capture(error.into()))?
+    {
+        check()?;
+        let slugs = column::<StringArray>(&batch, 0, "slug").map_err(E::Capture)?;
+        let spaces = column::<FixedSizeBinaryArray>(&batch, 1, "config").map_err(E::Capture)?;
+        let vectors = column::<ListArray>(&batch, 2, "vector").map_err(E::Capture)?;
+        for row in 0..batch.num_rows() {
+            if spaces.value(row) != identity.vector_id {
+                continue;
+            }
+            let windows = index::semantic::window_vectors(&vectors.value(row), identity.dimensions)
+                .map_err(|_| stored("vector"))?;
+            let distance = |window: &Vec<f32>| -> f32 {
+                let dot = window.iter().zip(query).map(|(a, b)| a * b).sum::<f32>();
+                match metric {
+                    KnowledgeEmbeddingMetric::L2 => window
+                        .iter()
+                        .zip(query)
+                        .map(|(a, b)| (a - b) * (a - b))
+                        .sum(),
+                    KnowledgeEmbeddingMetric::Cosine => {
+                        let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                        1. - dot / (norm(window) * norm(query)).max(f32::MIN_POSITIVE)
+                    }
+                    KnowledgeEmbeddingMetric::Dot => -dot,
+                }
+            };
+            let chunk = windows
+                .iter()
+                .map(distance)
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+                .map(|(chunk, _)| chunk)
+                .ok_or_else(|| stored("vector"))?;
+            best.insert(slugs.value(row).to_owned(), chunk);
+        }
+    }
+    check()?;
+    Ok(best)
 }

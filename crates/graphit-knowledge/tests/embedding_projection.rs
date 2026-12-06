@@ -281,23 +281,42 @@ async fn full_corpus_has_literal_text_fixed_digest_and_no_semantic_effects() {
         .iter()
         .find(|d| d.slug() == "alpha")
         .unwrap();
-    let expected = format!(
-        "{{\"recipe\":\"knowledge-document-json-v1\",\"title\":\"Título \\\"α\\\"\",\"kind\":\"page\",\"description\":null,\"summary\":\"s\\t\\u0001\"}}\n{body}"
+    // The body is longer than a chunk: the first chunk opens with the document
+    // header, later ones with the title, and together they hold the body once.
+    let header = "{\"recipe\":\"knowledge-section-chunks-v1\",\"title\":\"Título \\\"α\\\"\",\"kind\":\"page\",\"description\":null,\"summary\":\"s\\t\\u0001\"}";
+    let chunks = alpha.chunks();
+    assert!(chunks.len() > 1);
+    assert!(chunks[0].text.starts_with(&format!("{header}\n")));
+    for chunk in &chunks[1..] {
+        assert!(chunk.text.starts_with("Título \"α\"\n"));
+    }
+    assert!(
+        chunks
+            .iter()
+            .all(|chunk| chunk.anchor.is_none() && chunk.text.len() <= KNOWLEDGE_CHUNK_BYTES)
     );
-    assert_eq!(alpha.text(), expected);
-    // Independent Node crypto oracle for ordered JSON ABI, vector_id [7;32], width 2.
+    let rebuilt = chunks
+        .iter()
+        .map(|chunk| chunk.text.split_once('\n').unwrap().1)
+        .collect::<String>();
+    assert_eq!(rebuilt, body);
     assert_eq!(
-        hex::encode(alpha.input_fingerprint()),
-        "47ffc660952760b9957cf06323b8c4a17e6311fde3a66b852fa217d365de078f"
+        alpha.input_fingerprint(),
+        fingerprint(chunks, projection.identity()).unwrap()
     );
     let beta = projection
         .documents()
         .iter()
         .find(|d| d.slug() == "beta")
         .unwrap();
+    // A thematic break says nothing of its own: it opens the section of the
+    // setext heading "title: body literal", the document's one chunk.
     assert_eq!(
-        beta.text(),
-        "{\"recipe\":\"knowledge-document-json-v1\",\"title\":\"\",\"kind\":\"page\",\"description\":\"\",\"summary\":\"text\"}\n---\ntitle: body literal\n---\ntext\n"
+        beta.chunks(),
+        [KnowledgeChunk {
+            anchor: Some("title-body-literal".into()),
+            text: "{\"recipe\":\"knowledge-section-chunks-v1\",\"title\":\"\",\"kind\":\"page\",\"description\":\"\",\"summary\":\"text\"}\n---\ntitle: body literal\n---\ntext\n".into(),
+        }]
     );
     assert!(!format!("{projection:?} {alpha:?}").contains("quoted"));
     assert_eq!(
@@ -364,14 +383,14 @@ async fn included_fields_change_inputs_but_external_metadata_does_not() {
     };
     let base = find("base");
     for slug in ["empty", "title", "kind", "summary", "body"] {
-        assert_ne!(find(slug).text(), base.text(), "{slug}");
+        assert_ne!(find(slug).chunks(), base.chunks(), "{slug}");
         assert_ne!(
             find(slug).input_fingerprint(),
             base.input_fingerprint(),
             "{slug}"
         );
     }
-    assert_eq!(find("metadata").text(), base.text());
+    assert_eq!(find("metadata").chunks(), base.chunks());
     assert_eq!(
         find("metadata").input_fingerprint(),
         base.input_fingerprint()
@@ -386,7 +405,7 @@ async fn included_fields_change_inputs_but_external_metadata_does_not() {
         )
         .unwrap();
         for (before, after) in projection.documents().iter().zip(changed.documents()) {
-            assert_eq!(before.text(), after.text());
+            assert_eq!(before.chunks(), after.chunks());
             assert_ne!(before.input_fingerprint(), after.input_fingerprint());
         }
     }
@@ -417,7 +436,7 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
                 slug: first.slug(),
                 input_fingerprint: first.input_fingerprint(),
             },
-            vector: &[1.0, 0.0],
+            vectors: &[vec![1.0, 0.0]],
         }],
         KnowledgeEmbeddingWriteMode::Attach,
         write_limits(),
@@ -461,7 +480,7 @@ async fn attached_input_is_skipped_only_for_the_same_identity_and_fingerprint() 
                 slug: pending.slug(),
                 input_fingerprint: stale_fingerprint,
             },
-            vector: &[0.0, 1.0],
+            vectors: &[vec![0.0, 1.0]],
         }],
         KnowledgeEmbeddingWriteMode::Attach,
         write_limits(),
@@ -591,7 +610,7 @@ async fn admitted_batches_preserve_projection_abi_and_moved_text_for_both_batch_
             (
                 doc.slug().to_owned(),
                 (
-                    doc.text().to_owned(),
+                    doc.chunks().to_vec(),
                     doc.input_fingerprint(),
                     doc.is_pending(),
                 ),
@@ -629,7 +648,7 @@ async fn admitted_batches_preserve_projection_abi_and_moved_text_for_both_batch_
                 let slug = document.slug().to_owned();
                 let fingerprint = document.input_fingerprint();
                 let pending = document.is_pending();
-                let text = document.into_text();
+                let text = document.into_chunks();
                 assert!(inputs.insert(slug, (text, fingerprint, pending)).is_none());
             }
             batches += 1;

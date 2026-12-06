@@ -15,6 +15,9 @@ pub(crate) struct ProgressivePublication<'a> {
     original: Arc<SnapshotContext>,
     path: PathBuf,
     files_since_maintenance: usize,
+    /// The corpus before this run's first deletion: a renamed or moved entity
+    /// takes its vectors from there by text, whatever its old path.
+    reuse_base: Option<BranchSnapshot>,
 }
 
 impl<'a> ProgressivePublication<'a> {
@@ -101,6 +104,7 @@ impl<'a> ProgressivePublication<'a> {
             original,
             path,
             files_since_maintenance: 0,
+            reuse_base: None,
         })
     }
 
@@ -141,6 +145,7 @@ impl<'a> ProgressivePublication<'a> {
             .is_some_and(|batch| batch.num_rows() != 0);
         drop(stream);
         if present {
+            self.reuse_base.get_or_insert_with(|| search.clone());
             let prepared = search.prepare_delete_expr(deleted).await.map_err(err)?;
             recheck()?;
 
@@ -163,17 +168,28 @@ impl<'a> ProgressivePublication<'a> {
             &file.identity_changes,
             &self.original,
         )?;
+        let projections = corpus::promote_identities(
+            &concat(
+                graphit_ast::native_nn::native_nn_projection_schema(),
+                file.projections.clone(),
+            )?,
+            &file.identity_changes,
+            &self.original,
+        )?;
+        let moved = moved_rows(
+            self.reuse_base.as_ref().unwrap_or(&search),
+            &search,
+            &file.path,
+            &previous,
+            &projections,
+            &self.original,
+        )
+        .await?;
+        let previous = concat(previous.schema(), vec![previous, moved])?;
         let rows = corpus::encode_file(
             Arc::new(search.schema().clone()),
             concat(graphit_ast::entity_search::schema(), file.search.clone())?,
-            corpus::promote_identities(
-                &concat(
-                    graphit_ast::native_nn::native_nn_projection_schema(),
-                    file.projections.clone(),
-                )?,
-                &file.identity_changes,
-                &self.original,
-            )?,
+            projections,
             Some(&previous),
             &self.original,
         )?;
@@ -271,6 +287,7 @@ impl<'a> ProgressivePublication<'a> {
         let _fence = write_fence(&self.cohort.slot.fence, &self.original).await?;
         recheck()?;
         let search = self.capture_search().await?;
+        self.reuse_base.get_or_insert_with(|| search.clone());
         let prepared = search
             .prepare_delete_expr(col("path").eq(lit(path)))
             .await
@@ -473,6 +490,80 @@ pub(crate) async fn snapshot(
     original.check()?;
     corpus::validate_schema(observed.schema())?;
     Ok(observed)
+}
+
+/// Embedded rows of other paths in `base` whose text this FILE now projects
+/// and its own rows do not embed: one row per text.
+async fn moved_rows(
+    base: &BranchSnapshot,
+    current: &BranchSnapshot,
+    path: &str,
+    previous: &RecordBatch,
+    projections: &RecordBatch,
+    original: &SnapshotContext,
+) -> io::Result<RecordBatch> {
+    use arrow_array::{Array, FixedSizeBinaryArray};
+    use lance::deps::datafusion::common::ScalarValue;
+    let empty = || RecordBatch::new_empty(previous.schema());
+    if base.schema() != current.schema()
+        || base.schema().field_with_name("vector").is_err()
+        || corpus::model(base.schema())?.is_none()
+    {
+        return Ok(empty());
+    }
+    // `embedded`: only rows that already carry vectors.
+    let hashes = |batch: &RecordBatch, embedded: bool| -> io::Result<BTreeSet<Vec<u8>>> {
+        let Some(column) = batch.column_by_name("projection_sha256") else {
+            return Ok(BTreeSet::new());
+        };
+        let column = column
+            .as_any()
+            .downcast_ref::<FixedSizeBinaryArray>()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let vectors = batch.column_by_name("vector").filter(|_| embedded);
+        Ok((0..batch.num_rows())
+            .filter(|row| column.is_valid(*row) && vectors.is_none_or(|v| v.is_valid(*row)))
+            .map(|row| column.value(row).to_vec())
+            .collect())
+    };
+    let own = hashes(previous, true)?;
+    let wanted = hashes(projections, false)?
+        .into_iter()
+        .filter(|hash| !own.contains(hash))
+        .collect::<Vec<_>>();
+    let mut found = BTreeSet::new();
+    let mut rows = Vec::new();
+    for chunk in wanted.chunks(256) {
+        original.check()?;
+        let mut scan = base.scan();
+        scan.filter_expr(
+            col("projection_sha256")
+                .in_list(
+                    chunk
+                        .iter()
+                        .map(|hash| lit(ScalarValue::FixedSizeBinary(32, Some(hash.clone()))))
+                        .collect(),
+                    false,
+                )
+                .and(col("path").not_eq(lit(path)))
+                .and(col("vector").is_not_null()),
+        );
+        let mut stream = scan.try_into_stream().await.map_err(err)?;
+        while let Some(batch) = stream.try_next().await.map_err(err)? {
+            original.check()?;
+            let column = batch
+                .column_by_name("projection_sha256")
+                .and_then(|column| column.as_any().downcast_ref::<FixedSizeBinaryArray>())
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let first = arrow_array::BooleanArray::from(
+                (0..batch.num_rows())
+                    .map(|row| found.insert(column.value(row).to_vec()))
+                    .collect::<Vec<_>>(),
+            );
+            rows.push(arrow_select::filter::filter_record_batch(&batch, &first).map_err(err)?);
+        }
+    }
+    concat(previous.schema(), rows)
 }
 
 pub(crate) async fn file_rows(

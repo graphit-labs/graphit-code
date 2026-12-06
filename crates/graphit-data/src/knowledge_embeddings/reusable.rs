@@ -65,11 +65,11 @@ pub(super) async fn read(
     };
     let encoded = (|| {
         let mut rows = Vec::with_capacity(inputs.len());
-        for (input, vector) in inputs.iter().zip(&vectors) {
+        for (input, vectors) in inputs.iter().zip(&vectors) {
             original.check()?;
             rows.push(KnowledgeEmbeddingRow {
                 input: *input,
-                vector,
+                vectors,
             });
         }
         encode(identity, &rows)
@@ -86,8 +86,8 @@ async fn selected_vectors(
     inputs: &[KnowledgeEmbeddingInput<'_>],
     requested: &BTreeMap<&str, usize>,
     check: impl Fn() -> Result<(), KnowledgeEmbeddingError>,
-) -> Result<Vec<Vec<f32>>, KnowledgeEmbeddingError> {
-    let mut vectors: Vec<Option<Vec<f32>>> = (0..inputs.len()).map(|_| None).collect();
+) -> Result<Vec<Vec<Vec<f32>>>, KnowledgeEmbeddingError> {
+    let mut vectors: Vec<Option<Vec<Vec<f32>>>> = (0..inputs.len()).map(|_| None).collect();
     let mut scanner = pin.scan();
     scanner.filter_expr(
         col("slug").in_list(inputs.iter().map(|input| lit(input.slug)).collect(), false),
@@ -169,9 +169,10 @@ mod tests {
                 "recipe".into(),
             )
             .unwrap();
+            let windows = [vec![1., 0.]];
             let row = KnowledgeEmbeddingRow {
                 input: observed,
-                vector: &[1., 0.],
+                vectors: &windows,
             };
             let rows = if defect == "missing" {
                 vec![]
@@ -179,7 +180,7 @@ mod tests {
                 vec![
                     KnowledgeEmbeddingRow {
                         input: observed,
-                        vector: &[1., 0.],
+                        vectors: &windows,
                     },
                     row,
                 ]
@@ -208,19 +209,17 @@ mod tests {
             .unwrap();
             let mut columns = batch.columns().to_vec();
             if defect == "nonfinite" || defect == "null" {
-                columns[22] = Arc::new(
-                    FixedSizeListArray::try_new(
-                        Arc::new(Field::new("item", DataType::Float32, true)),
-                        2,
-                        Arc::new(Float32Array::from(if defect == "null" {
-                            vec![Some(1.), None]
-                        } else {
-                            vec![Some(f32::NAN), Some(0.)]
-                        })),
-                        None,
-                    )
-                    .unwrap(),
-                );
+                let base = index::semantic::tests::document(&original, "reusable body");
+                columns[22] = index::semantic::tests::embedded(
+                    &base,
+                    if defect == "null" {
+                        vec![Some(1.), None]
+                    } else {
+                        vec![Some(f32::NAN), Some(0.)]
+                    },
+                )
+                .column(22)
+                .clone();
             }
             if defect == "role" {
                 columns[21] = Arc::new(StringArray::from(vec!["Query"]));

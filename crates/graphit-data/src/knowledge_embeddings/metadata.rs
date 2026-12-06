@@ -237,13 +237,13 @@ mod tests {
             .await
             .unwrap();
         let first =
-            KnowledgeEmbeddingIdentity::new([4; 32], width, "knowledge-document-json-v1".into())
+            KnowledgeEmbeddingIdentity::new([4; 32], width, "knowledge-section-chunks-v1".into())
                 .unwrap();
         guard_target_identity(&old, &original, None, &first, || Ok(()))
             .await
             .unwrap();
         let second =
-            KnowledgeEmbeddingIdentity::new([9; 32], width, "knowledge-document-json-v1".into())
+            KnowledgeEmbeddingIdentity::new([9; 32], width, "knowledge-section-chunks-v1".into())
                 .unwrap();
         assert!(
             matches!(

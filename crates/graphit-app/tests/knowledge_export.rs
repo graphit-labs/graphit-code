@@ -944,7 +944,7 @@ async fn native_knowledge_package_freezes_lexical_and_published_semantic_snapsho
                 slug: "a",
                 input_fingerprint: input.unwrap(),
             },
-            vector: &[1., 0.],
+            vectors: &[vec![1., 0.]],
         }],
         KnowledgeEmbeddingWriteMode::ReplaceComplete,
         write_limits(),

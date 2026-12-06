@@ -228,10 +228,12 @@ pub(crate) async fn prepare<'a>(
                 if let Some(identity) = &identity {
                     for document in documents {
                         check()?;
-                        let text = projection::document_text(request.snapshot(), &document)
-                            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                        let fingerprint = projection::fingerprint(&text, identity)
-                            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                        let fingerprint = projection::document_fingerprint(
+                            request.snapshot(),
+                            &document,
+                            identity,
+                        )
+                        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
                         observed.push((document.slug, fingerprint));
                     }
                 }

@@ -426,6 +426,13 @@ impl MemoryJobResources {
         }
         limits
     }
+    /// Bytes per embedding window for `service`, within one RPC's input bound.
+    pub async fn window_bytes(&self, service: &Service) -> io::Result<usize> {
+        let window = embedding_service::window_bytes(service, &self.execution())
+            .await
+            .map_err(EmbeddingServiceError::into_io)?;
+        Ok(window.min(self.rpc_limits().max_input_bytes).max(1))
+    }
     /// The installation's own embedding service, for daemon maintenance jobs.
     fn runtime_service(&self) -> Result<Service, EmbeddingServiceError> {
         let caller = self.auth.issuer().installation_principal();

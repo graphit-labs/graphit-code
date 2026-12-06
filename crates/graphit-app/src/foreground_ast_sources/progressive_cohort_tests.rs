@@ -1,7 +1,7 @@
 //! A newly built structural cohort must never expose unrelated historical NN hits.
 use super::foreground_memory_jobs_tests as support;
 use super::*;
-use arrow_array::{Array, FixedSizeListArray, Float32Array, StringArray};
+use arrow_array::{Array, Float32Array, StringArray};
 use axum::http::{HeaderMap, HeaderValue, header};
 use futures_util::{FutureExt, TryStreamExt};
 use graphit_ast::native_nn_index_locator::{NativeNnIndexPresence, open_local_native_nn_index};
@@ -30,12 +30,10 @@ async fn vectors(snapshot: &BranchSnapshot) -> TestResult<BTreeMap<String, Vec<f
             .as_any()
             .downcast_ref::<StringArray>()
             .unwrap();
-        let values = batch
-            .column_by_name("vector")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<FixedSizeListArray>()
-            .unwrap();
+        let values = &graphit_ast::native_nn::first_windows(
+            batch.column_by_name("vector").unwrap().as_ref(),
+        )
+        .unwrap();
         for row in 0..batch.num_rows() {
             if values.is_null(row) {
                 continue;

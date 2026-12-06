@@ -118,7 +118,9 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
         ).unwrap();
         let slug = projected.slug().to_owned();
         let fingerprint = projected.input_fingerprint();
-        let text = projected.into_text();
+        let mut chunks = projected.into_chunks();
+        assert_eq!(chunks.len(), 1);
+        let text = chunks.remove(0).text;
         assert!(capture.next_documents(original.snapshot(), &read).await.unwrap().is_none());
 
         let (input_entered, entered) = oneshot::channel();
@@ -155,7 +157,7 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
                     original.snapshot(), &read, &identity,
                     &[KnowledgeEmbeddingRow {
                         input: KnowledgeEmbeddingInput { slug: &slug, input_fingerprint: fingerprint },
-                        vector: &output.vectors[0],
+                        vectors: &output.vectors[..1],
                     }],
                     write_limits,
                 ).map_err(io::Error::other)

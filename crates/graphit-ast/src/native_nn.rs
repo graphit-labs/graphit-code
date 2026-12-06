@@ -41,10 +41,13 @@ mod antlr;
 mod antlr_generic;
 #[path = "native_nn_generic.rs"]
 mod generic;
+#[path = "native_nn_own_text.rs"]
+mod own_text;
 #[path = "native_nn_scip.rs"]
 mod scip;
 #[path = "native_nn_tree_sitter.rs"]
 mod tree_sitter;
+pub use own_text::{OwnTextEntity, own_text_projections};
 pub use scip::prepare_native_nn_scip;
 
 pub use antlr_generic::{
@@ -53,9 +56,10 @@ pub use antlr_generic::{
 };
 
 /// Native index schema; incompatible generations are rebuilt by normal publication.
-pub const NATIVE_NN_FORMAT: &str = "ast-native-nn-4";
+pub const NATIVE_NN_FORMAT: &str = "ast-native-nn-5";
 
-/// Exact original parser bytes, without a model SDK prefix.
+/// The model input is the `projection` text verbatim, without a model SDK prefix.
+/// Projections are own-text (see `own_text`); `projection_sha256` addresses them.
 pub const NATIVE_ENTITY_PROJECTION_RECIPE: &str = "ast-parser-entity-original-1";
 
 /// Identity observed from one resolved model slot, not a binding or permission.
@@ -305,6 +309,13 @@ pub fn native_nn_schema(model: &NativeNnModel<'_>) -> Result<Arc<Schema>, Native
     )))
 }
 
+/// One entity's vectors: one per window of its projection (see
+/// `graphit_core::embedding_windows`). Nearest queries score an entity by its
+/// best window, so a long entity is one hit.
+pub fn vector_type(dimensions: i32) -> DataType {
+    graphit_data::lance_branch_store::window_vector_type(dimensions)
+}
+
 fn nn_fields(dimensions: Option<i32>) -> Vec<Field> {
     let mut fields = vec![
         Field::new("uid", DataType::Utf8, false),
@@ -341,17 +352,7 @@ fn nn_fields(dimensions: Option<i32>) -> Vec<Field> {
     ];
     if let Some(dimensions) = dimensions {
         fields.insert(17, Field::new("model_generation", DataType::UInt64, true));
-        fields.insert(
-            18,
-            Field::new(
-                "vector",
-                DataType::FixedSizeList(
-                    Arc::new(Field::new("item", DataType::Float32, true)),
-                    dimensions,
-                ),
-                false,
-            ),
-        );
+        fields.insert(18, Field::new("vector", vector_type(dimensions), false));
     }
     fields
 }
@@ -378,11 +379,12 @@ pub fn native_nn_projection_schema() -> Arc<Schema> {
 /// Attach actual inference output in projection row order. Arrow metadata buffers
 /// are shared; parser owners and source text allocations are no longer required.
 /// The caller still admits the current FILE/source SHA before publishing results.
+/// `vectors` holds each row's window vectors, in window order.
 pub fn complete_native_nn(
     prepared: &RecordBatch,
     model: &NativeNnModel<'_>,
     model_generation: Option<u64>,
-    vectors: &[Vec<f32>],
+    vectors: &[Vec<Vec<f32>>],
     original: &Arc<SnapshotContext>,
 ) -> Result<RecordBatch, NativeNnError> {
     complete_rows(
@@ -390,7 +392,7 @@ pub fn complete_native_nn(
         model,
         vectors
             .iter()
-            .map(|vector| (model_generation, vector.as_slice())),
+            .map(|windows| (model_generation, windows.as_slice())),
         original,
     )
 }
@@ -398,7 +400,7 @@ pub fn complete_native_nn(
 fn complete_rows<'a>(
     prepared: &RecordBatch,
     model: &NativeNnModel<'_>,
-    vectors: impl IntoIterator<Item = (Option<u64>, &'a [f32])>,
+    vectors: impl IntoIterator<Item = (Option<u64>, &'a [Vec<f32>])>,
     original: &Arc<SnapshotContext>,
 ) -> Result<RecordBatch, NativeNnError> {
     check(original)?;
@@ -406,18 +408,28 @@ fn complete_rows<'a>(
         return Err(NativeNnError::SchemaMismatch);
     }
     let dimensions = width(model)?;
-    let mut values = FixedSizeListBuilder::new(Float32Builder::new(), dimensions);
+    let DataType::List(item) = vector_type(dimensions) else {
+        unreachable!("vector type is a list");
+    };
+    let mut values = ListBuilder::new(FixedSizeListBuilder::new(Float32Builder::new(), dimensions))
+        .with_field(item);
     let mut generations = UInt64Builder::new();
-    for (generation, vector) in vectors {
+    for (generation, windows) in vectors {
         check(original)?;
-        if generations.len() >= prepared.num_rows() || vector.len() != dimensions as usize {
+        if generations.len() >= prepared.num_rows() || windows.is_empty() {
             return Err(NativeNnError::InvalidVector);
         }
-        finite(vector, original)?;
         generations.append_option(generation);
-        for chunk in vector.chunks(16_384) {
-            check(original)?;
-            values.values().append_slice(chunk);
+        for vector in windows {
+            if vector.len() != dimensions as usize {
+                return Err(NativeNnError::InvalidVector);
+            }
+            finite(vector, original)?;
+            for chunk in vector.chunks(16_384) {
+                check(original)?;
+                values.values().values().append_slice(chunk);
+            }
+            values.values().append(true);
         }
         values.append(true);
     }
@@ -452,7 +464,7 @@ fn finish_prepared(
     let revalidation = source.check_request(original);
     check(original)?;
     revalidation?;
-    let batch = result?;
+    let batch = own_text::apply(result?, source.text(original)?, original)?;
     validate_native_nn_projection(&batch, original)?;
     Ok(batch)
 }
@@ -779,7 +791,7 @@ fn encode_with<I: EncodeInput>(
     model: &NativeNnModel<'_>,
     inputs: &[I],
     original: &Arc<SnapshotContext>,
-    encode: impl FnOnce(&[I], &Arc<SnapshotContext>) -> Result<RecordBatch, NativeNnError>,
+    encode: impl Fn(&[I], &Arc<SnapshotContext>) -> Result<RecordBatch, NativeNnError>,
 ) -> Result<RecordBatch, NativeNnError> {
     check(original)?;
     let result = (|| {
@@ -790,18 +802,30 @@ fn encode_with<I: EncodeInput>(
         {
             return Err(NativeNnError::InvalidInput);
         }
-        let prepared = encode(inputs, original)?;
-        complete_rows(
-            &prepared,
-            model,
-            inputs.iter().flat_map(|input| {
+        // Each FILE gets the same own-text projections as `prepare_native_nn_*`;
+        // the vectors of entities that get none are dropped with them.
+        let mut batches = Vec::with_capacity(inputs.len());
+        let mut rows = Vec::new();
+        for input in inputs {
+            let prepared = encode(std::slice::from_ref(input), original)?;
+            let text = input.source().text(original)?;
+            let (prepared, mask) = own_text::apply_with_mask(prepared, text, original)?;
+            rows.extend(
                 input
                     .vectors()
                     .iter()
-                    .map(move |vector| (input.model_generation(), vector.as_slice()))
-            }),
-            original,
-        )
+                    .enumerate()
+                    .filter(|(row, _)| mask.as_ref().is_none_or(|mask| mask[*row]))
+                    .map(|(_, vector)| (input.model_generation(), std::slice::from_ref(vector))),
+            );
+            batches.push(prepared);
+        }
+        let prepared = match batches.as_slice() {
+            [] => encode(&[], original)?,
+            [first, ..] => arrow_select::concat::concat_batches(&first.schema(), &batches)
+                .map_err(NativeNnError::Arrow)?,
+        };
+        complete_rows(&prepared, model, rows, original)
     })();
     let revalidation = inputs
         .iter()
@@ -1248,6 +1272,11 @@ impl NameDomain {
     }
 }
 
+/// Check a row's name against its projection. The projection is the entity's own
+/// text: any comment lines attached above it, then its extent with embedded
+/// children replaced by stubs. The extent therefore starts at the projection's
+/// start or, after attached lines, at its own column of a later line; the text up
+/// to the end of the name is the Source's own (stubs follow names).
 fn points_for(
     projection: &str,
     extent: Range,
@@ -1256,11 +1285,47 @@ fn points_for(
     domain: NameDomain,
     kind: NameKind,
 ) -> Result<(), NativeNnError> {
-    let source =
-        SourceText::new(projection.as_bytes(), projection.len()).map_err(NativeNnError::Range)?;
-    let end = source
-        .point_at(projection.len())
-        .map_err(NativeNnError::Range)?;
+    let offset = |at: u64| -> Result<usize, NativeNnError> {
+        usize::try_from(
+            at.checked_sub(extent.start)
+                .ok_or(NativeNnError::InvalidRow)?,
+        )
+        .map_err(|_| NativeNnError::Representation)
+    };
+    let (start, end) = (offset(name.start)?, offset(name.end)?);
+    let indent = usize::try_from(extent.start_column).map_err(|_| NativeNnError::Representation)?;
+    let after_lines = projection
+        .match_indices('\n')
+        .map(|(at, _)| at + 1)
+        .filter(|&line| {
+            projection
+                .get(line..line + indent)
+                .is_some_and(|space| space.bytes().all(|b| b == b' ' || b == b'\t'))
+        })
+        .map(|line| line + indent);
+    for at in std::iter::once(0).chain(after_lines) {
+        let Some(prefix) = projection.get(at..).and_then(|rest| rest.get(..end)) else {
+            continue;
+        };
+        if name_at(prefix, start, extent, name, text, domain, kind)? {
+            return Ok(());
+        }
+    }
+    Err(NativeNnError::InvalidRow)
+}
+
+/// Whether `prefix`, the extent's text up to the end of the name, holds the name
+/// at the stored points.
+fn name_at(
+    prefix: &str,
+    start: usize,
+    extent: Range,
+    name: Range,
+    text: &str,
+    domain: NameDomain,
+    kind: NameKind,
+) -> Result<bool, NativeNnError> {
+    let source = SourceText::new(prefix.as_bytes(), prefix.len()).map_err(NativeNnError::Range)?;
     let point = |row: usize, column: usize| -> Result<(u64, u64), NativeNnError> {
         let column = u64::try_from(column).map_err(|_| NativeNnError::Representation)?;
         let column = if row == 0 {
@@ -1278,32 +1343,14 @@ fn points_for(
             column,
         ))
     };
-    if point(end.row, end.column)? != (extent.end_row, extent.end_column) {
-        return Err(NativeNnError::InvalidRow);
-    }
-    let start = usize::try_from(
-        name.start
-            .checked_sub(extent.start)
-            .ok_or(NativeNnError::InvalidRow)?,
-    )
-    .map_err(|_| NativeNnError::Representation)?;
-    let end = usize::try_from(
-        name.end
-            .checked_sub(extent.start)
-            .ok_or(NativeNnError::InvalidRow)?,
-    )
-    .map_err(|_| NativeNnError::Representation)?;
-    let candidate = source.range(start, end).map_err(NativeNnError::Range)?;
+    let Ok(candidate) = source.range(start, prefix.len()) else {
+        return Ok(false);
+    };
     let a = candidate.start_point();
     let b = candidate.end_point();
-    let name_matches = domain.matches(kind, candidate.text(), text);
-    if !name_matches
-        || point(a.row, a.column)? != (name.start_row, name.start_column)
-        || point(b.row, b.column)? != (name.end_row, name.end_column)
-    {
-        return Err(NativeNnError::InvalidRow);
-    }
-    Ok(())
+    Ok(domain.matches(kind, candidate.text(), text)
+        && point(a.row, a.column)? == (name.start_row, name.start_column)
+        && point(b.row, b.column)? == (name.end_row, name.end_column))
 }
 
 fn push_owner_name(
@@ -1425,6 +1472,41 @@ pub fn validate_native_nn_projection(
     check(original)
 }
 
+/// The windows' vectors of each row of a `vector` column (see [`vector_type`]).
+pub fn row_windows(vectors: &ListArray) -> Result<Vec<Vec<Vec<f32>>>, NativeNnError> {
+    (0..vectors.len())
+        .map(|row| {
+            let windows = vectors.value(row);
+            let windows = array::<FixedSizeListArray>(windows.as_ref())?;
+            (0..windows.len())
+                .map(|window| {
+                    let values = windows.value(window);
+                    Ok(array::<Float32Array>(values.as_ref())?.values().to_vec())
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Each row's first window vector, null for a row without vectors: a plain
+/// vector column for callers whose rows fit one window.
+pub fn first_windows(vectors: &dyn Array) -> Result<FixedSizeListArray, NativeNnError> {
+    let vectors = array::<ListArray>(vectors)?;
+    let offsets = vectors.value_offsets();
+    let first = arrow_array::UInt32Array::from(
+        (0..vectors.len())
+            .map(|row| {
+                (vectors.is_valid(row) && offsets[row + 1] > offsets[row])
+                    .then(|| u32::try_from(offsets[row]).ok())
+                    .flatten()
+            })
+            .collect::<Vec<_>>(),
+    );
+    let taken = arrow_select::take::take(vectors.values().as_ref(), &first, None)
+        .map_err(NativeNnError::Arrow)?;
+    Ok(array::<FixedSizeListArray>(taken.as_ref())?.clone())
+}
+
 fn validate(
     batch: &RecordBatch,
     model: &NativeNnModel<'_>,
@@ -1433,9 +1515,14 @@ fn validate(
     if batch.schema().as_ref() != native_nn_schema(model)?.as_ref() {
         return Err(NativeNnError::SchemaMismatch);
     }
-    let vectors = column::<FixedSizeListArray>(batch, "vector")?;
+    let vectors = column::<ListArray>(batch, "vector")?;
     required(vectors)?;
-    let values = array::<Float32Array>(vectors.values().as_ref())?;
+    let windows = array::<FixedSizeListArray>(vectors.values().as_ref())?;
+    required(windows)?;
+    if (0..vectors.len()).any(|row| vectors.value_length(row) == 0) {
+        return Err(NativeNnError::InvalidVector);
+    }
+    let values = array::<Float32Array>(windows.values().as_ref())?;
     if values.null_count() != 0 {
         return Err(NativeNnError::InvalidVector);
     }
@@ -1560,10 +1647,10 @@ fn validate_rows(batch: &RecordBatch, original: &SnapshotContext) -> Result<(), 
         }
         let extent = read_extent(extents, row)?;
         let anchor = read_range(anchors, row)?;
+        // The projection is the entity's own text (own_text), not its extent bytes.
         let projection = projections.value(row);
         if !contains(extent, anchor)
-            || u64::try_from(projection.len()).map_err(|_| NativeNnError::Representation)?
-                != extent.end - extent.start
+            || projection.is_empty()
             || digest(projection.as_bytes(), original)?.as_slice() != hashes.value(row)
         {
             return Err(NativeNnError::InvalidRow);

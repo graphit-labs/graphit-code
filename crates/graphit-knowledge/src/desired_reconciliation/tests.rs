@@ -7,7 +7,9 @@ use std::time::Duration;
 #[tokio::test]
 async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
 -> std::result::Result<(), Box<dyn Error>> {
-    use crate::embedding_projection::prepare_knowledge_embedding_document;
+    use crate::embedding_projection::{
+        KNOWLEDGE_DOCUMENT_EMBEDDING_RECIPE, prepare_knowledge_embedding_document,
+    };
     use graphit_data::{
         knowledge_document_lifecycle::KnowledgeSourceIdentity, knowledge_embeddings::*,
         knowledge_reference_query::*, lance_branch_store::BranchSnapshot,
@@ -70,7 +72,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
     let identity = KnowledgeEmbeddingIdentity::new(
         [7; 32],
         std::num::NonZeroU32::new(2).unwrap(),
-        "knowledge-document-json-v1".into(),
+        KNOWLEDGE_DOCUMENT_EMBEDDING_RECIPE.into(),
     )?;
     let input =
         prepare_knowledge_embedding_document(ctx.snapshot(), &capture, &docs[0], &identity)?;
@@ -85,7 +87,7 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
                 slug: source.slug(),
                 input_fingerprint: fingerprint,
             },
-            vector: &[-0.0, 0.125],
+            vectors: &[vec![-0.0, 0.125]],
         }],
         KnowledgeEmbeddingWriteMode::Attach,
         limits().index.write,
@@ -114,8 +116,13 @@ async fn relative_file_targets_reconcile_without_source_edits_or_vector_loss()
         );
     }
     let bits = |row: &arrow_array::RecordBatch| {
-        let vector = row
+        let windows = row
             .column(22)
+            .as_any()
+            .downcast_ref::<arrow_array::ListArray>()
+            .unwrap()
+            .value(0);
+        let vector = windows
             .as_any()
             .downcast_ref::<arrow_array::FixedSizeListArray>()
             .unwrap()
@@ -1192,7 +1199,7 @@ async fn guide_navigation_only_delta_preserves_certified_vectors_in_the_source_c
                 slug: source.slug(),
                 input_fingerprint: fingerprint,
             },
-            vector: &[-0.0, 0.125],
+            vectors: &[vec![-0.0, 0.125]],
         }],
         KnowledgeEmbeddingWriteMode::Attach,
         limits().index.write,
@@ -1337,6 +1344,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
                 prepare_knowledge_embedding_document(ctx.snapshot(), &capture, doc, &identity)
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        let windows = [vec![-0.0, 0.125]];
         let rows: Vec<_> = docs
             .iter()
             .zip(&projected)
@@ -1345,7 +1353,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
                     slug: &doc.slug,
                     input_fingerprint: input.input_fingerprint(),
                 },
-                vector: &[-0.0, 0.125],
+                vectors: &windows,
             })
             .collect();
         publish_knowledge_embeddings(
@@ -1415,7 +1423,7 @@ async fn semantic_publication_between_source_files_keeps_guide_tail_and_current_
                             slug: "a",
                             input_fingerprint: input.input_fingerprint(),
                         },
-                        vector: &[0.25, -0.0],
+                        vectors: &[vec![0.25, -0.0]],
                     }],
                     KnowledgeEmbeddingWriteMode::Attach,
                     limits().index.write,
@@ -1607,7 +1615,7 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
                                 slug: "a",
                                 input_fingerprint: input.input_fingerprint(),
                             },
-                            vector: &[0.25, -0.0],
+                            vectors: &[vec![0.25, -0.0]],
                         }],
                         KnowledgeEmbeddingWriteMode::Attach,
                         limits().index.write,
@@ -1720,7 +1728,9 @@ async fn unchanged_file_keeps_source_recovery_key_before_pending_tail_yields()
 #[tokio::test]
 async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
 -> std::result::Result<(), Box<dyn Error>> {
-    use crate::embedding_projection::prepare_knowledge_embedding_document;
+    use crate::embedding_projection::{
+        KNOWLEDGE_DOCUMENT_EMBEDDING_RECIPE, prepare_knowledge_embedding_document,
+    };
     use arrow_array::{Array, FixedSizeListArray, Float32Array, RecordBatch, StringArray};
     use graphit_data::{
         knowledge_document_lifecycle::KnowledgeSourceIdentity, knowledge_embeddings::*,
@@ -1789,7 +1799,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let identity = KnowledgeEmbeddingIdentity::new(
         [7; 32],
         std::num::NonZeroU32::new(2).unwrap(),
-        "knowledge-document-json-v1".into(),
+        KNOWLEDGE_DOCUMENT_EMBEDDING_RECIPE.into(),
     )?;
     let projected =
         prepare_knowledge_embedding_document(ctx.snapshot(), &capture, &docs[0], &identity)?;
@@ -1804,7 +1814,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
                 slug: previous,
                 input_fingerprint: fingerprint,
             },
-            vector: &[-0.0, 0.125],
+            vectors: &[vec![-0.0, 0.125]],
         }],
         KnowledgeEmbeddingWriteMode::Attach,
         limits().index.write,
@@ -1827,8 +1837,13 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
             "semantic column {column}"
         );
     }
-    let vector = next
+    let windows = next
         .column(22)
+        .as_any()
+        .downcast_ref::<arrow_array::ListArray>()
+        .unwrap()
+        .value(0);
+    let vector = windows
         .as_any()
         .downcast_ref::<FixedSizeListArray>()
         .unwrap()
@@ -1878,7 +1893,7 @@ async fn same_origin_slug_change_keeps_compatible_embedding_without_inference()
     let different_model = KnowledgeEmbeddingIdentity::new(
         [8; 32],
         std::num::NonZeroU32::new(2).unwrap(),
-        "knowledge-document-json-v1".into(),
+        KNOWLEDGE_DOCUMENT_EMBEDDING_RECIPE.into(),
     )?;
     assert!(prepare_knowledge_embedding_document(
         ctx.snapshot(), &current, &docs[0], &different_model,

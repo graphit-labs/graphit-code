@@ -802,7 +802,7 @@ async fn configured_value_label_graph_and_nn_preserve_literal_boundary() -> Test
     let original = Arc::new(context());
     let raw = raw(
         &temp,
-        "package p\nvar a=1\nvar b=\"\"\nvar c=outside\nfunc F(){var inner=1;_ = inner}\n",
+        "package p\nvar a=1\nvar b=`two\nlines`\nvar c=outside\nfunc F(){var inner=1;_ = inner}\n",
         &original,
     )
     .await?;
@@ -932,7 +932,9 @@ async fn configured_value_label_graph_and_nn_preserve_literal_boundary() -> Test
                 }],
                 &original,
             )?;
-            assert_eq!(mixed.num_rows(), 8);
+            // Single-line values stay inline in their variable's input; the
+            // two-line literal of `b` gets its own.
+            assert_eq!(mixed.num_rows(), 5);
             let name_kinds = mixed
                 .column_by_name("name_kind")
                 .unwrap()
@@ -945,8 +947,25 @@ async fn configured_value_label_graph_and_nn_preserve_literal_boundary() -> Test
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .unwrap();
-            for (row, &index) in mixed_indices.iter().enumerate() {
-                let entity = &left.entities()?[index];
+            let uids = mixed
+                .column_by_name("uid")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            let entities = left.entities()?;
+            let embedded = mixed_indices
+                .iter()
+                .copied()
+                .filter(|&index| {
+                    uids.iter()
+                        .flatten()
+                        .any(|uid| uid == entities[index].identity().uid().as_str())
+                })
+                .collect::<Vec<_>>();
+            assert!(name_kinds.iter().any(|kind| kind == Some("LiteralSource")));
+            for (row, &index) in embedded.iter().enumerate() {
+                let entity = &entities[index];
                 assert_eq!(names.value(row), entity.name());
                 assert_eq!(
                     name_kinds.value(row),
@@ -998,7 +1017,11 @@ async fn configured_value_label_graph_and_nn_preserve_literal_boundary() -> Test
     for bad in ["Unknown", "JsonName", "RustType"] {
         assert!(matches!(
             validate_native_nn(
-                &replace("name_kind", Arc::new(StringArray::from(vec![bad; 8]))).unwrap(),
+                &replace(
+                    "name_kind",
+                    Arc::new(StringArray::from(vec![bad; mixed.num_rows()]))
+                )
+                .unwrap(),
                 &nn_model,
                 &original
             ),
@@ -1008,7 +1031,7 @@ async fn configured_value_label_graph_and_nn_preserve_literal_boundary() -> Test
     assert!(
         replace(
             "name_kind",
-            Arc::new(StringArray::from(vec![None::<&str>; 8]))
+            Arc::new(StringArray::from(vec![None::<&str>; mixed.num_rows()]))
         )
         .is_err()
     );
@@ -1096,7 +1119,7 @@ async fn configured_value_label_graph_and_nn_preserve_literal_boundary() -> Test
                 .unwrap()
         };
         for row in 0..batch.num_rows() {
-            let index = (0..8)
+            let index = (0..mixed.num_rows())
                 .find(|&i| {
                     source_strings("uid").value(i) == strings("uid").value(row)
                         && source_strings("data_key").value(i) == strings("data_key").value(row)
@@ -1119,6 +1142,6 @@ async fn configured_value_label_graph_and_nn_preserve_literal_boundary() -> Test
             count += 1;
         }
     }
-    assert_eq!(count, 8);
+    assert_eq!(count, mixed.num_rows());
     Ok(())
 }

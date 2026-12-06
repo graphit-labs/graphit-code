@@ -309,7 +309,18 @@ where
                         }
                         continue;
                     }
-                    let additional = projected.text().len();
+                    // A chunk over the provider's input limit is split; its parts' vectors are pooled.
+                    let mut layout = Vec::with_capacity(projected.chunks().len());
+                    let mut parts = Vec::new();
+                    for chunk in projected.chunks() {
+                        let pieces = graphit_core::embedding_windows::windows(
+                            &chunk.text,
+                            rpc.max_input_bytes,
+                        );
+                        layout.push(pieces.len());
+                        parts.extend(pieces.into_iter().map(str::to_owned));
+                    }
+                    let additional = parts.iter().map(String::len).sum::<usize>();
                     if !texts.is_empty()
                         && (texts.len() >= count_limit
                             || bytes
@@ -335,9 +346,12 @@ where
                         sent_any = true;
                         bytes = 0;
                     }
-                    inputs.push((projected.slug().to_owned(), projected.input_fingerprint()));
-                    texts.push(projected.into_text());
-                    // Individually oversized text remains intact for Models' typed Limit.
+                    inputs.push((
+                        projected.slug().to_owned(),
+                        projected.input_fingerprint(),
+                        layout,
+                    ));
+                    texts.extend(parts);
                     bytes = bytes
                         .checked_add(additional)
                         .ok_or(KnowledgeEmbeddingProjectionError::ConstructionOverflow)?;
@@ -469,7 +483,7 @@ async fn send_document_batch<E, F, C>(
     model: &KnowledgeSemanticModel<'_>,
     corpus: &KnowledgeEmbeddingCapture,
     identity: &KnowledgeEmbeddingIdentity,
-    inputs: Vec<(String, [u8; 32])>,
+    inputs: Vec<(String, [u8; 32], Vec<usize>)>,
     texts: Vec<String>,
     infer: &mut C,
     sender: &tokio::sync::mpsc::Sender<
@@ -499,12 +513,12 @@ where
     let observed = observed??;
     let rows: Vec<_> = observed
         .iter()
-        .map(|(slug, fingerprint, vector)| KnowledgeEmbeddingRow {
+        .map(|(slug, fingerprint, vectors)| KnowledgeEmbeddingRow {
             input: KnowledgeEmbeddingInput {
                 slug,
                 input_fingerprint: *fingerprint,
             },
-            vector,
+            vectors,
         })
         .collect();
     let batch = encode_native_knowledge_embedding_batch(original, read, identity, &rows, limits)?;
@@ -607,27 +621,94 @@ where
     }
     Ok(output)
 }
+/// Embed the parts of several documents' chunks and pool them back per chunk.
+///
+/// `inputs` gives, per document, the number of parts of each chunk, in `texts`
+/// order. Identical parts are sent once, and requests respect the RPC limits.
 async fn infer_document_batch<E, F, C>(
     original: &Arc<SnapshotContext>,
     model: &KnowledgeSemanticModel<'_>,
-    inputs: Vec<(String, [u8; 32])>,
+    inputs: Vec<(String, [u8; 32], Vec<usize>)>,
     texts: Vec<String>,
     infer: &mut C,
-) -> Result<Vec<(String, [u8; 32], Vec<f32>)>, KnowledgeSemanticError>
+) -> Result<Vec<(String, [u8; 32], Vec<Vec<f32>>)>, KnowledgeSemanticError>
 where
     E: Error + Send + Sync + 'static,
     F: Future<Output = Result<Vec<Vec<f32>>, E>>,
     C: FnMut(EmbedOperation) -> F,
 {
-    if inputs.len() != texts.len() {
+    if inputs
+        .iter()
+        .flat_map(|(_, _, layout)| layout)
+        .try_fold(0usize, |sum, parts| (*parts > 0).then(|| sum + parts))
+        != Some(texts.len())
+    {
         return Err(KnowledgeSemanticError::InvalidInferenceOutput);
     }
-    let output = infer_vectors(original, model, EmbedInput::Document, texts, infer).await?;
-    Ok(inputs
+    let mut unique: Vec<String> = Vec::new();
+    let mut positions = std::collections::HashMap::<String, usize>::new();
+    let order = texts
         .into_iter()
-        .zip(output)
-        .map(|((slug, fingerprint), vector)| (slug, fingerprint, vector))
-        .collect())
+        .map(|text| {
+            *positions.entry(text).or_insert_with_key(|text| {
+                unique.push(text.clone());
+                unique.len() - 1
+            })
+        })
+        .collect::<Vec<_>>();
+    let rpc = model.batch_limits;
+    let width = usize::try_from(model.metadata.dimensions)
+        .map_err(|_| KnowledgeSemanticError::MissingEmbeddingDimensions)?;
+    let count_limit = rpc
+        .max_texts
+        .min(rpc.max_output_values / width.max(1))
+        .max(1);
+    let mut vectors = Vec::with_capacity(unique.len());
+    let mut pending = Vec::new();
+    let mut bytes = 0usize;
+    for text in unique {
+        if !pending.is_empty()
+            && (pending.len() >= count_limit || bytes + text.len() > rpc.max_input_bytes)
+        {
+            vectors.extend(
+                infer_vectors(
+                    original,
+                    model,
+                    EmbedInput::Document,
+                    std::mem::take(&mut pending),
+                    &mut *infer,
+                )
+                .await?,
+            );
+            bytes = 0;
+        }
+        bytes += text.len();
+        pending.push(text);
+    }
+    if !pending.is_empty() {
+        vectors.extend(
+            infer_vectors(original, model, EmbedInput::Document, pending, &mut *infer).await?,
+        );
+    }
+    let mut parts = order.into_iter().map(|at| &vectors[at]);
+    let mut documents = Vec::with_capacity(inputs.len());
+    for (slug, fingerprint, layout) in inputs {
+        let mut chunks = Vec::with_capacity(layout.len());
+        for count in layout {
+            let mut pooled = vec![0f32; width];
+            for _ in 0..count {
+                let part = parts
+                    .next()
+                    .ok_or(KnowledgeSemanticError::InvalidInferenceOutput)?;
+                for (sum, value) in pooled.iter_mut().zip(part) {
+                    *sum += value / count as f32;
+                }
+            }
+            chunks.push(pooled);
+        }
+        documents.push((slug, fingerprint, chunks));
+    }
+    Ok(documents)
 }
 
 /// Query literal text through Models and retain Data's distinct query outcomes.
@@ -958,8 +1039,8 @@ mod callback_tests {
         };
         let text = "# Literal α\r\n\r\n".repeat(1500);
         let inputs = vec![
-            ("first".to_owned(), [1; 32]),
-            ("second".to_owned(), [2; 32]),
+            ("first".to_owned(), [1; 32], vec![1]),
+            ("second".to_owned(), [2; 32], vec![1]),
         ];
         let result = infer_document_batch(
             &original,
@@ -978,9 +1059,28 @@ mod callback_tests {
         assert_eq!(
             result,
             [
-                ("first".into(), [1; 32], vec![1., 0.]),
-                ("second".into(), [2; 32], vec![0., 1.]),
+                ("first".into(), [1; 32], vec![vec![1., 0.]]),
+                ("second".into(), [2; 32], vec![vec![0., 1.]]),
             ]
+        );
+        // Identical parts are sent once; a chunk split into parts gets their mean.
+        let mut requests = Vec::new();
+        let pooled = infer_document_batch(
+            &original,
+            &model,
+            vec![("doc".to_owned(), [3; 32], vec![2, 1])],
+            vec!["x".into(), "y".into(), "x".into()],
+            &mut |operation: EmbedOperation| {
+                requests.push(operation.texts.clone());
+                std::future::ready(Ok::<_, io::Error>(vec![vec![1., 0.], vec![0., 1.]]))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(requests, [vec!["x".to_owned(), "y".to_owned()]]);
+        assert_eq!(
+            pooled,
+            [("doc".into(), [3; 32], vec![vec![0.5, 0.5], vec![1., 0.]])]
         );
         for vectors in [
             vec![vec![1., 0.]],

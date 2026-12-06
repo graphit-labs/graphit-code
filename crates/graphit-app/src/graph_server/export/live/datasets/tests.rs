@@ -200,7 +200,7 @@ async fn encoded(
         &prepared,
         &model,
         None,
-        &[vec![-0.0, 0.25, 2.0]],
+        &[vec![vec![-0.0, 0.25, 2.0]]],
         original,
     )?;
     let base = corpus::schema();
@@ -287,13 +287,10 @@ async fn corpus_export_preserves_available_rows_and_vectors_independently_of_gra
             .null_count(),
         2
     );
-    let vector = rows
-        .column_by_name("vector")
-        .unwrap()
-        .as_any()
-        .downcast_ref::<arrow_array::FixedSizeListArray>()
-        .unwrap()
-        .value(0);
+    let vector =
+        graphit_ast::native_nn::first_windows(rows.column_by_name("vector").unwrap().as_ref())
+            .unwrap()
+            .value(0);
     let values = vector
         .as_any()
         .downcast_ref::<arrow_array::Float32Array>()

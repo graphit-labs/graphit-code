@@ -145,6 +145,9 @@ enum Hits<'a> {
 struct Hit<'a> {
     slug: &'a str,
     title: &'a str,
+    /// Heading anchor of the section that matched the query best.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    section: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preview: Option<Preview<'a>>,
 }
@@ -162,19 +165,25 @@ impl Serialize for Hits<'_> {
         let mut sequence = serializer.serialize_seq(Some(length))?;
         for index in 0..length {
             let position = order.map_or(index, |order| order[index]);
-            let (slug, title, preview) = match self {
+            let (slug, title, section, preview) = match self {
                 Self::Lexical(hits, _) => {
                     let hit = &hits[position];
-                    (&hit.slug, &hit.title, hit.preview.as_ref())
+                    (&hit.slug, &hit.title, None, hit.preview.as_ref())
                 }
                 Self::Vector(hits, _) => {
                     let hit = &hits[position];
-                    (&hit.slug, &hit.title, hit.preview.as_ref())
+                    (
+                        &hit.slug,
+                        &hit.title,
+                        hit.section_anchor.as_deref(),
+                        hit.preview.as_ref(),
+                    )
                 }
             };
             sequence.serialize_element(&Hit {
                 slug,
                 title,
+                section,
                 preview: preview.map(|p: &KnowledgeSearchPreview| Preview {
                     text: &p.text,
                     truncated: p.truncated,

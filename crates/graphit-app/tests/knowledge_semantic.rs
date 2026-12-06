@@ -1110,7 +1110,7 @@ read_limits(),
                 projection
                     .documents()
                     .iter()
-                    .map(|doc| doc.text().len())
+                    .flat_map(|doc| doc.chunks().iter().map(|chunk| chunk.text.len()))
                     .max()
                     .unwrap_or(0),
             );
@@ -1683,8 +1683,10 @@ async fn actual_direct_embedding_stream_scenario() {
         KnowledgeSourceIdentity::from_relative_path(Path::new(path), None, n(256)).unwrap()
     });
     let mut fields = [page("one", &[]), page("two", &[])];
-    for (page, source) in fields.iter_mut().zip(&sources) {
+    // Distinct titles: identical documents would be one input, sent once.
+    for ((page, source), title) in fields.iter_mut().zip(&sources).zip(["One", "Two"]) {
         page.source_path = source.source_path();
+        page.title = Some(title);
     }
     let prepared = h::prepare(ctx.snapshot(), &fields, &[], hlimits()).unwrap();
     let documents = publish_native_authored(ctx.snapshot(), &write, &prepared, write_limits())
@@ -2145,7 +2147,7 @@ fn null_vector_with_retained_identity_is_embedded_once_and_then_reused() {
                 .build()
                 .unwrap()
                 .block_on(async {
-                    use arrow_array::{FixedSizeListArray, Float32Array};
+                    use arrow_array::Float32Array;
                     use graphit_data::lance_branch_store::BranchSnapshot;
 
                     let cancel = Cancellation::default();
@@ -2256,10 +2258,7 @@ fn null_vector_with_retained_identity_is_embedded_once_and_then_reused() {
                         .read_reusable_embedding_batch(ctx.snapshot(), &read, &identity, &inputs)
                         .await
                         .unwrap();
-                    let vector = vectors
-                        .column(5)
-                        .as_any()
-                        .downcast_ref::<FixedSizeListArray>()
+                    let vector = graphit_ast::native_nn::first_windows(vectors.column(5).as_ref())
                         .unwrap()
                         .value(0);
                     assert_eq!(

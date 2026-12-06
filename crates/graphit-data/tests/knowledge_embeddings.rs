@@ -1168,11 +1168,28 @@ async fn persisted_malformed_vectors_duplicates_and_identity_never_become_absenc
         vec![Some(f32::INFINITY), Some(0.), Some(0.), Some(1.)],
     ] {
         let mut columns = valid[0].columns().to_vec();
+        let windows = arrow_array::FixedSizeListArray::try_new(
+            Arc::clone(&vector_field),
+            2,
+            Arc::new(arrow_array::Float32Array::from(values)),
+            None,
+        )
+        .unwrap();
+        let arrow_schema::DataType::List(item) =
+            graphit_data::lance_branch_store::window_vector_type(2)
+        else {
+            unreachable!()
+        };
         columns[22] = Arc::new(
-            arrow_array::FixedSizeListArray::try_new(
-                Arc::clone(&vector_field),
-                2,
-                Arc::new(arrow_array::Float32Array::from(values)),
+            arrow_array::ListArray::try_new(
+                item,
+                // One window per row.
+                arrow_array::ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>(
+                    [Some([Some(0)]), Some([Some(0)])],
+                )
+                .offsets()
+                .clone(),
+                Arc::new(windows),
                 None,
             )
             .unwrap(),
@@ -2619,4 +2636,82 @@ async fn selected_documents_enforce_actual_identifier_boundary_in_both_captures(
             "identifier_bytes"
         )))
     ));
+}
+
+#[tokio::test]
+async fn chunked_documents_rank_once_by_their_best_chunk_under_every_metric() {
+    use graphit_data::knowledge_search::*;
+    setup!(cancel, ctx, f, issuer, read, write);
+    publish_source(&ctx, &write, &["a", "b"]).await;
+    let empty = capture(&ctx, &read).await;
+    let id = identity(7, 2);
+    let inputs = [input("a", 1), input("b", 2)];
+    // "a" has three chunks; its last one matches the query exactly.
+    let a = [vec![-1., 0.], vec![0., -1.], vec![0., 1.]];
+    let b = [vec![0.6, 0.8]];
+    publish_knowledge_embeddings(
+        ctx.snapshot(),
+        &write,
+        &empty,
+        &id,
+        &[
+            KnowledgeEmbeddingRow {
+                input: input("a", 1),
+                vectors: &a,
+            },
+            KnowledgeEmbeddingRow {
+                input: input("b", 2),
+                vectors: &b,
+            },
+        ],
+        KnowledgeEmbeddingWriteMode::ReplaceComplete,
+        write_limits(),
+    )
+    .await
+    .unwrap();
+    let corpus = capture(&ctx, &read).await;
+    let limits = KnowledgeSearchLimits {
+        read: read_limits(),
+        max_query_bytes: n(4096),
+        max_output_bytes: n(65536),
+    };
+    for metric in [
+        KnowledgeEmbeddingMetric::Cosine,
+        KnowledgeEmbeddingMetric::L2,
+        KnowledgeEmbeddingMetric::Dot,
+    ] {
+        let page = query_native_knowledge_vector_search(
+            ctx.snapshot(),
+            &read,
+            &corpus,
+            &id,
+            &inputs,
+            KnowledgeVectorSearchQuery {
+                page: KnowledgeLexicalQuery {
+                    text: "literal",
+                    top_k: 0,
+                    page_size: n(10),
+                    cursor: None,
+                    caller_binding: "chunks",
+                    preview: false,
+                },
+                mode: KnowledgeVectorSearchMode::Semantic,
+                vector: Some(&[0., 1.]),
+                metric,
+            },
+            limits,
+            |_: &str, _: &str, _: usize| -> Result<KnowledgeSearchPreview, KnowledgeSearchError> {
+                panic!("preview false called formatter")
+            },
+        )
+        .await
+        .unwrap();
+        let hits = page
+            .hits
+            .iter()
+            .map(|hit| (hit.slug.as_str(), hit.best_chunk))
+            .collect::<Vec<_>>();
+        assert_eq!(hits, [("a", Some(2)), ("b", Some(0))], "{metric:?}");
+        assert_eq!(page.total, 2, "one hit per document");
+    }
 }

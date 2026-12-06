@@ -126,17 +126,15 @@ pub fn encode_file(
             // also refining its identity. Reuse the model output, not the old
             // observation: the fingerprint and provenance above remain current.
             // Keep publication's occurrence guard strict for in-flight inference.
-            if prior.is_none() {
+            if prior.is_none() && super::model(old.schema().as_ref())?.is_some() {
                 if previous_inputs.is_none() {
                     previous_inputs = Some(input_rows(old, original)?);
                 }
-                let path = array::<StringArray>(&prepared, "path")?.value(projection);
                 let text = array::<StringArray>(&prepared, "projection")?.value(projection);
                 prior = previous_inputs
                     .as_ref()
-                    .and_then(|rows| rows.get(&(path, text)))
-                    .copied()
-                    .flatten();
+                    .and_then(|rows| rows.get(text))
+                    .copied();
                 if let Some(index) = prior {
                     let old_schema = old.schema();
                     let model = super::model(old_schema.as_ref())?.ok_or_else(invalid)?;
@@ -152,7 +150,10 @@ pub fn encode_file(
             (Some(old), Some(index))
                 if old
                     .column_by_name(VECTOR)
-                    .is_some_and(|a| !a.is_null(index as usize)) =>
+                    .is_some_and(|a| !a.is_null(index as usize))
+                    && previous_vector_id.is_some()
+                    && old.schema().field_with_name(VECTOR).ok()
+                        == schema.field_with_name(VECTOR).ok() =>
             {
                 let index = index as usize;
                 let hashes = array::<FixedSizeBinaryArray>(old, "projection_sha256")?;
@@ -252,28 +253,24 @@ fn occurrence_rows(
 fn input_rows<'a>(
     previous: &'a RecordBatch,
     original: &SnapshotContext,
-) -> io::Result<HashMap<(&'a str, &'a str), Option<u32>>> {
+) -> io::Result<HashMap<&'a str, u32>> {
     let mut rows = HashMap::new();
     let Some(vectors) = previous.column_by_name(VECTOR) else {
         return Ok(rows);
     };
-    let paths = array::<StringArray>(previous, "path")?;
     let projections = array::<StringArray>(previous, "projection")?;
     for row in 0..previous.num_rows() {
         original.check()?;
         if vectors.is_null(row) {
             continue;
         }
-        if paths.is_null(row) || projections.is_null(row) {
+        if projections.is_null(row) {
             return Err(invalid());
         }
         // With the same recipe and CodeDocument role the model sees only this
-        // text, with a fixed prefix. Never choose among duplicate old inputs.
-        let key = (paths.value(row), projections.value(row));
+        // text: any old row with it, whatever its path, has the same vectors.
         let row = u32::try_from(row).map_err(|_| invalid())?;
-        rows.entry(key)
-            .and_modify(|value| *value = None)
-            .or_insert(Some(row));
+        rows.entry(projections.value(row as usize)).or_insert(row);
     }
     Ok(rows)
 }

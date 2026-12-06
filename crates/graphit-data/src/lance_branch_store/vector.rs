@@ -70,9 +70,13 @@ impl BranchSnapshot {
         let Ok(field) = self.schema.field_with_name(column) else {
             return Ok(self.clone());
         };
-        if !matches!(field.data_type(), DataType::FixedSizeList(item, _) if item.data_type() == &DataType::Float32)
-            || !field.is_nullable()
-        {
+        let vectors = |data_type: &DataType| matches!(data_type, DataType::FixedSizeList(item, _) if item.data_type() == &DataType::Float32);
+        // One vector per row, or a list of window vectors per row.
+        let droppable = match field.data_type() {
+            DataType::List(item) => vectors(item.data_type()),
+            data_type => vectors(data_type),
+        };
+        if !droppable || !field.is_nullable() {
             return Err(BranchError::SchemaMismatch);
         }
         self.drop_columns(&[column], original).await
@@ -164,4 +168,18 @@ impl BranchSnapshot {
         snapshot.dataset = Arc::new(dataset);
         Ok(snapshot)
     }
+}
+
+/// A vector column holding, per row, the vectors of the row's text windows:
+/// a list of `dimensions`-wide vectors. A single query vector scores a row by
+/// its best window, so search returns each row once.
+pub fn window_vector_type(dimensions: i32) -> DataType {
+    DataType::List(Arc::new(arrow_schema::Field::new(
+        "item",
+        DataType::FixedSizeList(
+            Arc::new(arrow_schema::Field::new("item", DataType::Float32, true)),
+            dimensions,
+        ),
+        true,
+    )))
 }

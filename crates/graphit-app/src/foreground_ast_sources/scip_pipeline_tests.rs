@@ -4,9 +4,7 @@ use crate::{
     foreground_ast_sources::{ForegroundAstSourceConfig, ForegroundAstSources},
     foreground_memory_jobs::MemoryJobResources,
 };
-use arrow_array::{
-    Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, StringArray, UInt64Array,
-};
+use arrow_array::{Array, FixedSizeBinaryArray, Float32Array, StringArray, UInt64Array};
 use axum::http::{HeaderMap, HeaderValue, header};
 use futures_util::{FutureExt, TryStreamExt};
 use graphit_core::native_path::NativePath;
@@ -103,12 +101,10 @@ async fn live_vectors(
                 .downcast_ref::<StringArray>()
                 .unwrap()
         };
-        let vectors = batch
-            .column_by_name("vector")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<FixedSizeListArray>()
-            .unwrap();
+        let vectors = &graphit_ast::native_nn::first_windows(
+            batch.column_by_name("vector").unwrap().as_ref(),
+        )
+        .unwrap();
         let generations = batch
             .column_by_name("model_generation")
             .unwrap()
@@ -510,12 +506,10 @@ fn observe(
                         .as_any()
                         .downcast_ref::<UInt64Array>()
                         .unwrap();
-                    let vectors = batch
-                        .column_by_name("vector")
-                        .unwrap()
-                        .as_any()
-                        .downcast_ref::<FixedSizeListArray>()
-                        .unwrap();
+                    let vectors = &graphit_ast::native_nn::first_windows(
+                        batch.column_by_name("vector").unwrap().as_ref(),
+                    )
+                    .unwrap();
                     let hashes = batch
                         .column_by_name("full_source_sha256")
                         .unwrap()

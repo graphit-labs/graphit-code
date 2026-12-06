@@ -628,9 +628,11 @@ mod native_nn {
     }
     #[tokio::test]
     async fn db2_real_encoder_qualified_subject_owner_and_causal_association() -> TestResult {
+        // The method spans lines, so it gets an input of its own (a single-line
+        // nested entity would stay inline in its type's).
         let temp = TempDir::new()?;
         let original = Arc::new(context());
-        let raw=raw(&temp,"source.lance","types.db2",Some("CREATE TYPE APP.TYPE_F AS(A_F INTEGER) NOT FINAL MODE DB2SQL METHOD METHOD_F(P_F INTEGER) RETURNS INTEGER LANGUAGE SQL;"),&original).await?;
+        let raw=raw(&temp,"source.lance","types.db2",Some("CREATE TYPE APP.TYPE_F AS(A_F INTEGER) NOT FINAL MODE DB2SQL\nMETHOD METHOD_F(P_F INTEGER)\nRETURNS INTEGER LANGUAGE SQL;"),&original).await?;
         let IndexedSource::Available(text) = raw.source(&original)? else {
             panic!("actual Source");
         };

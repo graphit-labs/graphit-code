@@ -223,13 +223,7 @@ async fn genuine_oracle_data_keys_roundtrip_main_publish_query_and_physical_sour
         &pending,
         &model(),
         Some(7),
-        &[
-            vec![1., 0.],
-            vec![0., 1.],
-            vec![1., 1.],
-            vec![2., 1.],
-            vec![3., 1.],
-        ],
+        &windows_of(&batch),
         &original,
     )?;
     assert_eq!(completed, batch);
@@ -265,9 +259,11 @@ async fn genuine_oracle_data_keys_roundtrip_main_publish_query_and_physical_sour
         .iter()
         .flat_map(|b| strings(b, "data_key").iter().flatten())
         .collect();
-    assert_eq!(keys.len(), 5);
+    // Both data keys of the same code share one input; the columns are members,
+    // inline in that input with no rows of their own.
+    assert_eq!(keys.len(), 2);
     assert!(keys.contains(&"first") && keys.contains(&"second"));
-    assert_eq!(keys.iter().filter(|key| **key == "columns").count(), 3);
+    assert_eq!(keys.iter().filter(|key| **key == "columns").count(), 0);
     for queried in rows {
         validate_native_nn(queried, &model(), &original)?;
         for row in 0..queried.num_rows() {
@@ -493,13 +489,19 @@ async fn stock_oracle_full_declarations_and_causal_association_validation() -> T
             .value(0),
         raw.version()
     );
+    // The columns are members: inline in their container's input, no rows.
+    assert_eq!(batch.num_rows(), 1);
     assert!(
-        strings(&batch, "name")
-            .iter()
-            .flatten()
-            .any(|n| n == "Ω\"TOTAL")
+        strings(&batch, "projection")
+            .value(0)
+            .contains(r#""Ω""TOTAL" NUMBER DEFAULT 3"#)
     );
-    for (row, index) in indices.iter().enumerate() {
+    let embedded = indices
+        .iter()
+        .copied()
+        .filter(|index| document.entities()[*index].identity().label() != "Column")
+        .collect::<Vec<_>>();
+    for (row, index) in embedded.iter().enumerate() {
         let entity = &document.entities()[*index];
         assert_eq!(
             strings(&batch, "uid").value(row),
@@ -516,28 +518,6 @@ async fn stock_oracle_full_declarations_and_causal_association_validation() -> T
                 })
                 .unwrap()
         );
-        if entity.identity().label() == "Column" {
-            assert_eq!(entity.namespace().len(), 1);
-            assert_eq!(entity.namespace()[0].name(), "PEDIDO");
-            let owners = batch
-                .column_by_name("namespace")
-                .unwrap()
-                .as_any()
-                .downcast_ref::<arrow_array::ListArray>()
-                .unwrap()
-                .value(row);
-            let owners = owners
-                .as_any()
-                .downcast_ref::<arrow_array::StructArray>()
-                .unwrap();
-            let names = owners
-                .column_by_name("name")
-                .unwrap()
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap();
-            assert_eq!(names.value(0), "PEDIDO");
-        }
     }
     validate_native_nn(&batch, &model(), &original)?;
     for (indices, vectors) in [
@@ -577,7 +557,7 @@ async fn stock_oracle_full_declarations_and_causal_association_validation() -> T
         let corrupt = replace(
             &batch,
             column,
-            Arc::new(StringArray::from(vec![content; indices.len()])),
+            Arc::new(StringArray::from(vec![content; batch.num_rows()])),
         );
         assert!(matches!(
             validate_native_nn(&corrupt, &model(), &original),
@@ -766,4 +746,16 @@ async fn oracle_unavailable_recovery_conflict_nonembed_and_empty() -> TestResult
         }
     }
     Ok(())
+}
+
+fn windows_of(batch: &RecordBatch) -> Vec<Vec<Vec<f32>>> {
+    graphit_ast::native_nn::row_windows(
+        batch
+            .column_by_name("vector")
+            .unwrap()
+            .as_any()
+            .downcast_ref()
+            .unwrap(),
+    )
+    .unwrap()
 }

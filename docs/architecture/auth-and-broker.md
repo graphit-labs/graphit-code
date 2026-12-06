@@ -41,7 +41,9 @@ them.
    members (scopes come from `scopes_supported`), its `graphit` member carries the client id,
    API audience, redirect path, MCP resources and a `services` map: `storage` (a boolean),
    and `embeddings` (`model`, `space_id`, `dimensions`, `max_batch`, `max_input_bytes`) and
-   `rerank` (`model`, `max_documents`) when configured. Service routes are fixed paths.
+   `rerank` (`model`, `max_documents`) when configured. Service routes are fixed paths. Code
+   sends no input longer than `max_input_bytes` (nor 8192 bytes): longer texts become
+   deterministic line-aligned windows, so `max_input_bytes` must fit the model's token window.
 2. **Login** — Authorization Code with PKCE through a loopback redirect (the CLI opens the
    browser), the device flow (`--device`), or a **service credential**
    (`--service-credential-file`): an opaque `gb_sc_…` token an administrator issues to a service

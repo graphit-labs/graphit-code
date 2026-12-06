@@ -352,6 +352,30 @@ async fn broker_service(
         .ok_or(EmbeddingServiceError::Unavailable)
 }
 
+/// Bytes per embedding window for `service` (see `graphit_core::embedding_windows`):
+/// the Broker's `max_input_bytes`, capped at the default window. A Broker reports
+/// no token window; a byte bound is one because a token covers at least one byte.
+pub async fn window_bytes(
+    service: &Service,
+    resources: &EmbeddingResources<'_>,
+) -> Result<usize, EmbeddingServiceError> {
+    let window = graphit_core::embedding_windows::DEFAULT_WINDOW_BYTES;
+    Ok(match service.binding() {
+        ServiceBinding::Broker {
+            purpose: ServicePurpose::Embedding,
+            ..
+        } => {
+            let original = operation_context(Instant::now() + METADATA_TIMEOUT)?;
+            window.min(
+                broker_service(service, resources, &original)
+                    .await?
+                    .max_input_bytes,
+            )
+        }
+        _ => window,
+    })
+}
+
 /// The embedding service `caller` searches with, from the one selection point
 /// (`RoleIssuer::service`). `None` when that provider has embeddings disabled, for example a
 /// Broker that does not serve them: the search then runs without a model and says so. A Broker

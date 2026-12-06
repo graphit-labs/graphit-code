@@ -159,7 +159,9 @@ fn factory<'a>(
 async fn raw_names_schema_and_graph_fts_keep_original_tuple() -> TestResult {
     let temp = TempDir::new()?;
     let original = Arc::new(SnapshotContext::service(Cancellation::default()));
-    let text = "{\"café 日本\":{\"ação\":1}}";
+    // The inner pair spans two lines, so it gets its own input: a single-line
+    // nested entity would stay inline in its parent's.
+    let text = "{\"café 日本\":{\"ação\":\n1}}";
     let raw = capture_raw(&temp, "source.lance", "model.native", text, &original).await;
     let IndexedSource::Available(text) = raw.source(&original)? else {
         panic!("missing Source")
@@ -232,7 +234,7 @@ queries:
         &pending,
         &model(),
         Some(7),
-        &vectors,
+        &windows_of(&batch),
         &original,
     )?;
     assert_eq!(completed, batch);
@@ -768,4 +770,16 @@ async fn namespace_without_exact_extent_keeps_projection_unavailable() -> TestRe
         .is_err()
     );
     Ok(())
+}
+
+fn windows_of(batch: &RecordBatch) -> Vec<Vec<Vec<f32>>> {
+    graphit_ast::native_nn::row_windows(
+        batch
+            .column_by_name("vector")
+            .unwrap()
+            .as_any()
+            .downcast_ref()
+            .unwrap(),
+    )
+    .unwrap()
 }

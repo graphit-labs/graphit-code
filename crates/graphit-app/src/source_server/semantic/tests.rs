@@ -1505,7 +1505,9 @@ fn semantic_catalog(profile_id: &str, bytes: &[u8]) -> CatalogDraft {
 #[tokio::test]
 async fn actual_json_code_document_nn_mcp_query_retains_data_keys_and_names() {
     let f = Fixture::new(&[Permission::Read(Module::Ast)]).await;
-    let body = r#"{"outer": {"answer": 42, "escaped\u0000": true}}"#;
+    // Containers get inputs; leaf pairs stay inline in their container's, so
+    // the multi-line object under "escaped\0" makes it a container too.
+    let body = "{\"outer\": {\"answer\": 42, \"escaped\\u0000\": {\n  \"deep\": true\n}}}";
     f.raw_file(0, "data.json", Some(body), body).await;
     let uids = f.publish_json(0).await;
     let (client, serving) = client(&f.source.server, &f.source.raw, false).await;
@@ -1519,7 +1521,11 @@ async fn actual_json_code_document_nn_mcp_query_retains_data_keys_and_names() {
     let payload = result.structured_content.unwrap();
     assert_eq!(payload["status"], "available");
     let rows = payload["results"].as_array().unwrap();
-    assert_eq!(rows.len(), uids.len());
+    assert_eq!(
+        (rows.len(), uids.len()),
+        (2, 4),
+        "outer and escaped of four pairs"
+    );
     assert!(rows.iter().any(|row| row["name"] == "escaped\0"));
     for row in rows {
         assert!(uids.iter().any(|uid| row["uid"] == uid.as_str()));

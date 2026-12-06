@@ -3,7 +3,7 @@
 //! Absence is represented by null, never by a fabricated vector. The first
 //! eighteen columns retain their documentary ABI and remain readable before NN.
 use super::*;
-use arrow_array::{FixedSizeListArray, Float32Array};
+use arrow_array::{FixedSizeListArray, Float32Array, ListArray};
 
 pub(crate) const DOCUMENT_COLUMNS: [&str; 18] = [
     "slug",
@@ -47,10 +47,7 @@ pub(crate) fn schema(dimensions: NonZeroU32) -> Result<Arc<Schema>, KnowledgeInd
             Field::new("role", DataType::Utf8, true),
             Field::new(
                 "vector",
-                DataType::FixedSizeList(
-                    Arc::new(Field::new("item", DataType::Float32, true)),
-                    width,
-                ),
+                crate::lance_branch_store::window_vector_type(width),
                 true,
             ),
         ]
@@ -71,8 +68,24 @@ pub(crate) fn dimensions(observed: &Schema) -> Result<Option<NonZeroU32>, Knowle
     let Some(field) = observed.fields().get(22) else {
         return Err(KnowledgeIndexError::InvalidField("schema"));
     };
-    let DataType::FixedSizeList(_, width) = field.data_type() else {
-        return Err(KnowledgeIndexError::InvalidField("embedding_vector"));
+    let width = match field.data_type() {
+        DataType::List(item) => match item.data_type() {
+            DataType::FixedSizeList(_, width) => width,
+            _ => return Err(KnowledgeIndexError::InvalidField("embedding_vector")),
+        },
+        // One vector per document, from before section chunks: none of its
+        // vectors is current, so the corpus has no vector space to read and its
+        // next embedding publication withdraws the column.
+        DataType::FixedSizeList(item, _)
+            if item.data_type() == &DataType::Float32
+                && field.name() == "vector"
+                && field.is_nullable()
+                && observed.fields().len() == 23
+                && observed.fields()[..22] == sample.fields()[..22] =>
+        {
+            return Ok(None);
+        }
+        _ => return Err(KnowledgeIndexError::InvalidField("embedding_vector")),
     };
     let width = u32::try_from(*width)
         .ok()
@@ -95,7 +108,7 @@ pub(crate) fn validate(
     let Some(width) = dimensions(batch.schema().as_ref())? else {
         return before();
     };
-    let vectors: &FixedSizeListArray = array(batch, 22)?;
+    let vectors: &ListArray = array(batch, 22)?;
     let recipes: &StringArray = array(batch, 20)?;
     let roles: &StringArray = array(batch, 21)?;
     for row in 0..batch.num_rows() {
@@ -116,19 +129,77 @@ pub(crate) fn validate(
         {
             return Err(KnowledgeIndexError::InvalidField("embedding_identity"));
         }
-        let values = vectors.value(row);
-        let values = values
-            .as_any()
-            .downcast_ref::<Float32Array>()
-            .ok_or(KnowledgeIndexError::InvalidField("embedding_vector"))?;
-        if values.len() != width.get() as usize
-            || values.null_count() != 0
-            || values.values().iter().any(|v| !v.is_finite())
-        {
-            return Err(KnowledgeIndexError::InvalidField("embedding_vector"));
-        }
+        window_vectors(&vectors.value(row), width)?;
     }
     before()
+}
+
+/// The window vectors of one row's list: at least one, each `width` finite values.
+pub(crate) fn window_vectors(
+    windows: &ArrayRef,
+    width: NonZeroU32,
+) -> Result<Vec<Vec<f32>>, KnowledgeIndexError> {
+    let invalid = || KnowledgeIndexError::InvalidField("embedding_vector");
+    let windows = windows
+        .as_any()
+        .downcast_ref::<FixedSizeListArray>()
+        .ok_or_else(invalid)?;
+    if windows.is_empty() || windows.null_count() != 0 {
+        return Err(invalid());
+    }
+    (0..windows.len())
+        .map(|window| {
+            let values = windows.value(window);
+            let values = values
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .ok_or_else(invalid)?;
+            if values.len() != width.get() as usize
+                || values.null_count() != 0
+                || values.values().iter().any(|v| !v.is_finite())
+            {
+                return Err(invalid());
+            }
+            Ok(values.values().to_vec())
+        })
+        .collect()
+}
+
+/// Encode one list of window vectors per row (see [`schema`]).
+pub(crate) fn encode_windows<'a>(
+    width: NonZeroU32,
+    rows: impl IntoIterator<Item = &'a [Vec<f32>]>,
+) -> Result<ListArray, KnowledgeIndexError> {
+    use arrow_array::builder::{FixedSizeListBuilder, Float32Builder, ListBuilder};
+    let dimensions = i32::try_from(width.get())
+        .map_err(|_| KnowledgeIndexError::InvalidField("embedding_dimensions"))?;
+    let item = match crate::lance_branch_store::window_vector_type(dimensions) {
+        DataType::List(item) => item,
+        _ => unreachable!("window vectors are a list"),
+    };
+    let mut builder = ListBuilder::new(
+        FixedSizeListBuilder::new(Float32Builder::new(), dimensions).with_field(
+            match item.data_type() {
+                DataType::FixedSizeList(values, _) => values.clone(),
+                _ => unreachable!("window vectors are fixed-size lists"),
+            },
+        ),
+    )
+    .with_field(item);
+    for windows in rows {
+        if windows.is_empty() {
+            return Err(KnowledgeIndexError::InvalidField("embedding_vector"));
+        }
+        for vector in windows {
+            if vector.len() != width.get() as usize || vector.iter().any(|v| !v.is_finite()) {
+                return Err(KnowledgeIndexError::InvalidField("embedding_vector"));
+            }
+            builder.values().values().append_slice(vector);
+            builder.values().append(true);
+        }
+        builder.append(true);
+    }
+    Ok(builder.finish())
 }
 
 pub(crate) fn align(
@@ -253,17 +324,27 @@ pub(crate) mod tests {
             Arc::new(
                 FixedSizeBinaryArray::try_from_iter([[4u8; 32].as_slice()].into_iter()).unwrap(),
             ),
-            Arc::new(StringArray::from(vec!["knowledge-document-json-v1"])),
+            Arc::new(StringArray::from(vec!["knowledge-section-chunks-v1"])),
             Arc::new(StringArray::from(vec!["Document"])),
-            Arc::new(
-                FixedSizeListArray::try_new(
-                    Arc::new(Field::new("item", DataType::Float32, true)),
-                    dimensions,
-                    Arc::new(Float32Array::from(values)),
-                    None,
+            Arc::new({
+                use arrow_array::builder::{FixedSizeListBuilder, Float32Builder, ListBuilder};
+                let DataType::List(item) =
+                    crate::lance_branch_store::window_vector_type(dimensions)
+                else {
+                    unreachable!()
+                };
+                let mut builder = ListBuilder::new(
+                    FixedSizeListBuilder::new(Float32Builder::new(), dimensions)
+                        .with_field(Arc::new(Field::new("item", DataType::Float32, true))),
                 )
-                .unwrap(),
-            ),
+                .with_field(item);
+                for value in values {
+                    builder.values().values().append_option(value);
+                }
+                builder.values().append(true);
+                builder.append(true);
+                builder.finish()
+            }),
         ]);
         RecordBatch::try_new(schema, columns).unwrap()
     }

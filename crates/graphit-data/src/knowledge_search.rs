@@ -152,6 +152,10 @@ pub struct KnowledgeVectorSearchHit {
     pub semantic_distance: Option<f32>,
     pub rrf_score: Option<f64>,
     pub preview: Option<KnowledgeSearchPreview>,
+    /// The document's chunk closest to the query vector, by chunk order.
+    pub best_chunk: Option<usize>,
+    /// Anchor of the section holding `best_chunk`, when the caller resolved it.
+    pub section_anchor: Option<String>,
 }
 #[derive(Debug)]
 pub struct KnowledgeVectorSearchPage {

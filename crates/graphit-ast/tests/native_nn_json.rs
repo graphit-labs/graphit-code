@@ -223,7 +223,7 @@ async fn genuine_json_names_namespace_selection_and_causal_rejection() -> TestRe
         &pending,
         &model(),
         Some(7),
-        &vectors,
+        &windows_of(&batch),
         &original,
     )?;
     assert_eq!(completed, batch);
@@ -268,20 +268,31 @@ async fn genuine_json_names_namespace_selection_and_causal_rejection() -> TestRe
             .flatten()
             .any(|n| n.is_empty())
     );
+    // Nested leaf pairs are data: inline in the input of the container that
+    // holds them. The top-level leaf `flag` forms a run of its own.
+    assert_eq!(batch.num_rows(), 2);
     assert!(
-        strings(&batch, "name")
-            .iter()
-            .flatten()
-            .any(|n| n == "escaped\0")
+        strings(&batch, "projection")
+            .value(0)
+            .contains(r#""escaped\u0000": 123456789012345678901234567890, "Ω": "\u0000""#)
     );
-    assert!(strings(&batch, "name").iter().flatten().any(|n| n == "Ω"));
     assert!(
         strings(&batch, "data_key")
             .iter()
             .flatten()
             .all(|n| n == "pairs")
     );
-    for (row, index) in indices.iter().enumerate() {
+    let embedded = indices
+        .iter()
+        .copied()
+        .filter(|index| {
+            strings(&batch, "uid")
+                .iter()
+                .flatten()
+                .any(|uid| uid == document.entities()[*index].identity().uid().as_str())
+        })
+        .collect::<Vec<_>>();
+    for (row, index) in embedded.iter().enumerate() {
         assert_eq!(
             strings(&batch, "uid").value(row),
             document.entities()[*index].identity().uid().as_str()
@@ -293,7 +304,7 @@ async fn genuine_json_names_namespace_selection_and_causal_rejection() -> TestRe
         .as_any()
         .downcast_ref::<arrow_array::ListArray>()
         .unwrap();
-    for (row, index) in indices.iter().enumerate() {
+    for (row, index) in embedded.iter().enumerate() {
         let owners = namespaces.value(row);
         let owners = owners
             .as_any()
@@ -359,7 +370,7 @@ async fn genuine_json_names_namespace_selection_and_causal_rejection() -> TestRe
         let corrupt = replace(
             &batch,
             column,
-            Arc::new(StringArray::from(vec![content; indices.len()])),
+            Arc::new(StringArray::from(vec![content; batch.num_rows()])),
         );
         assert!(matches!(
             validate_native_nn(&corrupt, &model(), &original),
@@ -431,9 +442,16 @@ async fn bulk_embedding_checkpoint_preserves_exact_pairs_without_deep_planner_re
 async fn paired_roundtrip(entries: usize) -> TestResult {
     let temp = TempDir::new()?;
     let original = Arc::new(SnapshotContext::service(Cancellation::default()));
-    let source = serde_json::to_string(
+    // Each answer is a multi-line object holding one leaf pair, so the answer
+    // pairs get inputs of their own and the leaves stay inline in them.
+    let source = serde_json::to_string_pretty(
         &(0..entries)
-            .map(|i| (format!("answer_{i}"), i))
+            .map(|i| {
+                (
+                    format!("answer_{i}"),
+                    std::collections::BTreeMap::from([("v", i)]),
+                )
+            })
             .collect::<std::collections::BTreeMap<_, _>>(),
     )?;
     let raw = raw(&temp, "source.lance", "data.json", &source, &original).await;
@@ -466,7 +484,7 @@ async fn paired_roundtrip(entries: usize) -> TestResult {
     )?;
     let parsed = ParsedJsonDocument::collect(&prepared, &input, &["data.json"], limits())?;
     let document = parsed.assemble()?;
-    assert_eq!(document.entities().len(), 2 * entries);
+    assert_eq!(document.entities().len(), 4 * entries);
     assert_eq!(
         document
             .entities()
@@ -741,8 +759,13 @@ async fn unavailable_non_embedding_empty_and_raw_scalar_projections() -> TestRes
             let batch = encoded?;
             validate_native_nn(&batch, &model(), &original)?;
             if name == "scalar" {
+                // Top-level leaves form one run, carried by its first entity.
                 let names: Vec<_> = strings(&batch, "name").iter().flatten().collect();
-                assert_eq!(names, ["1e1000", "true", "false", "null", ""]);
+                assert_eq!(names, ["1e1000"]);
+                assert_eq!(
+                    strings(&batch, "projection").value(0),
+                    "1e1000,true,false,null,\"\""
+                );
             } else {
                 assert_eq!(batch.num_rows(), 0);
             }
@@ -765,4 +788,16 @@ async fn unavailable_non_embedding_empty_and_raw_scalar_projections() -> TestRes
         Err(NativeNnError::Operation(_))
     ));
     Ok(())
+}
+
+fn windows_of(batch: &RecordBatch) -> Vec<Vec<Vec<f32>>> {
+    graphit_ast::native_nn::row_windows(
+        batch
+            .column_by_name("vector")
+            .unwrap()
+            .as_any()
+            .downcast_ref()
+            .unwrap(),
+    )
+    .unwrap()
 }

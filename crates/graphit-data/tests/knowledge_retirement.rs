@@ -242,7 +242,7 @@ async fn publish_semantic(
     let identity = KnowledgeEmbeddingIdentity::new(
         [7; 32],
         NonZeroU32::new(2).unwrap(),
-        "knowledge-document-json-v1".into(),
+        "knowledge-section-chunks-v1".into(),
     )
     .unwrap();
     let rows = [KnowledgeEmbeddingRow {
@@ -250,7 +250,7 @@ async fn publish_semantic(
             slug: "literal-default",
             input_fingerprint: [1; 32],
         },
-        vector: &[1.0, 0.0],
+        vectors: &[vec![1.0, 0.0]],
     }];
     let KnowledgeEmbeddingPublication::Committed { generation, .. } = publish_knowledge_embeddings(
         ctx.snapshot(),
@@ -280,11 +280,17 @@ async fn publish_semantic(
             .column_by_name("vector")
             .unwrap()
             .as_any()
-            .downcast_ref::<arrow_array::FixedSizeListArray>()
+            .downcast_ref::<arrow_array::ListArray>()
             .unwrap();
         for row in 0..vectors.len() {
             if vectors.is_valid(row) {
-                let values = vectors.value(row);
+                let windows = vectors.value(row);
+                let windows = windows
+                    .as_any()
+                    .downcast_ref::<arrow_array::FixedSizeListArray>()
+                    .unwrap();
+                assert_eq!(windows.len(), 1, "one chunk");
+                let values = windows.value(0);
                 let values = values
                     .as_any()
                     .downcast_ref::<arrow_array::Float32Array>()

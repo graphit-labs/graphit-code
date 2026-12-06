@@ -854,7 +854,8 @@ async fn oracle_callable_qnames_flow_through_genuine_graph_and_nn() -> TestResul
         NativeNnAntlrInput, NativeNnModel, encode_native_nn_antlr, validate_native_nn,
     };
     let source = r#"CREATE PACKAGE BODY "Ω"."PKG" AS
- FUNCTION "F""Q" RETURN NUMBER IS v NUMBER := 1; BEGIN RETURN v; END;
+ FUNCTION "F""Q" RETURN NUMBER IS v NUMBER := 1;
+ BEGIN RETURN v; END;
  PROCEDURE p IS BEGIN NULL; END;
 END "PKG";
 /"#;
@@ -944,9 +945,11 @@ END "PKG";
                 &original,
             )?;
             validate_native_nn(&batch, &nn_model, &original)?;
+            // The package and the two-line function get inputs; the single-line
+            // procedure and the variable stay inline in their container's.
             assert_eq!(
                 batch.num_rows(),
-                4,
+                2,
                 "fixture vectors test codec, not model inference"
             );
             wires.push(
@@ -1082,7 +1085,8 @@ async fn oracle_typed_declarations_flow_through_genuine_graph_and_nn() -> TestRe
                 &original,
             )?;
             validate_native_nn(&batch, &nn_model, &original)?;
-            assert_eq!(batch.num_rows(), 11, "fixture vectors only");
+            // The procedure is one line: its declarations stay inline in its input.
+            assert_eq!(batch.num_rows(), 1, "fixture vectors only");
             graphs.push(graph);
             Ok(())
         })?;

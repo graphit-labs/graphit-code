@@ -8,7 +8,7 @@ mod fixture;
 mod sdk;
 use arrow_array::{
     ArrayRef, RecordBatch, StringArray,
-    builder::{FixedSizeBinaryBuilder, FixedSizeListBuilder, Float32Builder},
+    builder::{FixedSizeBinaryBuilder, FixedSizeListBuilder, Float32Builder, ListBuilder},
 };
 use fixture::*;
 use graphit_core::artifact_store::{
@@ -107,13 +107,15 @@ fn batch(
     assert_eq!(rows.len(), vectors.len());
     let mut fingerprints = FixedSizeBinaryBuilder::new(32);
     let mut configs = FixedSizeBinaryBuilder::new(32);
-    let mut values = FixedSizeListBuilder::new(Float32Builder::new(), 2);
+    // One window vector per document (each fixture document is one chunk).
+    let mut values = ListBuilder::new(FixedSizeListBuilder::new(Float32Builder::new(), 2));
     for (row, vector) in rows.iter().zip(vectors) {
         fingerprints.append_value(row.input_fingerprint).unwrap();
         configs.append_value(identity.vector_id()).unwrap();
         for value in vector {
-            values.values().append_value(*value);
+            values.values().values().append_value(*value);
         }
+        values.values().append(true);
         values.append(true);
     }
     let arrays: Vec<ArrayRef> = vec![

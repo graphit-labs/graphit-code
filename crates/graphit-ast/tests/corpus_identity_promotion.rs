@@ -5,8 +5,8 @@ mod corpus_fixture;
 #[path = "support/rust_semantic.rs"]
 mod rust_semantic;
 use arrow_array::{
-    Array, ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, RecordBatch,
-    StringArray, UInt64Array, new_null_array,
+    Array, ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, ListArray,
+    RecordBatch, StringArray, UInt64Array, new_null_array,
 };
 use futures::TryStreamExt;
 use graphit_ast::{
@@ -31,7 +31,9 @@ async fn persisted_vector_from_changed_content_is_not_reused_for_a_new_identity(
 }
 
 #[tokio::test]
-async fn ambiguous_previous_occurrences_do_not_supply_an_arbitrary_vector() -> Result {
+/// Reuse is keyed by the projection text: duplicated occurrences of one text in
+/// one model space carry the same vector, so any of them supplies it.
+async fn duplicated_previous_occurrences_supply_their_shared_vector() -> Result {
     stored_vector_republication(false, true).await
 }
 
@@ -147,7 +149,7 @@ async fn persisted_vectors_follow_identical_inputs_across_source_and_identity_ch
 }
 
 #[tokio::test]
-async fn shifted_ambiguous_model_inputs_do_not_supply_an_arbitrary_vector() -> Result {
+async fn shifted_duplicated_model_inputs_supply_their_shared_vector() -> Result {
     let temp = tempfile::tempdir()?;
     let original = Arc::new(SnapshotContext::service(Cancellation::default()));
     let model = reuse_model();
@@ -173,8 +175,13 @@ async fn shifted_ambiguous_model_inputs_do_not_supply_an_arbitrary_vector() -> R
         arrow_select::concat::concat_batches(&previous.schema(), &[previous, duplicate])?;
     let published = republish(&current, &previous, &original)?;
     let vectors = corpus::vectors(&published, &model, &original)?;
-    assert_eq!(vectors.num_rows(), 1);
-    assert_eq!(strings(&vectors, "name").value(0), "namespace");
+    assert_eq!(vectors.num_rows(), 2);
+    let mut names = strings(&vectors, "name")
+        .iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["namespace", "row"]);
     Ok(())
 }
 
@@ -185,15 +192,32 @@ async fn shifted_input_reuse_requires_a_valid_old_certificate_and_the_same_model
     let model = reuse_model();
     let (previous, current) = shifted_inputs(&temp, &model, &original).await?;
     let count = previous.num_rows();
-    let arrow_schema::DataType::FixedSizeList(field, width) =
-        previous.column_by_name("vector").unwrap().data_type()
-    else {
+    let windows = previous
+        .column_by_name("vector")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    let arrow_schema::DataType::List(item) = windows.data_type() else {
         panic!("fixture vector type");
     };
-    let invalid_vector = Arc::new(FixedSizeListArray::try_new(
+    let arrow_schema::DataType::FixedSizeList(field, width) = item.data_type() else {
+        panic!("fixture window type");
+    };
+    let nan = FixedSizeListArray::try_new(
         field.clone(),
         *width,
-        Arc::new(Float32Array::from(vec![f32::NAN; count * 2])),
+        Arc::new(Float32Array::from(vec![
+            f32::NAN;
+            windows.values().len()
+                * *width as usize
+        ])),
+        None,
+    )?;
+    let invalid_vector = Arc::new(ListArray::try_new(
+        item.clone(),
+        windows.offsets().clone(),
+        Arc::new(nan),
         None,
     )?) as ArrayRef;
     for (field, values) in [
@@ -350,7 +374,7 @@ async fn shifted_inputs(
     assert_eq!(previous.num_rows(), 4);
     let prepared = corpus::projections(previous, original)?;
     let values = (0..prepared.num_rows())
-        .map(|row| vec![row as f32 + 0.25, -0.0])
+        .map(|row| vec![vec![row as f32 + 0.25, -0.0]])
         .collect::<Vec<_>>();
     let inferred =
         graphit_ast::native_nn::complete_native_nn(&prepared, model, Some(7), &values, original)?;
@@ -410,13 +434,10 @@ async fn read_corpus(pin: &BranchSnapshot) -> std::result::Result<RecordBatch, B
 }
 
 fn vector_bits(batch: &RecordBatch, row: usize) -> Vec<u32> {
-    let vector = batch
-        .column_by_name("vector")
-        .unwrap()
-        .as_any()
-        .downcast_ref::<FixedSizeListArray>()
-        .unwrap()
-        .value(row);
+    let vector =
+        graphit_ast::native_nn::first_windows(batch.column_by_name("vector").unwrap().as_ref())
+            .unwrap()
+            .value(row);
     vector
         .as_any()
         .downcast_ref::<Float32Array>()
@@ -563,7 +584,7 @@ async fn stored_vector_republication(changed: bool, ambiguous: bool) -> Result {
     )?;
     assert_eq!(
         corpus::vectors(&published, &model, &original)?.num_rows(),
-        usize::from(!changed && !ambiguous)
+        usize::from(!changed)
     );
     let stream = Box::pin(
         graphit_data::lance_module_store::RecordBatchStreamAdapter::new(
@@ -596,9 +617,9 @@ async fn stored_vector_republication(changed: bool, ambiguous: bool) -> Result {
     );
     assert_eq!(
         corpus::vectors(&after, &model, &original)?.num_rows(),
-        usize::from(!changed && !ambiguous)
+        usize::from(!changed)
     );
-    if !changed && !ambiguous {
+    if !changed {
         assert_eq!(
             corpus::vectors(&after, &model, &original)?
                 .column_by_name("vector")

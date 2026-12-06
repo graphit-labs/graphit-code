@@ -61,14 +61,16 @@ pub fn validate_schema(observed: &Schema) -> io::Result<()> {
     {
         return Err(invalid());
     }
-    if let Ok(field) = observed.field_with_name(VECTOR)
-        && (!field.is_nullable()
-            || !matches!(field.data_type(), DataType::FixedSizeList(item, width)
-                if *width > 0 && item.as_ref() == &Field::new("item", DataType::Float32, true)))
-    {
-        return Err(invalid());
+    if let Ok(field) = observed.field_with_name(VECTOR) {
+        if !field.is_nullable() {
+            return Err(invalid());
+        }
+        // Any other layout (one fixed vector per entity) is another vector space:
+        // background embedding drops it and embeds again.
+        if vector_dimensions(observed).is_some() {
+            model(observed)?;
+        }
     }
-    model(observed)?;
     Ok(())
 }
 
@@ -82,12 +84,7 @@ pub fn vector_fields(model: &crate::native_nn::NativeNnModel<'_>) -> io::Result<
         .metadata()
         .clone();
     Ok(Arc::new(Schema::new(vec![
-        Field::new(
-            VECTOR,
-            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), width),
-            true,
-        )
-        .with_metadata(metadata),
+        Field::new(VECTOR, crate::native_nn::vector_type(width), true).with_metadata(metadata),
     ])))
 }
 
@@ -104,10 +101,14 @@ pub fn same_vectors(field: &Field, model: &crate::native_nn::NativeNnModel<'_>) 
 }
 
 /// The actual model descriptor retained on the nullable vector field.
+/// None also for vectors in another layout: they belong to no current model.
 pub fn model(schema: &Schema) -> io::Result<Option<crate::native_nn::NativeNnModel<'_>>> {
     let Ok(field) = schema.field_with_name(VECTOR) else {
         return Ok(None);
     };
+    if vector_dimensions(schema).is_none() {
+        return Ok(None);
+    }
     let metadata = field.metadata();
     let get = |key| metadata.get(key).map(String::as_str).ok_or_else(invalid);
     let encoded = get("graphit.ast.nn.vector_id")?;
@@ -133,9 +134,17 @@ pub fn model(schema: &Schema) -> io::Result<Option<crate::native_nn::NativeNnMod
     Ok(Some(model))
 }
 
+/// Dimensions of the corpus's per-window vectors, if it has them in this layout.
 pub fn vector_dimensions(schema: &Schema) -> Option<u64> {
-    match schema.field_with_name(VECTOR).ok()?.data_type() {
-        DataType::FixedSizeList(_, width) => u64::try_from(*width).ok(),
+    let DataType::List(item) = schema.field_with_name(VECTOR).ok()?.data_type() else {
+        return None;
+    };
+    match item.data_type() {
+        DataType::FixedSizeList(_, width) if *width > 0 => {
+            let width = u64::try_from(*width).ok()?;
+            let expected = crate::native_nn::vector_type(i32::try_from(width).ok()?);
+            (schema.field_with_name(VECTOR).ok()?.data_type() == &expected).then_some(width)
+        }
         _ => None,
     }
 }

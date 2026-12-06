@@ -139,7 +139,7 @@ pub async fn query_native_knowledge_vector_search(
         },
         ..query
     };
-    data::query_native_knowledge_vector_search(
+    let mut page = data::query_native_knowledge_vector_search(
         original,
         read,
         capture,
@@ -151,7 +151,25 @@ pub async fn query_native_knowledge_vector_search(
             render_preview(original, body, summary, preview_limits, remaining)
         },
     )
-    .await
+    .await?;
+    let slugs = page
+        .hits
+        .iter()
+        .filter(|hit| hit.best_chunk.is_some())
+        .map(|hit| hit.slug.as_str())
+        .collect::<Vec<_>>();
+    if !slugs.is_empty() {
+        let selected = capture
+            .read_selected_documents(original, read, &slugs)
+            .await?;
+        crate::embedding_projection::resolve_section_anchors(
+            original,
+            &mut page.hits,
+            &selected.documents,
+        )
+        .map_err(|error| KnowledgeSearchError::Preview(Box::new(error)))?;
+    }
+    Ok(page)
 }
 
 #[cfg(test)]
