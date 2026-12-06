@@ -3222,7 +3222,7 @@ fn managed_daemon_dispatch(
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    run_foreground_daemon(
+    match run_foreground_daemon(
         installation,
         &config,
         selections,
@@ -3230,8 +3230,32 @@ fn managed_daemon_dispatch(
         &original,
         false,
         &runtime,
-    )
+    ) {
+        // Every service manager restarts a failed daemon (systemd every 2 seconds, without a
+        // limit), and a restart cannot configure an agent. Exiting successfully leaves the
+        // service stopped until the next start, which `graphit init` issues once configured.
+        Err(error) if error.is::<AgentUnavailable>() => {
+            eprintln!(
+                "Graphit daemon: not started: {error}; `graphit init --agent <name>` in a \
+                 project configures it"
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        outcome => outcome,
+    }
 }
+
+/// The configured agent is missing or unusable, so the daemon cannot start.
+#[derive(Debug)]
+struct AgentUnavailable(String);
+
+impl std::fmt::Display for AgentUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AgentUnavailable {}
 
 fn run_foreground_daemon(
     installation: &InstallationPaths,
@@ -3263,6 +3287,12 @@ fn run_foreground_daemon(
         runtime.block_on(std::sync::Arc::new(worker).run(original.cancellation().clone()))?;
         return Ok(ExitCode::SUCCESS);
     }
+    let binding = match config.get::<&str>(&ConfigKey::new("agent")?)? {
+        Some(agent) => agent
+            .parse::<graphit_hub::NativeBinding>()
+            .map_err(|error| AgentUnavailable(format!("agent {agent:?}: {error}")))?,
+        None => return Err(AgentUnavailable("daemon requires configured agent".into()).into()),
+    };
     // A daemon with indexing.run_jobs and a service sign-in also runs jobs, in installations
     // isolated from its own.
     let jobs = jobs
@@ -3271,15 +3301,6 @@ fn run_foreground_daemon(
         .map(|worker| {
             runtime.spawn(std::sync::Arc::new(worker).run(original.cancellation().clone()))
         });
-    let binding = config
-        .get::<&str>(&ConfigKey::new("agent")?)?
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "daemon requires configured agent",
-            )
-        })?
-        .parse::<graphit_hub::NativeBinding>()?;
     let inputs: Vec<_> = selections
         .iter()
         .map(

@@ -1494,6 +1494,16 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
     assert_eq!(missing_agent.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&missing_agent.stderr).contains("requires configured agent"));
     assert!(!f.paths.root().join("daemon/mcp.key").exists());
+    // The service manager restarts a managed daemon that fails; without an agent it must stop.
+    let mut managed_command = f.command();
+    managed_command.args(["daemon", "--managed"]);
+    let managed = startup_output(managed_command).await?;
+    assert_eq!(managed.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&managed.stderr)
+            .contains("not started: daemon requires configured agent")
+    );
+    assert!(!f.paths.root().join("daemon/mcp.key").exists());
     Ok(())
 }
 
