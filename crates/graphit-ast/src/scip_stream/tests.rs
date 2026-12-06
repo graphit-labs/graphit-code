@@ -290,7 +290,11 @@ fn relative_paths_and_packed_typed_enclosing_ranges_are_checked() {
     doc.occurrences[0].typed_range = None;
     assert!(write_document(&mut Vec::new(), &doc, &ctx, limit()).is_err());
     let mut doc = document();
+    // An enclosing range that misses the occurrence is kept (scip-typescript writes them);
+    // applying the document widens it. A malformed one is still rejected.
     doc.occurrences[0].enclosing_range = vec![0, 4, 4];
+    write_document(&mut Vec::new(), &doc, &ctx, limit()).unwrap();
+    doc.occurrences[0].enclosing_range = vec![0, 5, 4];
     assert!(write_document(&mut Vec::new(), &doc, &ctx, limit()).is_err());
     let mut doc = document();
     doc.position_encoding = protobuf::EnumOrUnknown::from_i32(99);

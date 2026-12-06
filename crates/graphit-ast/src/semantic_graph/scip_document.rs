@@ -702,9 +702,21 @@ pub fn apply_scip_document(
                 &source,
                 lines,
             )?;
-            if enclosing.is_some_and(|r| r.start() > range.start() || r.end() < range.end()) {
-                return Err(invalid("SCIP enclosing range does not contain occurrence"));
-            }
+            let enclosing = match enclosing {
+                Some(r) if r.start() > range.start() || r.end() < range.end() => {
+                    if origin == AstScipDocumentOrigin::Syntax {
+                        return Err(invalid("SCIP enclosing range does not contain occurrence"));
+                    }
+                    // scip-typescript encloses `const App = () => {…}` by its initializer
+                    // alone: the definition spans its name through that initializer.
+                    Some(
+                        source
+                            .range(r.start().min(range.start()), r.end().max(range.end()))
+                            .map_err(|_| invalid("invalid SCIP enclosing range"))?,
+                    )
+                }
+                other => other,
+            };
             if occurrence.symbol.is_empty() {
                 continue;
             }
@@ -1798,18 +1810,31 @@ mod tests {
             )
             .is_err()
         );
+        // A compiler's enclosing range that misses the name (scip-typescript's arrow-function
+        // constants) widens to cover it; Graphit's own syntax SCIP must contain it.
         doc = document();
         doc.occurrences[0].enclosing_range = vec![0, 3, 5];
-        assert!(
+        let widened = apply_scip_document(
+            parts(),
+            &doc,
+            SOURCE,
+            crate::semantic_graph::scip_document::AstScipDocumentOrigin::Compiler,
+            &original(),
+        )
+        .unwrap();
+        assert_eq!(widened.definitions.len(), 1);
+        assert!(matches!(
             apply_scip_document(
                 parts(),
                 &doc,
                 SOURCE,
-                crate::semantic_graph::scip_document::AstScipDocumentOrigin::Compiler,
+                crate::semantic_graph::scip_document::AstScipDocumentOrigin::Syntax,
                 &original()
-            )
-            .is_err()
-        );
+            ),
+            Err(AstGraphError::NativeContract(
+                "SCIP enclosing range does not contain occurrence"
+            ))
+        ));
     }
     #[test]
     fn reference_does_not_become_a_call_from_text_or_container_alone() {

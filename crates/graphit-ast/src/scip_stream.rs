@@ -238,7 +238,7 @@ fn validate_document(document: &Document, original: &SnapshotContext) -> Result<
             None => None,
             Some(_) => return Err(invalid("unsupported typed SCIP range")),
         };
-        let range = combine_range(&occurrence.range, typed)?
+        combine_range(&occurrence.range, typed)?
             .ok_or_else(|| invalid("missing SCIP occurrence range"))?;
         let typed = match &occurrence.typed_enclosing_range {
             Some(occurrence::Typed_enclosing_range::SingleLineEnclosingRange(r)) => Some(
@@ -250,12 +250,9 @@ fn validate_document(document: &Document, original: &SnapshotContext) -> Result<
             None => None,
             Some(_) => return Err(invalid("unsupported typed SCIP enclosing range")),
         };
-        if let Some(enclosing) = combine_range(&occurrence.enclosing_range, typed)?
-            && ((enclosing[0], enclosing[1]) > (range[0], range[1])
-                || (enclosing[2], enclosing[3]) < (range[2], range[3]))
-        {
-            return Err(invalid("SCIP enclosing range does not contain occurrence"));
-        }
+        // An enclosing range need not contain the occurrence: scip-typescript encloses
+        // `const App = () => {…}` by its initializer alone. Applying a document widens it.
+        combine_range(&occurrence.enclosing_range, typed)?;
     }
     original.check()?;
     Ok(())
