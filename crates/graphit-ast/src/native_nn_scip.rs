@@ -89,6 +89,11 @@ pub fn prepare_native_nn_scip(
             if !seen.insert(uid) {
                 return Err(NativeNnError::DuplicateIdentity);
             }
+            // A compiler's local (a parameter, a loop or body binding) has no vector of its
+            // own: its text is already in the input of the parser entity enclosing it.
+            if only_local_symbols(node)? {
+                continue;
+            }
             let range = |prefix: &str| -> Result<SourceRange<'_>, NativeNnError> {
                 let position = |suffix: &str| -> Result<usize, NativeNnError> {
                     let key = format!("{prefix}{suffix}");
@@ -162,6 +167,21 @@ pub fn prepare_native_nn_scip(
     }
     check(original)?;
     result
+}
+
+fn only_local_symbols(node: &crate::semantic_graph::AstGraphNode) -> Result<bool, NativeNnError> {
+    let Some(AstGraphValue::String(value)) = node.properties().get("scip_symbols_json") else {
+        return Ok(false);
+    };
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_str(value).map_err(|_| NativeNnError::InvalidInput)?;
+    Ok(!entries.is_empty()
+        && entries.iter().all(|entry| {
+            entry
+                .get("symbol")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|symbol| symbol.starts_with("local "))
+        }))
 }
 
 fn node_text<'a>(
@@ -373,7 +393,7 @@ mod tests {
         let original = Arc::new(SnapshotContext::service(Cancellation::default()));
         let directory = tempfile::tempdir()?;
         let schema = crate::indexed_source::source_schema();
-        let text = "a = 1\na = 2\n";
+        let text = "a = 1\na = 2\nb = 3\n";
         let store = LanceModuleStore::create(
             directory.path().join("raw.lance").to_str().unwrap(),
             schema.clone(),
@@ -403,7 +423,11 @@ mod tests {
             relative_path: "source.custom".into(),
             language: "custom-compiler-language".into(),
             position_encoding: PositionEncoding::UTF8CodeUnitOffsetFromLineStart.into(),
-            occurrences: vec![definition(0, "local 0"), definition(1, "local 1")],
+            occurrences: vec![
+                definition(0, "local 0"),
+                definition(1, "local 1"),
+                definition(2, "scip-test cargo fixture 1 b."),
+            ],
             ..Default::default()
         };
         let limits = crate::symbols::IdentityLimits::new(crate::symbols::IdentityLimitsInput {
@@ -456,7 +480,7 @@ mod tests {
                     == Some(&AstGraphValue::String("scip_definitions".into()))
             })
             .collect();
-        assert_eq!(added.len(), 1);
+        assert_eq!(added.len(), 2);
         assert_eq!(
             added[0].properties().get("name_start_byte"),
             Some(&AstGraphValue::Int64(6))
@@ -468,10 +492,11 @@ mod tests {
             limits,
             &original,
         )?;
+        // The local `a` matched its canonical place and has no vector; the global `b` has one.
         assert_eq!(prepared.num_rows(), 1);
         assert_eq!(
             column::<StringArray>(&prepared, "uid")?.value(0),
-            node_text(added[0], "uid")?
+            node_text(added[1], "uid")?
         );
         Ok(())
     }
