@@ -178,11 +178,8 @@ pub(super) async fn corpus(
             && let Some(index) = pin
                 .prepare_vector_index(
                     "vector",
-                    "entity_vector",
-                    &lance::index::vector::VectorIndexParams::ivf_flat(
-                        1,
-                        "cosine".try_into().map_err(io::Error::other)?,
-                    ),
+                    graphit_data::lance_branch_store::AST_VECTOR_INDEX,
+                    &graphit_data::lance_branch_store::ast_vector_index_params(),
                     original,
                 )
                 .await

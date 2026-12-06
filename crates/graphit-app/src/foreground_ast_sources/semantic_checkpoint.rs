@@ -6,7 +6,10 @@ use graphit_ast::{
     native_nn_publication::{NativeNnPublication, finish_publication},
 };
 use graphit_core::file_io::SnapshotContext;
-use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::DataFusionError};
+use graphit_data::{
+    lance_branch_store::{self, BranchSnapshot},
+    lance_module_store::DataFusionError,
+};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot},
@@ -181,11 +184,8 @@ where
     if let Some(index) = pin
         .prepare_vector_index(
             "vector",
-            "entity_vector",
-            &lance::index::vector::VectorIndexParams::ivf_flat(
-                1,
-                "cosine".try_into().map_err(io::Error::other)?,
-            ),
+            lance_branch_store::AST_VECTOR_INDEX,
+            &lance_branch_store::ast_vector_index_params(),
             original,
         )
         .await

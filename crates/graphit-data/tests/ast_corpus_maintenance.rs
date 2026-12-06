@@ -2,7 +2,10 @@ use arrow_array::{FixedSizeListArray, Float32Array, RecordBatch, StringArray, ty
 use arrow_schema::{DataType, Field, Schema};
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::{
-    lance_branch_store::{AST_INDEX_BATCH, BranchSnapshot, cleanup_ast_corpus, col, lit},
+    lance_branch_store::{
+        AST_INDEX_BATCH, AST_VECTOR_INDEX, BranchSnapshot, ast_vector_index_params,
+        cleanup_ast_corpus, col, lit,
+    },
     lance_module_store::LanceModuleStore,
 };
 use lance_index::scalar::FullTextSearchQuery;
@@ -228,5 +231,104 @@ async fn progressive_files_and_native_branch_survive_batched_maintenance() -> Te
     assert!(hits(&child, "newroot").await?.is_empty());
     assert_eq!(nearest(&root).await?, "keep");
     assert_eq!(nearest(&child).await?, "keep");
+    Ok(())
+}
+
+async fn lookup(snapshot: &BranchSnapshot, path: &str) -> TestResult<usize> {
+    let mut scan = snapshot.scan();
+    scan.project(&["path"])?;
+    scan.filter_expr(col("path").eq(lit(path.to_owned())));
+    Ok(scan.try_into_batch().await?.num_rows())
+}
+
+/// A new branch shares Main's index files through Lance's shallow clone until
+/// its first compaction. Every later read, maintenance pass and cleanup on the
+/// branch, on Main and on later branches must find each referenced file.
+#[tokio::test]
+async fn branch_maintenance_and_cleanup_keep_inherited_indices_readable() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("corpus.lance");
+    let context = Arc::new(SnapshotContext::service(Default::default()));
+    let original = context.as_ref();
+    let schema = rows("", "", None).schema();
+    LanceModuleStore::create(
+        path.to_str().unwrap(),
+        schema.clone(),
+        vec![RecordBatch::new_empty(schema)],
+    )
+    .await?;
+    let mut main = BranchSnapshot::capture_ast_corpus(&path, None, original).await?;
+    main = main.prepare_ast_indices().await?.unwrap().commit().await?;
+    main = publish(&main, "keep", "mainword", Some([1., 0.])).await?;
+    for number in 0..4 {
+        main = publish(&main, &format!("main{number}"), "mainword", Some([0., 1.])).await?;
+    }
+    main = main
+        .prepare_vector_index(
+            "vector",
+            AST_VECTOR_INDEX,
+            &ast_vector_index_params(),
+            &context,
+        )
+        .await?
+        .unwrap()
+        .commit()
+        .await?;
+    let main_head = main.version();
+    drop(main);
+
+    for branch in ["first", "second"] {
+        eprintln!("branch maintenance phase={branch}");
+        let mut child = BranchSnapshot::capture_ast_corpus(&path, Some(branch), original)
+            .await?
+            .materialize()
+            .await?;
+        assert_eq!(
+            child.version(),
+            main_head,
+            "{branch} starts from Main's head"
+        );
+        for number in 0..AST_INDEX_BATCH {
+            child = publish(&child, &format!("{branch}{number}"), "branchword", None).await?;
+        }
+        child = child
+            .prepare_delete_expr(col("path").eq(lit("main0")))
+            .await?
+            .commit()
+            .await?;
+        assert!(child.maintain_ast_indices(original, &|| Ok(())).await?);
+        drop(child);
+        // Cleanup trims every branch and Main while the other branches stay live.
+        assert!(cleanup_ast_corpus(&path, original).await?.is_some());
+
+        let child = BranchSnapshot::capture_ast_corpus(&path, Some(branch), original).await?;
+        assert_eq!(child.physical_branch(), Some(branch));
+        let own = (0..AST_INDEX_BATCH)
+            .map(|number| format!("{branch}{number}"))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(hits(&child, "branchword").await?, own);
+        let inherited = ["keep", "main1", "main2", "main3"].map(String::from).into();
+        assert_eq!(hits(&child, "mainword").await?, inherited);
+        assert_eq!(nearest(&child).await?, "keep");
+        assert_eq!(lookup(&child, "main1").await?, 1);
+        assert_eq!(lookup(&child, "main0").await?, 0);
+        assert_eq!(lookup(&child, &format!("{branch}3")).await?, 1);
+        // Later passes keep working on the branch's own segments.
+        let child = publish(&child, "late", "branchword", None).await?;
+        child.maintain_ast_indices(original, &|| Ok(())).await?;
+        drop(child);
+
+        let main = BranchSnapshot::capture_ast_corpus(&path, None, original).await?;
+        assert_eq!(main.version(), main_head, "{branch} leaves Main unchanged");
+        assert_eq!(hits(&main, "mainword").await?.len(), 5);
+        assert!(hits(&main, "branchword").await?.is_empty());
+        assert_eq!(nearest(&main).await?, "keep");
+        assert_eq!(lookup(&main, "main0").await?, 1);
+    }
+    assert!(cleanup_ast_corpus(&path, original).await?.is_some());
+    let first = BranchSnapshot::capture_ast_corpus(&path, Some("first"), original).await?;
+    assert_eq!(hits(&first, "branchword").await?.len(), AST_INDEX_BATCH + 1);
+    assert_eq!(lookup(&first, "late").await?, 1);
+    assert_eq!(nearest(&first).await?, "keep");
     Ok(())
 }

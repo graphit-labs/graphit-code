@@ -7,15 +7,18 @@ use lance::{
         cleanup::CleanupPolicy,
         optimize::{CompactionOptions, compact_files},
     },
-    index::{CreateIndexBuilder, DatasetIndexExt, DatasetIndexInternalExt},
+    index::{
+        CreateIndexBuilder, DatasetIndexExt, DatasetIndexInternalExt, vector::VectorIndexParams,
+    },
 };
 use lance_index::{
     IndexType,
     optimize::OptimizeOptions,
     scalar::{BuiltinIndexType, InvertedIndexParams, ScalarIndexParams},
 };
+use lance_linalg::distance::DistanceType;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, OpenOptions, TryLockError},
     io,
     path::Path,
@@ -26,7 +29,14 @@ use std::{
 const LOOKUPS: &[&str] = &["path", "uid", "data_key"];
 const TEXT: &[&str] = &["name", "content"];
 pub const AST_INDEX_BATCH: usize = 32;
+/// The AST corpus vector index over the `vector` column.
+pub const AST_VECTOR_INDEX: &str = "entity_vector";
 const SEGMENT_ROWS: u64 = 65_536;
+
+/// Parameters of the AST corpus vector index: one exact IVF partition.
+pub fn ast_vector_index_params() -> VectorIndexParams {
+    VectorIndexParams::ivf_flat(1, DistanceType::Cosine)
+}
 
 fn lock_file(path: &Path) -> io::Result<File> {
     let mut file = OpenOptions::new();
@@ -130,6 +140,79 @@ impl BranchSnapshot {
             .map_err(io::Error::other)
     }
 
+    /// Rebuild on this branch every index whose segments still live in the
+    /// parent's directory. A shallow-cloned branch reads Main's index files
+    /// through each segment's `base_id`. Lance 14 compaction writes a remapped
+    /// segment under the branch but keeps that `base_id`, so the branch would
+    /// read `<Main>/_indices/<new uuid>`, which never exists. Compaction must
+    /// therefore only remap segments the branch owns. Rows and vectors are read
+    /// from the branch as they are; nothing is embedded again.
+    async fn prepare_owned_ast_indices(&self) -> io::Result<Option<PreparedIndex>> {
+        let indices = self
+            .dataset
+            .load_indices()
+            .await
+            .map_err(io::Error::other)?;
+        let inherited = indices
+            .iter()
+            .filter(|index| index.base_id.is_some())
+            .map(|index| index.name.as_str())
+            .collect::<BTreeSet<_>>();
+        if inherited.is_empty() {
+            return Ok(None);
+        }
+        let code = InvertedIndexParams::code().max_token_length(None);
+        let btree = ScalarIndexParams::for_builtin(BuiltinIndexType::BTree);
+        let vector = ast_vector_index_params();
+        let mut captured = self.dataset.as_ref().clone();
+        let mut built = Vec::with_capacity(inherited.len());
+        for name in &inherited {
+            let (kind, params): (IndexType, &dyn lance_index::IndexParams) =
+                if *name == AST_VECTOR_INDEX {
+                    (vector.index_type(), &vector)
+                } else if TEXT
+                    .iter()
+                    .any(|field| format!("{field}_code_fts") == *name)
+                {
+                    (IndexType::Inverted, &code)
+                } else if LOOKUPS
+                    .iter()
+                    .any(|field| format!("{field}_entity") == *name)
+                {
+                    (IndexType::BTree, &btree)
+                } else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("unknown inherited AST corpus index {name}"),
+                    ));
+                };
+            let field = indices
+                .iter()
+                .find(|index| index.name == *name)
+                .and_then(|index| index.fields.first())
+                .and_then(|id| self.dataset.schema().field_by_id(*id))
+                .ok_or(io::ErrorKind::InvalidData)?
+                .name
+                .clone();
+            built.push(
+                CreateIndexBuilder::new(&mut captured, &[field.as_str()], kind, params)
+                    .name((*name).to_owned())
+                    .replace(true)
+                    .execute_uncommitted()
+                    .await
+                    .map_err(io::Error::other)?,
+            );
+        }
+        let removed = indices
+            .iter()
+            .filter(|index| inherited.contains(index.name.as_str()))
+            .cloned()
+            .collect();
+        self.prepare_index_publication(built, removed)
+            .map(Some)
+            .map_err(io::Error::other)
+    }
+
     /// Reconcile accumulated fragments after publication. The caller serializes
     /// maintenance with writers on this physical branch. Reads may keep older pins.
     pub async fn maintain_ast_indices(
@@ -201,6 +284,11 @@ impl BranchSnapshot {
         if let Some(initial) = self.prepare_ast_indices().await? {
             recheck()?;
             snapshot = initial.commit().await.map_err(io::Error::other)?;
+        }
+        if let Some(owned) = snapshot.prepare_owned_ast_indices().await? {
+            original.check()?;
+            recheck()?;
+            snapshot = owned.commit().await.map_err(io::Error::other)?;
         }
         let mut dataset = snapshot.dataset.as_ref().clone();
         // Compact small fragments in one pass and let the SDK remap retained

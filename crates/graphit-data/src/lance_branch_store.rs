@@ -56,7 +56,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, error::Error, fmt, sync::Arc};
 
 mod ast_corpus;
-pub use ast_corpus::{AST_INDEX_BATCH, AstCorpusStats, cleanup_ast_corpus};
+pub use ast_corpus::{
+    AST_INDEX_BATCH, AST_VECTOR_INDEX, AstCorpusStats, ast_vector_index_params, cleanup_ast_corpus,
+};
 mod file_replace;
 mod fts;
 mod fts_state;
