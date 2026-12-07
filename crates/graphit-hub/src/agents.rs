@@ -546,8 +546,9 @@ pub static CODEX: AgentSpec = AgentSpec {
         shape: McpShape::TomlServers,
     },
     skills: SHARED_SKILLS,
-    // Codex TOML agents cannot restrict tools or carry MCP servers; they inherit the parent's.
-    subagents: hub_subagents(".codex/agents", "toml", false),
+    // Codex TOML agents inherit the parent session's MCP servers, so they call Graphit's tools;
+    // they cannot declare their own servers, restrict tools or set their own sandbox.
+    subagents: hub_subagents(".codex/agents", "toml", true),
     hooks: Hooks {
         family: grouped(".codex/hooks.json"),
         events: CLAUDE_EVENTS,

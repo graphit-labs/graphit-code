@@ -757,8 +757,9 @@ fn exact_mcp_read(selector: &str, server: Option<&str>) -> bool {
 
 // Only identities qualified in the native contract are admitted. Additional
 // catalogs (including MCP) require the MC/PF qualification before composition.
-/// Whether `binding`'s agent schema keeps a role read-only while it may still inspect with a
-/// shell: Codex and Cursor have native fields for it, and Kiro's MCP tracker profile does.
+/// Whether a read-only role may still inspect with a shell on `binding`: Cursor has a native
+/// read-only field and Kiro's MCP tracker profile has one; a Codex agent file cannot set its own
+/// sandbox, so there the role stays read-only by its instructions.
 /// Elsewhere read-only rests on a tool allowlist, and a shell tool would write too, so a
 /// read-only role there gets no shell. Neither field grants Graphit authority.
 pub fn readonly_shell(binding: NativeBinding, tracker_mcp: bool) -> bool {

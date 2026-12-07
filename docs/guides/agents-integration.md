@@ -61,7 +61,7 @@ Stop and session-end hooks request a rescan and inject nothing.
 | Agent | `--agent` | MCP entry | Helper agents | Context |
 |---|---|---|---|---|
 | Claude Code | `claude` | `.mcp.json` | `.claude/agents/`, with MCP | SessionStart, UserPromptSubmit |
-| OpenAI Codex | `codex` | `.codex/config.toml` | `.codex/agents/*.toml`, no MCP (read-only by instruction) | SessionStart, UserPromptSubmit |
+| OpenAI Codex | `codex` | `.codex/config.toml` | `.codex/agents/*.toml`, with the session's MCP (read-only by instruction) | SessionStart, UserPromptSubmit |
 | GitHub Copilot (CLI and VS Code Copilot harness) | `copilot` | `.mcp.json` | `.github/agents/`, with MCP | sessionStart, subagentStart |
 | Cursor (IDE and `cursor-agent`) | `cursor` | `.cursor/mcp.json` | `.cursor/agents/`, inherit MCP | sessionStart, postToolUse once per prompt |
 | Google Antigravity (`agy`) | `antigravity` | `.agents/mcp_config.json` | `.agents/agents/`, with MCP | SessionStart, PreInvocation, PostInvocation |
@@ -153,8 +153,11 @@ Claude Code) resolves one server. What remains:
 - **Codex** drops AGENTS.md files over 32 KiB in total and reloads nothing mid-session.
 - **OpenCode** needs version 2; OpenCode 1 reads the same files in another shape.
 - **Qoder** and **CodeBuddy** follow Claude Code's layout; their docs do not list every path.
-- Helper agents for **Codex**, **Cline** and **Vibe** cannot call MCP tools; their role text says
-  so and keeps them read-only by instruction.
+- Helper agents for **Cline** and **Vibe** cannot call MCP tools; their role text says so and
+  keeps them read-only by instruction.
+- Helper agents for **Codex** inherit the session's MCP servers and call Graphit's tools, but a
+  Codex agent file cannot restrict tools or set its own sandbox: the scout has no shell and the
+  tracker stays read-only by instruction.
 
 ## Keep it up to date
 

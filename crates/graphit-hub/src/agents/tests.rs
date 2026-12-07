@@ -80,13 +80,11 @@ fn hook_events_are_unique_and_injecting_hooks_name_a_native_event() {
 
 #[test]
 fn subagents_without_mcp_and_shared_skills_follow_the_vendor_limits() {
-    for binding in [
-        NativeBinding::Codex,
-        NativeBinding::Cline,
-        NativeBinding::Vibe,
-    ] {
+    for binding in [NativeBinding::Cline, NativeBinding::Vibe] {
         assert!(!binding.spec().subagents.mcp, "{binding}");
     }
+    // Codex subagents inherit the parent session's MCP servers.
+    assert!(NativeBinding::Codex.spec().subagents.mcp);
     for binding in NativeBinding::ALL {
         let spec = binding.spec();
         if spec.skills == Some(".agents/skills") {
