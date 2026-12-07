@@ -11,7 +11,7 @@ test-support = []
 [dependencies]
 hex.workspace = true
 tempfile.workspace = true
-rusqlite = { version = "=0.40.2", features = ["bundled", "hooks"] }
+rusqlite = { version = "=0.41.0", features = ["bundled", "hooks"] }
 unicode-ident = "=1.0.26"
 unicode-normalization = "=0.1.25"
 swc_ecma_parser = { version = "=46.1.0", default-features = false, features = ["typescript", "unstable"] }

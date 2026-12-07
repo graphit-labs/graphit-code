@@ -125,7 +125,7 @@ impl IcebugWriter {
         original.check()?;
         let staging = tempfile::tempdir()?;
         std::fs::create_dir(staging.path().join("output"))?;
-        let database = Connection::open(staging.path().join("graph.sqlite"))
+        let mut database = Connection::open(staging.path().join("graph.sqlite"))
             .map_err(|error| sqlite_error(&original, error))?;
         database.execute_batch(
             "PRAGMA temp_store=FILE;

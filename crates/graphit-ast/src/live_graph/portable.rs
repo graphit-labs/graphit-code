@@ -73,6 +73,11 @@ impl State {
             .as_ref()
             .ok_or_else(|| invalid("FILE lookup index is not initialized"))
     }
+    pub fn index_mut(&mut self) -> io::Result<&mut Index> {
+        self.index
+            .as_mut()
+            .ok_or_else(|| invalid("FILE lookup index is not initialized"))
+    }
 }
 pub(super) struct Index {
     pub database: Connection,
@@ -88,7 +93,8 @@ impl Index {
         original: &Arc<SnapshotContext>,
     ) -> io::Result<Self> {
         let temporary = tempfile::tempdir()?;
-        let database = Connection::open(temporary.path().join("locators.sqlite")).map_err(sql)?;
+        let mut database =
+            Connection::open(temporary.path().join("locators.sqlite")).map_err(sql)?;
         database.execute_batch("PRAGMA temp_store=FILE;
             CREATE TABLE entities(key TEXT PRIMARY KEY,label TEXT NOT NULL,path TEXT NOT NULL,row_base INTEGER NOT NULL,local_row INTEGER NOT NULL,shard_rows INTEGER NOT NULL);
             CREATE INDEX entity_owner ON entities(path);
@@ -303,7 +309,7 @@ impl Index {
         }
         Ok(())
     }
-    pub(super) fn set_context(&self, original: &Arc<SnapshotContext>) -> io::Result<()> {
+    pub(super) fn set_context(&mut self, original: &Arc<SnapshotContext>) -> io::Result<()> {
         let cancellation = Arc::clone(original);
         self.database
             .progress_handler(1024, Some(move || cancellation.check().is_err()))
@@ -709,7 +715,7 @@ pub(super) fn mutate(
         }
     }
     state.ensure_index(&graph.directory, original)?;
-    state.index()?.set_context(original)?;
+    state.index_mut()?.set_context(original)?;
     state
         .index()?
         .database
@@ -896,7 +902,7 @@ pub(super) fn mutate(
         state.catalog = next;
         committed = true;
         state
-            .index()?
+            .index_mut()?
             .database
             .progress_handler(0, None::<fn() -> bool>)
             .map_err(sql)?;

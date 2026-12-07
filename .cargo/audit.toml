@@ -1,0 +1,8 @@
+[advisories]
+# Reviewed exception: quick-xml 0.37.5 via graphrs 0.12.0 (the latest graphrs), used only
+# by graphit-knowledge for Louvain communities over graphs built in memory. Graphit never
+# calls graphrs' GraphML reader, so no XML reaches quick-xml. RUSTSEC-2026-0194 (duplicate
+# attribute check) and RUSTSEC-2026-0195 (NsReader namespace allocation) concern parsing
+# XML. cargo-audit matches IDs, not dependency paths: re-evaluate this exception when
+# graphrs changes or when Graphit reads GraphML or any other XML through it.
+ignore = ["RUSTSEC-2026-0194", "RUSTSEC-2026-0195"]
