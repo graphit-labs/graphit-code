@@ -9,7 +9,7 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 pub(super) fn service(source: &SourceServer) -> LiveLocal {
     LiveLocal::new(crate::live_local::Launcher {
         binding: source.0.policy.binding,
-        agent: source.0.ask.clone(),
+        agent: source.0.agent.clone(),
         mcp: crate::agent_service::local_mcp(&source.0.policy.installation),
         turn_timeout: std::time::Duration::from_secs(15 * 60),
         semantic: {

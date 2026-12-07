@@ -27,8 +27,6 @@ use std::{
 };
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub(crate) mod ask;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) mod imported_search;
 pub(crate) mod navigation;
 pub(crate) mod reference_binding;
@@ -66,12 +64,6 @@ pub(crate) fn parse(
         "knowledge_heads" => {
             let body: Body<Empty> = codec::parse_body(bytes, limits)?;
             codec::arguments(body.selection, Query::Heads)
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        "knowledge_ask" => {
-            let body: Body<ask::Input> = codec::parse_body(bytes, limits)?;
-            body.input.validate(limits)?;
-            codec::arguments(body.selection, body.input)
         }
         "knowledge_page" => {
             let body: Body<PageInput> = codec::parse_body(bytes, limits)?;

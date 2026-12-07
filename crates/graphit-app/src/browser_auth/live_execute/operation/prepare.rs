@@ -91,12 +91,12 @@ pub(super) async fn execute<'a>(
     resources
         .require_active(&resources.projects[selected_index])
         .map_err(|_| denied())?;
-    let ask = routes
+    let agent = routes
         .tasks
-        .ask()
+        .agent()
         .map_err(io_failure)?
         .ok_or_else(|| io_failure(io::ErrorKind::Unsupported.into()))?;
-    let service = ask
+    let service = agent
         .service()
         .ok_or_else(|| io_failure(io::ErrorKind::Unsupported.into()))?;
     // Live runs on the default agent; a session made for another agent cannot continue.

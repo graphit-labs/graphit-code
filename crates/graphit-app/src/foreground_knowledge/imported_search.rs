@@ -54,8 +54,6 @@ pub(crate) async fn query(
             None
         };
         return Ok(SearchOutcome::WithoutModel(Some(WithoutModelPage {
-            generation: capture.source_generation().clone(),
-            semantic_generation: capture.semantic_generation(),
             lexical,
             empty,
         })));

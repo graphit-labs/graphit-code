@@ -181,10 +181,9 @@ mod tests {
             )
             .unwrap();
         }
-        // Every module is enabled; Ask is unavailable without a configured provider.
+        // Every module is enabled.
         let expected: Vec<String> =
             crate::agent_catalog::surface(crate::agent_catalog::Surface::Root)
-                .filter(|entry| entry.name != crate::agent_catalog::KNOWLEDGE_ASK)
                 .map(|entry| format!("graphit_{}", entry.name))
                 .collect();
         let announced: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();

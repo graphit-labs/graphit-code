@@ -74,7 +74,7 @@ enum Command {
     Now(graphit_app::now_entry::Arguments),
     #[command(name = "_session-hook", hide = true)]
     SessionHook(graphit_app::session_hook_entry::Arguments),
-    /// Search, read, list, ask or export project Knowledge.
+    /// Search, read, list or export project Knowledge.
     Knowledge(KnowledgeArguments),
     /// Search, read, save, delete or index Memory records.
     Memory(MemoryArguments),
@@ -782,16 +782,20 @@ fn dispatch(
                 )
                 .into());
             }
-            graphit_app::config_entry::run(
+            let cancellation = cancellation()?;
+            let restart = graphit_app::config_entry::run(
                 arguments,
                 &installation,
                 &cwd,
                 &variables,
-                inline,
+                inline.clone(),
                 environment_keys()?,
-                &cancellation()?,
+                &cancellation,
                 &mut presentation::stdout(),
             )?;
+            if restart {
+                restart_running_daemon(&installation, &variables, inline, &cancellation)?;
+            }
             return Ok(ExitCode::SUCCESS);
         }
         #[cfg(target_os = "linux")]
@@ -3031,7 +3035,30 @@ pub(crate) async fn ensure_source_with_package(
         )
         .await?
         {
-            graphit_app::daemon_launcher::Outcome::Running(_) => (),
+            graphit_app::daemon_launcher::Outcome::Running(reply) => {
+                // The daemon reads the default agent when it starts; one changed since (by
+                // `init`, or by hand in the configuration) takes effect after a restart.
+                let configured = daemon_global_config(installation, variables, Vec::new())
+                    .and_then(|config| graphit_app::daemon_launcher::configured_agent(&config));
+                if let (Some(running), Ok(configured)) = (reply.agent.as_deref(), configured)
+                    && running != configured.as_str()
+                    && let Err(error) = daemon_service_request_with_guard(
+                        installation,
+                        variables,
+                        original,
+                        &ServiceCommand::Restart,
+                        None,
+                    )
+                    .await
+                {
+                    writeln!(
+                        io::stderr().lock(),
+                        "The daemon runs the agent {running}, not the configured {}, and could \
+                         not restart ({error}); run `graphit daemon restart`.",
+                        configured.as_str()
+                    )?;
+                }
+            }
             _ => {
                 return Err(
                     io::Error::other("daemon Start did not acknowledge a running service").into(),
@@ -3057,6 +3084,37 @@ pub(crate) async fn ensure_source_with_package(
         Ok(())
     })
     .await
+}
+
+/// Restart the daemon when it runs, so it captures a changed default agent; a stopped daemon
+/// reads the configuration when it starts.
+fn restart_running_daemon(
+    installation: &InstallationPaths,
+    variables: &[(OsString, OsString)],
+    inline: Vec<(ConfigKey, serde_json::Value)>,
+    cancellation: &Cancellation,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use graphit_app::daemon_launcher::Outcome;
+    let config = daemon_global_config(installation, variables, inline)?;
+    let policy = HubResourcePolicy::resolve(&config)?;
+    let original = policy.request_context(Instant::now(), cancellation)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let status =
+            daemon_service_request(installation, variables, &original, &ServiceCommand::Status)
+                .await?;
+        if matches!(status, Outcome::Running(_)) {
+            daemon_service_request(installation, variables, &original, &ServiceCommand::Restart)
+                .await?;
+            writeln!(
+                io::stderr().lock(),
+                "The daemon restarted to use the new agent setting."
+            )?;
+        }
+        Ok(())
+    })
 }
 
 /// `graphit models`: the selected local models and, from the daemon, their automatic download.
@@ -3309,9 +3367,10 @@ fn run_foreground_daemon(
         runtime.block_on(std::sync::Arc::new(worker).run(original.cancellation().clone()))?;
         return Ok(ExitCode::SUCCESS);
     }
-    // The default agent runs headless work (Ask, Live search, Dream, roles); none configured
+    // The default agent runs headless work (Live search, Dream, hooks, roles); none configured
     // means OpenCode, so the daemon always starts.
     let binding = default_agent(config)?;
+    graphit_app::daemon_control::report_configured_agent(binding);
     // A daemon with indexing.run_jobs and a service sign-in also runs jobs, in installations
     // isolated from its own.
     let jobs = jobs

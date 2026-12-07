@@ -70,7 +70,7 @@ memory or a docs page.
 | **Work** | Sessions and tasks: read the plan and the activity, change a task's status, flag it, leave a note or a progress update |
 | **Code** | Search the code, read a symbol's source next to its callers, calls and impact; graph queries under *Advanced query* |
 | **Memory** | Project and personal memories: search, filter, read earlier versions, create, edit and delete |
-| **Docs** | The project's documentation as a wiki, grouped by folder and searchable; *Ask the docs* with a Broker account |
+| **Docs** | The project's documentation as a wiki, grouped by folder and searchable; *Ask in Live search* opens Live search for a question |
 | **Live search** | Ask a question about one or more projects; your default agent reads their code, docs, memories, tasks and sessions, read-only, shows each step and cites what it used as links |
 | **Hub** | With a Broker account: what is installed for this project and machine, and the catalogue to install from |
 | **Status** | Daemon, indexing per project with *Rescan*, local models (their automatic download, then the device they run on), Dream, and how to connect an agent |
@@ -79,7 +79,7 @@ Live search runs your [default agent](configuration.md#what-lives-where), locall
 choosing among the models that agent lists. When that agent has no headless mode or is not
 installed, the Live page says so and names the agents that can. It never edits anything: the agent
 gets Graphit's read-only tools and refused edits (see
-[Agent integration](agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs)).
+[Agent integration](agents-integration.md#headless-runs-live-search-dream-and-role-runs)).
 Searches last until the daemon restarts. Besides projects, a search can read a Hub code index or docs
 set: *Ask with Live search* starts one with that release picked, from a Hub search result (its latest
 version), from the version you read in place, or from an installed context. A release published on
@@ -88,7 +88,7 @@ MCP can run the same job itself with the `live-search` prompt.
 
 ![Live search: the agent's steps through code, docs, memory and tasks, then an answer with linked sources](../site/assets/code-live.jpg)
 
-The UI shows only what this daemon offers: Hub and Ask appear with a Broker account, and Status
+The UI shows only what this daemon offers: Hub appears with a Broker account, and Status
 shows indexing and models for local daemons. It works offline, in English and Brazilian Portuguese
 (*Preferences* in the header), in light and dark themes, and from phone to wide screens.
 

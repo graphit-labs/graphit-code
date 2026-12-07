@@ -131,7 +131,6 @@ export const handlers = [
       features: {
         hub: broker,
         live: agent.available,
-        ask: broker && agent.available,
         dream: !broker,
         status: !broker,
         task_write: !broker,

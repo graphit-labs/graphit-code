@@ -812,7 +812,6 @@ pub(crate) struct KnowledgeSemanticSearchOptions<'a> {
 pub(crate) struct KnowledgeSearchExecution {
     pub(crate) page: graphit_data::knowledge_search::KnowledgeVectorSearchPage,
     pub(crate) corpus: Box<KnowledgeEmbeddingCapture>,
-    pub(crate) selected_slugs: Vec<String>,
 }
 
 /// Current Knowledge pages, and how many have a vector in `metadata`'s space.
@@ -869,14 +868,13 @@ pub(crate) async fn knowledge_coverage(
     )?))
 }
 
-/// Keep the same validated Source pin alive until selected Ask pages are obtained.
+/// Search with the same validated Source pin the caller keeps for its page reads.
 pub(crate) async fn query_knowledge_search_capture<E, F, C>(
     original: &Arc<SnapshotContext>,
     read: &Principal,
     model: &KnowledgeSemanticModel<'_>,
     options: KnowledgeSemanticSearchOptions<'_>,
     infer: C,
-    select_pages: bool,
 ) -> Result<Option<KnowledgeSearchExecution>, KnowledgeSemanticError>
 where
     E: Error + Send + Sync + 'static,
@@ -978,43 +976,8 @@ where
             .await
             .map_err(|error| KnowledgeSemanticError::Search(Box::new(error)))?;
     }
-    let mut selection = Vec::new();
-    if select_pages {
-        selection.extend(
-            std::mem::take(&mut page.hits)
-                .into_iter()
-                .map(|hit| hit.slug),
-        );
-        while let Some(cursor) = page.next_cursor.take() {
-            let mut query = options.page;
-            query.cursor = Some(&cursor);
-            let next = graphit_knowledge::search::query_native_knowledge_vector_search(
-                original,
-                read,
-                &corpus,
-                &identity,
-                &inputs,
-                graphit_data::knowledge_search::KnowledgeVectorSearchQuery {
-                    page: query,
-                    mode,
-                    vector,
-                    metric: options.metric,
-                },
-                options.limits,
-                options.preview,
-            )
-            .await
-            .map_err(|error| KnowledgeSemanticError::Search(Box::new(error)))?;
-            selection.extend(next.hits.into_iter().map(|hit| hit.slug));
-            page.next_cursor = next.next_cursor;
-        }
-    }
     check_read(original, read)?;
-    Ok(Some(KnowledgeSearchExecution {
-        page,
-        corpus,
-        selected_slugs: selection,
-    }))
+    Ok(Some(KnowledgeSearchExecution { page, corpus }))
 }
 
 #[cfg(test)]

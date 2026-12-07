@@ -167,15 +167,6 @@ impl TaskServer {
             }
             _ => return Err(failure("tool_unavailable_for_broker_callers")),
         };
-        Box::pin(self.read_broker(
-            arguments,
-            operation,
-            principal,
-            backend,
-            original,
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            None,
-        ))
-        .await
+        Box::pin(self.read_broker(arguments, operation, principal, backend, original)).await
     }
 }

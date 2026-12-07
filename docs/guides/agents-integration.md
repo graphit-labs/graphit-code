@@ -38,7 +38,7 @@ Graphit entry, kept until the last agent is removed.
 
 The integration is per project and per agent. Separately, each machine has one **default agent**
 (the global `agent`), which Graphit itself runs headless for work no agent session drives:
-[Ask, Live search, Dream and role runs](#headless-runs-live-search-ask-dream-and-role-runs). It is
+[Live search, Dream and role runs](#headless-runs-live-search-dream-and-role-runs). It is
 also what `init` and `sync` use when `--agent` is omitted.
 
 ## Context injection, best channel first
@@ -185,9 +185,9 @@ In a **new** agent session, ask which Graphit tools it has, then a question that
 graph or the docs, then "what were we working on?". If hooks run but tools are missing (or the
 reverse), check the MCP configuration and the agent's tool permissions; they are separate.
 
-## Headless runs: Live search, Ask, Dream and role runs
+## Headless runs: Live search, Dream and role runs
 
-Live search, *Ask the docs*, Dream and helper role runs start your **default agent** (the global
+Live search, Dream and helper role runs start your **default agent** (the global
 `agent`, which the first `graphit init --agent` sets; OpenCode when none is configured; `ai.cli` may
 name another executable for it) in its headless mode, locally and with a Broker account alike. The
 daemon itself needs no agent configured. Nothing switches to another agent: when the default agent
@@ -219,7 +219,7 @@ same format Amp emits), Codex (`codex exec --json`) and Pi (`--mode json`).
 Zed, Warp, Crush and JetBrains AI Assistant have no headless mode Graphit can drive.
 
 What every headless run gets:
-- **Read-only** for Live search, Ask and Dream. ACP runs pick the agent's `ask` mode when it offers
+- **Read-only** for Live search and Dream. ACP runs pick the agent's `ask` mode when it offers
   one, and Graphit answers each permission request: reads, searches and the run's Graphit tools are
   allowed, edits and commands are refused.
 - **Graphit's MCP server, passed explicitly**: in the ACP `session/new` (and `session/load`), with
@@ -235,16 +235,15 @@ Graphit does not pin agent versions; ACP agents must speak protocol version 1.
 ## Feature prompts for connected agents
 
 An agent already connected over MCP can do the same jobs itself, with no CLI started. The server
-offers three MCP prompts, rendered from the same job texts the headless runs use
+offers two MCP prompts, rendered from the same job texts the headless runs use
 (`templates/agent-instructions/features/`):
 
 | Prompt | Arguments | What the agent does |
 |---|---|---|
 | `live-search` | `question`, `projects` | combines code, docs, memories and tasks of one or more projects and cites each source as a `graphit:` link |
-| `ask-docs` | `question` (required), `project`, `slugs` | answers from the project's Knowledge pages and cites them as `[[slug]]` |
 | `dream` | `project` (required) | reads the project's memories and sends folds and deletions to `graphit_dream_apply`, which validates every revision and applies the proposal |
 
-Clients without prompt support get a summary of the three jobs in the server instructions.
+Clients without prompt support get a summary of the two jobs in the server instructions.
 
 ## Any MCP client, local or web
 
@@ -281,10 +280,9 @@ reads and writes only the projects the Broker grants. Every module is there: Tas
 (`task_find`, `task_get`, `task_save`, `task_note`), Memory (project or USER scope), Knowledge
 (`knowledge_search`, `knowledge_get`, `knowledge_list` with heads or lint), AST (`ast_search`,
 `ast_source`, `ast_query`, `ast_schema`, `ast_neighborhood` with impact), Hub reads (`hub_search`, `hub_read`),
-`references`, `module_skill` and `projects`. Three tools stay local and are not listed for web
-agents: `git` (reads the server's checkout), `hub_install` (changes the server's project files;
-an administrator installs from the web UI) and `knowledge_ask` (starts an agent on the server;
-a web agent searches and reads Knowledge and answers itself).
+`references`, `module_skill` and `projects`. Two tools stay local and are not listed for web
+agents: `git` (reads the server's checkout) and `hub_install` (changes the server's project
+files; an administrator installs from the web UI).
 What they cannot get: hooks (no per-session context injection), skill files, helper subagents and
 project instruction files. They also cannot reach a daemon on `localhost`; the endpoint must be
 public.

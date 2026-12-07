@@ -131,9 +131,8 @@ calls `/mcp` with the token. In Claude, add the URL under *Settings → Connecto
 connector*; in ChatGPT, under the connector settings in developer mode, with OAuth.
 
 With a web client's token, `initialize` and the tool list work. Tool calls still need the
-installation's own credentials (the `graphit mcp` proxy or a Local MCP key), except Knowledge
-conversations (`task.browser.knowledge_conversations`); other tools answer that they require
-native credentials. Per-user project access for those calls is not wired to MCP yet.
+installation's own credentials (the `graphit mcp` proxy or a Local MCP key); without them a tool
+answers that it requires native credentials. Per-user project access for those calls is not wired to MCP yet.
 
 ## Run a shared server in a container
 

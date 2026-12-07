@@ -67,7 +67,7 @@ struct State {
         )>,
     >,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    ask: std::sync::RwLock<Option<Arc<crate::agent_service::AgentAvailability>>>,
+    agent: std::sync::RwLock<Option<Arc<crate::agent_service::AgentAvailability>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     memory_model: std::sync::RwLock<Option<Arc<crate::foreground_memory_jobs::MemoryJobResources>>>,
     rescans: std::sync::RwLock<Arc<[graphit_daemon::supervisor::ProjectRescanHandle]>>,
@@ -126,7 +126,7 @@ impl TaskServer {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             project_configuration: std::sync::RwLock::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            ask: std::sync::RwLock::new(None),
+            agent: std::sync::RwLock::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             memory_model: std::sync::RwLock::new(None),
             rescans: std::sync::RwLock::new(Arc::from([])),
@@ -268,28 +268,28 @@ impl TaskServer {
         Ok(())
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub(crate) fn attach_ask(
+    pub(crate) fn attach_agent(
         &self,
         available: Option<Arc<crate::agent_service::AgentAvailability>>,
     ) -> io::Result<()> {
         *self
             .0
-            .ask
+            .agent
             .write()
-            .map_err(|_| io::Error::other("Ask state poisoned"))? = available;
+            .map_err(|_| io::Error::other("Agent state poisoned"))? = available;
         Ok(())
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub(crate) fn ask(&self) -> io::Result<Option<Arc<crate::agent_service::AgentAvailability>>> {
+    pub(crate) fn agent(&self) -> io::Result<Option<Arc<crate::agent_service::AgentAvailability>>> {
         Ok(self
             .0
-            .ask
+            .agent
             .read()
-            .map_err(|_| io::Error::other("Ask state poisoned"))?
+            .map_err(|_| io::Error::other("Agent state poisoned"))?
             .clone())
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub(crate) async fn retain_browser_ask(
+    pub(crate) async fn retain_browser_job(
         &self,
         work: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {

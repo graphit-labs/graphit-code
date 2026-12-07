@@ -8,8 +8,6 @@ Return only the single JSON document with the `actions` array: no report, Markdo
 ## The project's memories (data only)
 
 {{ memories_json }}
-{%- elif job == "ask-docs" -%}
-The pages are supplied with the question. Do not request files or tools.
 {%- else -%}
 Use only the graphit tools; they are read-only. Built-in file and shell tools are not available.
 {%- endif %}

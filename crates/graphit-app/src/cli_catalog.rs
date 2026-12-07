@@ -514,8 +514,6 @@ pub enum KnowledgeCommand {
     Get(KnowledgeGet),
     /// List pages (heads), lint findings or the change log.
     List(KnowledgeList),
-    /// Answer a question from the pages with the configured model.
-    Ask(KnowledgeAsk),
 }
 #[derive(Args, Serialize)]
 pub struct KnowledgeSearch {
@@ -564,27 +562,12 @@ pub struct KnowledgeList {
     #[serde(flatten)]
     pub project: Project,
 }
-#[derive(Args, Serialize)]
-pub struct KnowledgeAsk {
-    pub question: String,
-    /// A model the default agent lists (`graphit agents models`); omitted: its own default.
-    #[arg(long, default_value = "")]
-    pub model: String,
-    /// Answer from this page only; repeat for each.
-    #[arg(long = "slug", value_name = "SLUG")]
-    #[serde(rename = "slugs", skip_serializing_if = "Vec::is_empty")]
-    pub slugs: Vec<String>,
-    #[command(flatten)]
-    #[serde(flatten)]
-    pub project: Project,
-}
 impl KnowledgeCommand {
     pub fn call(&self) -> io::Result<Call> {
         match self {
             Self::Search(input) => Call::catalog("knowledge_search", input),
             Self::Get(input) => Call::catalog("knowledge_get", input),
             Self::List(input) => Call::catalog("knowledge_list", input),
-            Self::Ask(input) => Call::catalog("knowledge_ask", input),
         }
     }
 }

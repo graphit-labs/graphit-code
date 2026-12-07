@@ -1,6 +1,6 @@
 ---
 title: "AI models"
-description: "Semantic search, reranking, remote embedding APIs, GPU selection and the agent CLI used for Knowledge Ask and Dream."
+description: "Semantic search, reranking, remote embedding APIs, GPU selection and the agent CLI used for Live search and Dream."
 ---
 
 # AI models
@@ -12,7 +12,7 @@ source reads work without any model.
 |---|---|---|
 | **Embedding** | semantic and hybrid search over code, docs, memory and tasks | local EmbeddingGemma, downloaded by the daemon |
 | **Rerank** | optional second pass over code and docs search results | off |
-| **Completion** | Knowledge Ask, Live search, helper agents, Dream | the agent CLI you already use |
+| **Completion** | Live search, helper agents, Dream | the agent CLI you already use |
 
 ## Local models download by themselves
 
@@ -204,20 +204,19 @@ configured before and saying which, signs in and makes it active before the daem
 local model is used or downloaded. Without a Broker, the installation starts with the local
 provider active and downloads its models.
 
-## Completion: Knowledge Ask
+## Completion: your default agent
 
-Graphit does not call LLM APIs itself; it runs your default agent headless, with that agent's own
-account. `ai.cli` may name another executable for the same agent:
+Graphit does not call LLM APIs itself; for Live search it runs your default agent headless, with
+that agent's own account. `ai.cli` may name another executable for the same agent:
 
 ```bash
 graphit config --global set ai.cli /opt/claude/bin/claude
 graphit daemon restart
-graphit knowledge ask "How are refunds retried?"
 ```
 
 Every agent with ACP or a JSON headless mode works; the drivers, their flags and where models come
-from are in [Agent integration](agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs).
-`--model` takes a model the agent lists; without it the agent uses its own default.
+from are in [Agent integration](agents-integration.md#headless-runs-live-search-dream-and-role-runs).
+Live search offers the models the agent lists; *Agent default* leaves the choice to the agent.
 
 ## Dream
 

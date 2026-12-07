@@ -20,28 +20,17 @@ enum BrowserReadInput {
     References(Box<graphit_records::task_store::TaskReferencesQuery>),
     Memory(Box<crate::foreground_memory::Query>),
     Knowledge(Box<crate::foreground_knowledge::Query>),
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    KnowledgeAsk(crate::foreground_knowledge::ask::Input),
 }
 
 pub(crate) enum BrowserReadOutput {
     Json(Value),
     Encoded(Vec<u8>),
     MemoryWrite(crate::foreground_memory::mutation::Output),
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    KnowledgeAsk(rmcp::model::CallToolResult),
 }
 impl IntoResponse for BrowserReadOutput {
     fn into_response(self) -> Response {
         match self {
             Self::Json(value) => Json(value).into_response(),
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Self::KnowledgeAsk(value) => Json(
-                value
-                    .structured_content
-                    .unwrap_or_else(|| json!({"status":"failed","error_content":value.content})),
-            )
-            .into_response(),
             Self::Encoded(bytes) => (
                 [(axum::http::header::CONTENT_TYPE, "application/json")],
                 bytes,
@@ -368,9 +357,6 @@ impl TaskServer {
         principal: &graphit_auth::Principal,
         backend: &BrokerProjectAccess,
         original: &RequestContext<'_>,
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] ask: Option<
-            crate::foreground_knowledge::ask::Transport,
-        >,
     ) -> Result<BrowserReadOutput, ReadFailure> {
         let failure = |code| ReadFailure::task(Failure::new(code));
         if self.0.stop.is_cancelled() {
@@ -514,15 +500,9 @@ impl TaskServer {
             let mut contexts = Vec::with_capacity(snapshot.projects.len());
             let mut granted = Vec::with_capacity(snapshot.projects.len());
             for (index, selected) in snapshot.projects.iter().enumerate() {
-                let value = match Box::pin(self.read_selected_broker(
-                    selected,
-                    None,
-                    principal,
-                    backend,
-                    original,
-                    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-                    None,
-                ))
+                let value = match Box::pin(
+                    self.read_selected_broker(selected, None, principal, backend, original),
+                )
                 .await
                 {
                     Ok(BrowserReadOutput::Json(value)) => value,
@@ -607,18 +587,6 @@ impl TaskServer {
             let input = arguments
                 .input
                 .ok_or_else(|| failure("invalid_arguments"))?;
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            if operation == "knowledge_ask" {
-                let input: crate::foreground_knowledge::ask::Input =
-                    serde_json::from_value(input).map_err(|_| failure("invalid_arguments"))?;
-                input.validate(self.0.policy.content).map_err(failure)?;
-                Some(BrowserReadInput::KnowledgeAsk(input))
-            } else {
-                Some(BrowserReadInput::Knowledge(Box::new(
-                    serde_json::from_value(input).map_err(|_| failure("invalid_arguments"))?,
-                )))
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
             Some(BrowserReadInput::Knowledge(Box::new(
                 serde_json::from_value(input).map_err(|_| failure("invalid_arguments"))?,
             )))
@@ -654,8 +622,6 @@ impl TaskServer {
             principal,
             backend,
             original,
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            ask,
         ))
         .await
     }
@@ -671,9 +637,6 @@ impl TaskServer {
         web: &graphit_auth::Principal,
         backend: &BrokerProjectAccess,
         original: &RequestContext<'_>,
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] ask: Option<
-            crate::foreground_knowledge::ask::Transport,
-        >,
     ) -> Result<BrowserReadOutput, ReadFailure> {
         let failure = |code| ReadFailure::task(Failure::new(code));
         original
@@ -788,8 +751,6 @@ impl TaskServer {
             Some(BrowserReadInput::AgentReferences {
                 knowledge: true, ..
             }) => Module::Knowledge,
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Some(BrowserReadInput::KnowledgeAsk(_)) => Module::Knowledge,
             _ => Module::Task,
         };
         let admission = self
@@ -809,97 +770,6 @@ impl TaskServer {
             .await
             .map_err(ReadFailure::project)?;
         let input = match input {
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Some(BrowserReadInput::KnowledgeAsk(input)) => {
-                let transport = ask.ok_or_else(|| failure("invalid_arguments"))?;
-                let availability = self
-                    .ask()
-                    .map_err(|_| failure("ask_unavailable"))?
-                    .ok_or_else(|| failure("ask_unavailable"))?;
-                let service = availability
-                    .service()
-                    .ok_or_else(|| failure("ask_unavailable"))?;
-                let allowed = || {
-                    (transport.session_live)()
-                        && !self.0.stop.is_cancelled()
-                        && matches!(
-                            self.0.live_projects.is_active(paths, *id, version),
-                            Ok(true)
-                        )
-                };
-                if !allowed() {
-                    return Err(failure("authentication_or_permission_denied"));
-                }
-                let needs_model = input.retrieval.as_ref().is_some_and(|retrieval| {
-                    retrieval.mode != crate::foreground_knowledge::search::Mode::Fts
-                });
-                let mut resources = if needs_model {
-                    self.memory_model().map_err(|_| failure("model_failure"))?
-                } else {
-                    None
-                };
-                if resources.is_some()
-                    && !self
-                        .selected_embedding_enabled(paths, original.snapshot())
-                        .map_err(|_| failure("model_configuration_failure"))?
-                {
-                    resources = None;
-                }
-                let embedding_service = match resources.as_deref() {
-                    Some(resources) => crate::embedding_service::search_service(
-                        resources.auth.issuer(),
-                        &admission,
-                    )
-                    .map_err(|error| {
-                        ReadFailure::knowledge(
-                            crate::knowledge_semantic::KnowledgeSemanticError::from(error).into(),
-                        )
-                    })?,
-                    None => None,
-                };
-                transport
-                    .ready
-                    .send(())
-                    .map_err(|_| failure("request_cancelled_or_expired"))?;
-                let mut sink = crate::source_server::knowledge_ask::ProgressSink::browser(
-                    transport.progress,
-                    &allowed,
-                );
-                let instruction = crate::knowledge_question::capture_question_instruction(
-                    self.0.auth.issuer(),
-                    paths,
-                    original,
-                )
-                .map_err(|_| failure("knowledge_instruction_unavailable"))?;
-                let result = crate::source_server::knowledge_ask::execute_admitted(
-                    service,
-                    original,
-                    &admission,
-                    paths.root(),
-                    &input,
-                    crate::source_server::knowledge_ask::QuestionRetrieval {
-                        content: self.0.policy.content,
-                        instruction: &instruction,
-                        model: resources.as_deref().zip(embedding_service.as_ref()).map(
-                            |(resources, service)| {
-                                crate::foreground_knowledge::search::QuestionModel {
-                                    resources,
-                                    service,
-                                    rpc_timeout: self.0.policy.timeout,
-                                }
-                            },
-                        ),
-                    },
-                    &mut sink,
-                )
-                .await;
-                let result = if allowed() {
-                    result
-                } else {
-                    crate::source_server::knowledge_ask::denied()
-                };
-                return Ok(BrowserReadOutput::KnowledgeAsk(result));
-            }
             Some(BrowserReadInput::Knowledge(query)) => {
                 let needs_embedding = matches!(query.as_ref(), crate::foreground_knowledge::Query::Search(input)
                     if input.mode != crate::foreground_knowledge::search::Mode::Fts);
@@ -973,10 +843,6 @@ impl TaskServer {
             input => input,
         };
         let mut value = match input {
-            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            Some(BrowserReadInput::KnowledgeAsk(_)) => {
-                unreachable!("Ask was handled before Task adaptation")
-            }
             Some(BrowserReadInput::Knowledge(_)) => {
                 unreachable!("Knowledge was handled before Task adaptation")
             }

@@ -56,7 +56,6 @@ mod knowledge_id;
 pub mod knowledge_live;
 mod knowledge_log;
 pub mod knowledge_package_export;
-pub mod knowledge_question;
 pub mod knowledge_retirement;
 pub mod knowledge_semantic;
 pub mod knowledge_source;
@@ -134,8 +133,6 @@ pub mod now_transport;
 
 pub mod role_proxy;
 pub mod role_tool_server;
-
-pub mod knowledge_conversation;
 
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/dream_peer.rs"]

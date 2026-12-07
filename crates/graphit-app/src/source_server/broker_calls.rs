@@ -15,9 +15,6 @@ pub(super) fn unavailable(tool: &str) -> Option<&'static str> {
         catalog::HUB_INSTALL => {
             "hub_install changes the server's project files; a Hub administrator installs artifacts in the web UI"
         }
-        catalog::KNOWLEDGE_ASK => {
-            "knowledge_ask starts an agent on the server; as a connected agent, search with knowledge_search, read with knowledge_get and answer yourself"
-        }
         _ => return None,
     })
 }

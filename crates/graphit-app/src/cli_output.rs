@@ -33,7 +33,7 @@ impl<W: Write> Output<W> {
         }
         match serde_json::from_slice::<Value>(&bytes) {
             Ok(value) => render(&mut self.writer, &value, &self.command),
-            // A few producers deliberately return literal text (e.g. an Ask answer).
+            // A few producers deliberately return literal text.
             Err(_) => self.writer.write_all(&bytes),
         }
     }
@@ -101,16 +101,6 @@ pub fn render(out: &mut impl Write, value: &Value, command: &str) -> io::Result<
         && let Some(source) = value.pointer("/selection/source").and_then(Value::as_str)
     {
         return out.write_all(source.as_bytes());
-    }
-    // An Ask answer reads as text; `--json` keeps its sources.
-    if command == "knowledge ask"
-        && let Some(answer) = value["answer"].as_str()
-    {
-        out.write_all(answer.as_bytes())?;
-        if !answer.ends_with('\n') {
-            out.write_all(b"\n")?;
-        }
-        return Ok(());
     }
     if command.contains(" content") {
         for pointer in [

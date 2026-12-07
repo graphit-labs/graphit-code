@@ -40,16 +40,9 @@ pub(crate) async fn query(
     opened.check(hub)?;
     let original = opened.selection.request().snapshot();
     let source = opened.mount.wiki(&opened.selection, hub).await?;
-    let vector_observation =
-        graphit_data::knowledge_embeddings::native_knowledge_embedding_dimensions(source.schema())
-            .map_err(embedding)?
-            .map(
-                |_| graphit_data::knowledge_embeddings::KnowledgeEmbeddingGeneration {
-                    version: source.version(),
-                    physical_branch: None,
-                    inherited_target: None,
-                },
-            );
+    // A mounted wiki with a malformed vector schema is refused before any search.
+    graphit_data::knowledge_embeddings::native_knowledge_embedding_dimensions(source.schema())
+        .map_err(embedding)?;
     let nn = if resources.is_some() {
         opened.mount.semantic(&opened.selection, hub).await?
     } else {
@@ -113,12 +106,7 @@ pub(crate) async fn query(
             None
         };
         opened.check(hub)?;
-        let outcome = SearchOutcome::WithoutModel(Some(WithoutModelPage {
-            generation: capture.source_generation().clone(),
-            semantic_generation: vector_observation,
-            lexical,
-            empty,
-        }));
+        let outcome = SearchOutcome::WithoutModel(Some(WithoutModelPage { lexical, empty }));
         let result = rerank
             .snapshot(original, principal, &capture, input, outcome, guard)
             .await;

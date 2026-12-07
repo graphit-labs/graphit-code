@@ -28,7 +28,8 @@ use std::{
 /// What a run may do.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Access {
-    /// Ask, Live and Dream: read files and Graphit records; edits and commands are refused.
+    /// Live, Dream and agent hooks: read files and Graphit records; edits and commands are
+    /// refused.
     ReadOnly,
     /// Role runs: the role's own tools, including Graphit writes.
     Write,

@@ -57,9 +57,9 @@ environment, no shell, and its own process group (Unix) or Job Object (Windows):
 - `run_inherited` does the same with caller-chosen stdin/stdout (Git hooks); `spawn_detached`
   starts the Linux daemon in its own session and either commits it or stops it.
 
-Concurrency limits belong to callers (for example Knowledge Ask admits two CLI runs at a time).
+Concurrency limits belong to callers (for example the daemon admits four default-agent runs at a time).
 
-**Agent CLIs.** Graphit never calls an LLM API itself. Knowledge Ask, Live search, helper agents
+**Agent CLIs.** Graphit never calls an LLM API itself. Live search, helper agents
 and Dream launch an installed agent CLI and decode its streaming output (`graphit-ai`
 `cli_provider.rs`): `claude`, `codex`, `cursor-agent`, `opencode`, `kiro-cli`, `agy`, `qwen`,
 `kimi`, `copilot`, `grok`; ACP is used for OpenCode and Kiro.

@@ -33,8 +33,9 @@ The first layer that has a value wins:
 5. built-in default.
 
 `--global-dir <dir>` or `GRAPHIT_GLOBAL_DIR` moves the whole installation (default `~/.graphit`);
-agent hosts must then see the same variable. Listener, browser and `ai.cli` settings are read at
-startup: run `graphit daemon restart` after changing them.
+agent hosts must then see the same variable. Listener and browser settings are read at startup:
+run `graphit daemon restart` after changing them. The daemon also reads `agent` and `ai.cli` at
+startup, and `graphit config set`/`unset` of either restarts a running daemon for you.
 
 ## The project file
 
@@ -126,7 +127,7 @@ In the installation (`~/.graphit`, private): global config, accounts, models, th
 records of every project, installed Hub artifacts, daemon state. Do not commit or edit it by hand.
 
 `agent` is this machine's default agent: `init` and `sync` use it when `--agent` is omitted, and
-Graphit runs it headless for Ask, Live search, Dream and role runs, also when an agent calls those
+Graphit runs it headless for Live search, Dream and role runs, also when an agent calls those
 through MCP. It does not limit which agents a project integrates. With none configured it is
 OpenCode and the daemon starts anyway; the first `init` sets it globally to its agent, and
 `graphit config --global set agent <name>` changes it.

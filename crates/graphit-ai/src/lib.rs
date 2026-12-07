@@ -25,9 +25,6 @@ pub mod direct_native_rerank;
 
 pub mod direct_embedding;
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-pub mod knowledge_conversation;
-
 pub mod agent;
 
 mod embedding_wire;

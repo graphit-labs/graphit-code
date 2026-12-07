@@ -378,7 +378,7 @@ pub(super) fn attach_peer_with_mode(
     let available = Arc::new(
         AgentAvailability::capture(NativeBinding::KiroV3, None, environment, temp).unwrap(),
     );
-    tasks.attach_ask(Some(Arc::clone(&available))).unwrap();
+    tasks.attach_agent(Some(Arc::clone(&available))).unwrap();
     (available, journal)
 }
 

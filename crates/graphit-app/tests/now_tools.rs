@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 //! New App surfaces over real Source authentication; subscriber internals have their own receipt.
-use crate::knowledge_ask_server as support;
+use crate::source_fixture as support;
 use graphit_app::{mcp_source::SourceProxy, source_server::SourceServer};
 use graphit_auth::{ExternalEffect, Permission};
 use graphit_core::{

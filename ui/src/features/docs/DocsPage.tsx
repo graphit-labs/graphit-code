@@ -1,11 +1,12 @@
 import { useDeferredValue, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { BookOpen, ChevronLeft, ChevronRight, FileText, MousePointerClick, Search, SearchX } from 'lucide-react'
-import { useCapabilities, useDocHeads, useDocPage, useDocSearch } from '@/api/queries'
+import { BookOpen, ChevronLeft, ChevronRight, FileText, MessageCircleQuestion, MousePointerClick, Search, SearchX } from 'lucide-react'
+import { useDocHeads, useDocPage, useDocSearch, useFeature } from '@/api/queries'
 import type { KnowledgeHead } from '@/api/schemas'
 import { Markdown } from '@/components/markdown'
 import { BackLink } from '@/components/page'
+import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Input } from '@/components/ui/input'
 import { RelativeTime } from '@/components/ui/relative-time'
@@ -14,7 +15,6 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
 import { useIsDesktop } from '@/lib/use-media'
 import { cn } from '@/lib/utils'
-import { AskDocs } from './AskDocs'
 import { DocHealth } from './DocHealth'
 import { domainOf, resolveDocLink } from './paths'
 
@@ -61,9 +61,8 @@ export function DocsPage() {
 function DocIndex({ selected, className }: { selected?: string; className?: string }) {
   const { t } = useTranslation()
   const heads = useDocHeads()
-  const caps = useCapabilities().data
-  // Ask is Broker only; when the default agent cannot run it, the popover says why.
-  const ask = !!caps && (caps.features.ask || (caps.mode === 'broker' && !caps.agent.available))
+  // Questions about the docs go to Live search, which reads them with the rest of the project.
+  const live = useFeature('live')
   const [text, setText] = useState('')
   const query = useDeferredValue(text.trim())
   const search = useDocSearch(query)
@@ -87,7 +86,14 @@ function DocIndex({ selected, className }: { selected?: string; className?: stri
           <Input type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder={t('docs.search')} aria-label={t('docs.search')} className="pl-8" />
         </div>
         <div className="flex flex-wrap gap-2">
-          {ask && <AskDocs />}
+          {live && (
+            <Button asChild variant="secondary" size="sm" className="justify-start">
+              <Link to="/live">
+                <MessageCircleQuestion />
+                {t('docs.openLive')}
+              </Link>
+            </Button>
+          )}
           <DocHealth />
         </div>
       </div>

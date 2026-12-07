@@ -43,8 +43,8 @@ graphit init --agent claude   # see the agent list in agents-integration.md
 
 Run `init --agent <name>` once per agent you use in the project, on any machine: each run adds
 that agent's integration and keeps the others. The first `init` on a machine also sets its
-[default agent](configuration.md#what-lives-where), the one Graphit itself runs for Ask, Live
-search and Dream; the daemon starts without one.
+[default agent](configuration.md#what-lives-where), the one Graphit itself runs for Live search
+and Dream; the daemon starts without one.
 
 Running `init` again is safe: it keeps the identity and repairs the integration. Clones and
 worktrees that share `.graphit/project.json` share one project ID and its data.

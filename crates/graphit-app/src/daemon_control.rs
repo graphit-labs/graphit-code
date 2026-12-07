@@ -54,6 +54,20 @@ pub struct Reply {
     /// The automatic download of the local provider's models, while that provider is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_models: Option<Box<serde_json::Value>>,
+    /// The default agent a daemon started from the configuration read; the CLI restarts the
+    /// daemon when the configuration names another one since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+}
+
+/// The default agent this process's daemon read from the configuration, set once by the CLI
+/// before it starts serving. An embedded daemon has none, and its status names no agent.
+static CONFIGURED_AGENT: std::sync::OnceLock<graphit_hub::NativeBinding> =
+    std::sync::OnceLock::new();
+
+/// Record the agent the daemon of this process read from the configuration.
+pub fn report_configured_agent(agent: graphit_hub::NativeBinding) {
+    let _ = CONFIGURED_AGENT.set(agent);
 }
 
 impl Reply {
@@ -68,6 +82,9 @@ impl Reply {
             ui_url: None,
             problems: Vec::new(),
             local_models: None,
+            agent: CONFIGURED_AGENT
+                .get()
+                .map(|agent| agent.as_str().to_owned()),
         }
     }
 }

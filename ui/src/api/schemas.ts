@@ -39,7 +39,6 @@ export const capabilities = z.object({
   features: z.object({
     hub: z.boolean(),
     live: z.boolean(),
-    ask: z.boolean(),
     dream: z.boolean(),
     status: z.boolean(),
     task_write: z.boolean(),

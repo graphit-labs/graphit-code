@@ -8,20 +8,14 @@ use graphit_app::{
 };
 use graphit_daemon::model_service as model_api;
 #[cfg(target_os = "linux")]
-use knowledge_ask_server as fixture_support;
+use source_fixture as fixture_support;
 #[cfg(target_os = "linux")]
-use knowledge_ask_server as support;
+use source_fixture as support;
 
-#[cfg(target_os = "linux")]
-#[path = "support/agent_fixture.rs"]
-mod agent_fixture;
 #[path = "support/broker_oauth.rs"]
 mod broker_oauth;
 #[path = "support/finite_cli.rs"]
 mod finite_cli;
-#[cfg(target_os = "linux")]
-#[path = "support/knowledge_ask_server.rs"]
-mod knowledge_ask_server;
 #[cfg(target_os = "linux")]
 #[path = "support/knowledge_cli_daemon.rs"]
 mod knowledge_cli_daemon;
@@ -47,6 +41,9 @@ mod rerank_http;
 mod runtime_peer;
 #[path = "support/source_client.rs"]
 mod source_client;
+#[cfg(target_os = "linux")]
+#[path = "support/source_fixture.rs"]
+mod source_fixture;
 
 mod ast_generic_nn_executable;
 mod ast_semantic;
@@ -67,8 +64,6 @@ mod foreground_source;
 mod foreground_tasks;
 mod git_hooks_executable;
 mod help_cli;
-mod knowledge_ask_ingress;
-mod knowledge_ask_stdio;
 mod knowledge_export;
 mod knowledge_retirement;
 mod knowledge_semantic;

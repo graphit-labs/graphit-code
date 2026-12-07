@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 //! Compiled CLI to real Source/Auth/Lance, without an embedding provider.
-use crate::knowledge_ask_server as fixture_support;
 use crate::knowledge_cli_daemon as cli_daemon;
+use crate::source_fixture as fixture_support;
 use graphit_app::foreground_source::ForegroundSource;
 use graphit_auth::{Permission, ProjectSelection};
 use graphit_core::{

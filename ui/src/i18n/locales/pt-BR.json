@@ -627,15 +627,7 @@
     "copyPath": "Copiar caminho do arquivo",
     "updated": "Atualizada",
     "pager": "Página anterior e seguinte",
-    "ask": {
-      "open": "Perguntar à documentação",
-      "question": "Pergunta",
-      "model": "Modelo",
-      "submit": "Perguntar",
-      "thinking_one": "Lendo a documentação… ({{count}} passo)",
-      "thinking_other": "Lendo a documentação… ({{count}} passos)",
-      "sources": "Fontes:"
-    },
+    "openLive": "Perguntar na Busca ao vivo",
     "health": {
       "title": "Saúde da documentação",
       "clean": "Documentação em ordem",

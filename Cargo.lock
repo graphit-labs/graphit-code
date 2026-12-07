@@ -4217,7 +4217,6 @@ dependencies = [
  "graphit-http",
  "graphit-hub",
  "graphit-process",
- "hex",
  "http",
  "llama-cpp-sys-2",
  "secrecy",

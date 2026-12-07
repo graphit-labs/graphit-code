@@ -17,7 +17,7 @@ Find the pages that cover the question, read them, and check what they say again
 | List pages (`view: heads`), lint findings (`lint`) or recent syncs (`log`) | `{{ mcp_tool_knowledge_list }}` |
 | Follow a page's links, or find what links to it | `{{ mcp_tool_references }}` with `kind: "knowledge"` |
 
-`{{ mcp_tool_knowledge_ask }}` answers a question from the pages through a configured model and returns `{answer, sources}`; as an agent, read the pages yourself unless the engineer asks for it. Pages are written with your native file tools and indexed automatically.
+Pages are written with your native file tools and indexed automatically.
 
 ## Examples
 

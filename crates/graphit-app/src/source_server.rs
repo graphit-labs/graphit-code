@@ -61,8 +61,6 @@ pub(crate) mod file_installation;
 mod file_publication;
 pub(crate) mod hub_catalog;
 mod hub_unpublish;
-pub(crate) mod knowledge_ask;
-mod knowledge_conversation;
 mod knowledge_export;
 mod knowledge_live;
 mod knowledge_log;
@@ -191,8 +189,9 @@ struct State {
     hook: Option<Arc<project_hook::HookPolicy>>,
     human_activity: Option<HumanActivitySlot>,
     user_activity: Option<tokio::sync::watch::Sender<Option<std::time::Instant>>>,
-    ask: Option<Arc<crate::agent_service::AgentAvailability>>,
-    /// The current Broker's web MCP resource and conversation clients.
+    /// The default agent that Live search, Dream and agent hooks run.
+    agent: Option<Arc<crate::agent_service::AgentAvailability>>,
+    /// The current Broker's web MCP resource.
     web: mcp_oauth::WebAccessSlot,
     /// Problems reported in Status while the daemon keeps serving.
     problems: std::sync::Mutex<Vec<String>>,
@@ -530,7 +529,7 @@ impl SourceServer {
                 hook: None,
                 human_activity: None,
                 user_activity: None,
-                ask: None,
+                agent: None,
                 web: mcp_oauth::WebAccessSlot::new(policy.content, policy.timeout),
                 problems: Default::default(),
                 graph,
@@ -627,7 +626,7 @@ impl SourceServer {
         }
         state.tasks = Some(tasks);
         if let Some(tasks) = &state.tasks {
-            tasks.attach_ask(state.ask.clone())?;
+            tasks.attach_agent(state.agent.clone())?;
         }
         Ok(())
     }
@@ -776,22 +775,22 @@ impl SourceServer {
         Ok(())
     }
 
-    /// Where the daemon publishes the current Broker's web access (MCP resource and
-    /// conversation clients); it can be replaced while serving.
+    /// Where the daemon publishes the current Broker's web access (its MCP resource); it can
+    /// be replaced while serving.
     pub(crate) fn web_access(&self) -> mcp_oauth::WebAccessSlot {
         self.0.web.clone()
     }
 
-    /// Capture the selected Ask provider once before cloning/serving this handler.
+    /// Capture the default agent once before cloning/serving this handler.
     /// Failed readiness retains the installed owner for observed shutdown.
-    pub async fn attach_ask(
+    pub async fn attach_agent(
         &mut self,
         config: &graphit_core::config::ConfigSnapshot,
         environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
         original: &RequestContext<'_>,
     ) -> io::Result<()> {
         let state = Arc::get_mut(&mut self.0)
-            .ok_or_else(|| io::Error::other("Source Ask must be captured before serving"))?;
+            .ok_or_else(|| io::Error::other("Source agent must be captured before serving"))?;
         original.check()?;
         // `ai.cli` may name another executable for the default agent.
         let configured = config.get::<String>(&graphit_core::config::ConfigKey::new("ai.cli")?)?;
@@ -802,9 +801,9 @@ impl SourceServer {
             // Resolution is installation-scoped. Each admitted operation supplies its own cwd.
             state.policy.installation.root(),
         )?;
-        state.ask = Some(Arc::new(available));
+        state.agent = Some(Arc::new(available));
         if let Some(tasks) = &state.tasks {
-            tasks.attach_ask(state.ask.clone())?;
+            tasks.attach_agent(state.agent.clone())?;
         }
         Ok(())
     }
@@ -818,7 +817,7 @@ impl SourceServer {
             Some(now) => now.shutdown().await,
             None => Ok(()),
         };
-        if let Some(service) = self.0.ask.as_ref().and_then(|ask| ask.service()) {
+        if let Some(service) = self.0.agent.as_ref().and_then(|agent| agent.service()) {
             service.stop();
         }
         let tasks = match &self.0.tasks {
@@ -841,7 +840,7 @@ impl SourceServer {
                 jobs.failure.get_or_insert(error);
             }
         }
-        let ask = match self.0.ask.as_ref().and_then(|ask| ask.service()) {
+        let agent = match self.0.agent.as_ref().and_then(|agent| agent.service()) {
             Some(service) => service.shutdown().await,
             None => Ok(()),
         };
@@ -866,7 +865,7 @@ impl SourceServer {
                 .and(roles)
                 .and(role_tools)
                 .and(tasks);
-            result.and(now).and(ask).and(live)
+            result.and(now).and(agent).and(live)
         }
     }
 
@@ -1474,7 +1473,6 @@ const ADMIN_TOOLS: &[&str] = &[
     "graphit_now",
     "graphit_instances",
     "graphit_session_hook",
-    "graphit_knowledge_conversation",
     "graphit_knowledge_live_history",
 ];
 
@@ -1494,7 +1492,6 @@ impl SourceServer {
             | catalog::DREAM_APPLY
             | catalog::REFERENCES
             | catalog::KNOWLEDGE_LIST => self.0.tasks.is_some(),
-            catalog::KNOWLEDGE_ASK => self.0.ask.is_some(),
             _ => true,
         };
         // Source reads physical files too, so it stays available without AST indexing.
@@ -1539,7 +1536,6 @@ impl SourceServer {
         }
         match name {
             project_hook::TOOL => self.0.hook.is_some(),
-            knowledge_conversation::TOOL => self.0.web.current().conversations.is_some(),
             "graphit_now" | "graphit_instances" => false,
             record_tools::INDEX_STATUS | record_tools::INDEX_RUN => self.0.tasks.is_some(),
             _ => true,
@@ -1619,7 +1615,7 @@ impl ServerHandler for SourceServer {
             Err(_) => info,
         }
     }
-    /// The Live search, Ask and Dream jobs, for a connected agent to do itself.
+    /// The Live search and Dream jobs, for a connected agent to do itself.
     async fn list_prompts(
         &self,
         _: Option<rmcp::model::PaginatedRequestParams>,
@@ -1816,9 +1812,6 @@ impl SourceServer {
         if call.name == project_hook::TOOL {
             return Ok(project_hook::call(self, call, context).await.into());
         }
-        if call.name == knowledge_ask::TOOL {
-            return Ok(knowledge_ask::call(self, call, context).await.into());
-        }
         if call.name == knowledge_log::TOOL {
             return Ok(knowledge_log::call(self, call, context).await.into());
         }
@@ -1856,11 +1849,6 @@ impl SourceServer {
             )
             .await
             .into());
-        }
-        if call.name == knowledge_conversation::TOOL {
-            return Ok(knowledge_conversation::call(self, call, context)
-                .await
-                .into());
         }
         if call.name != TOOL {
             return Err(ErrorData::new(
@@ -1974,7 +1962,7 @@ impl ServerHandler for Handlers {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/knowledge_ask_server.rs"]
+#[path = "../tests/support/source_fixture.rs"]
 pub(crate) mod test_fixture;
 #[cfg(test)]
 use crate::native_install_http::NativeInstallPolicy;
@@ -2071,11 +2059,18 @@ mod tests {
         )
         .unwrap();
         server
-            .attach_ask(&config, vec![("PATH".into(), "bin".into())], &original)
+            .attach_agent(&config, vec![("PATH".into(), "bin".into())], &original)
             .await
             .unwrap();
         assert_eq!(
-            server.0.ask.as_ref().unwrap().service().unwrap().program(),
+            server
+                .0
+                .agent
+                .as_ref()
+                .unwrap()
+                .service()
+                .unwrap()
+                .program(),
             program
         );
         assert!(server.0.tasks.is_some());

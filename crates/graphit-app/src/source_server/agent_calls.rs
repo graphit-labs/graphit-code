@@ -447,20 +447,6 @@ impl SourceServer {
                     Some(_) => Err(Ok("invalid_view")),
                 }
             }
-            catalog::KNOWLEDGE_ASK => {
-                move_key(&mut args, &mut out, "question", "query");
-                move_key(&mut args, &mut out, "model", "model");
-                match args.remove("slugs") {
-                    Some(slugs) => {
-                        out.insert("selected_slugs".into(), slugs);
-                    }
-                    None => {
-                        out.insert("retrieval".into(), json!({"mode":"fts","top_k":5}));
-                    }
-                }
-                selected.flat(&mut out, false).map_err(Ok)?;
-                legacy(self.legacy(knowledge_ask::TOOL, out, context).await)
-            }
             catalog::MEMORY_SEARCH
             | catalog::MEMORY_GET
             | catalog::MEMORY_SAVE

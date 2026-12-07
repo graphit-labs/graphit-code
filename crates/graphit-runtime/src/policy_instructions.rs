@@ -167,16 +167,14 @@ pub fn policy_prompt(prompt: PolicyPrompt) -> PolicyTemplateSet {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FeatureJob {
     LiveSearch,
-    AskDocs,
     Dream,
 }
 impl FeatureJob {
-    pub const ALL: [Self; 3] = [Self::LiveSearch, Self::AskDocs, Self::Dream];
+    pub const ALL: [Self; 2] = [Self::LiveSearch, Self::Dream];
     /// The job's template name and MCP prompt name.
     pub const fn name(self) -> &'static str {
         match self {
             Self::LiveSearch => "live-search",
-            Self::AskDocs => "ask-docs",
             Self::Dream => "dream",
         }
     }
@@ -184,7 +182,7 @@ impl FeatureJob {
 /// How the agent receives a feature job.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FeatureTransport {
-    /// An agent CLI Graphit starts (Live, Ask, Dream in the daemon).
+    /// An agent CLI Graphit starts (Live and Dream in the daemon).
     Cli,
     /// An MCP prompt for an agent already connected, which does the job with Graphit's tools.
     Mcp,
@@ -196,14 +194,12 @@ pub fn feature_prompt(transport: FeatureTransport) -> PolicyTemplateSet {
             "features/cli.md",
             None,
             "features/live-search.md",
-            "features/ask-docs.md",
             "features/dream.md"
         ),
         FeatureTransport::Mcp => policy_set!(
             "features/mcp.md",
             None,
             "features/live-search.md",
-            "features/ask-docs.md",
             "features/dream.md"
         ),
     }

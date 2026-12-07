@@ -401,7 +401,6 @@ pub(crate) async fn read<'a>(
                     limits,
                     preview: preview_limits(policy.content)?,
                 },
-                false,
             )
             .await?;
             match result {
@@ -635,7 +634,6 @@ pub(crate) async fn query_vector_capture(
     service: &graphit_auth::Service,
     rpc_timeout: std::time::Duration,
     options: crate::knowledge_semantic::KnowledgeSemanticSearchOptions<'_>,
-    select_pages: bool,
 ) -> Result<
     Option<crate::knowledge_semantic::KnowledgeSearchExecution>,
     crate::knowledge_semantic::KnowledgeSemanticError,
@@ -660,7 +658,6 @@ pub(crate) async fn query_vector_capture(
                 .await
                 .map(|output| output.vectors)
         },
-        select_pages,
     )
     .await
 }
@@ -936,11 +933,8 @@ fn embedding_response(
     }
 }
 
-/// A missing model preserves the Source/NN generations actually captured by the SDK.
+/// A search answered without a model: the lexical page when one could be read.
 pub(crate) struct WithoutModelPage {
-    pub(crate) generation: KnowledgeGeneration,
-    pub(crate) semantic_generation:
-        Option<graphit_data::knowledge_embeddings::KnowledgeEmbeddingGeneration>,
     pub(crate) lexical: Option<KnowledgeSearchPage>,
     pub(crate) empty: bool,
 }
@@ -1043,228 +1037,5 @@ pub(crate) async fn query_without_model_capture(
         None
     };
     original.check().map_err(KnowledgeIndexError::from)?;
-    Ok(Some((
-        WithoutModelPage {
-            generation: corpus.source_generation().clone(),
-            semantic_generation: corpus.semantic_generation(),
-            lexical,
-            empty,
-        },
-        corpus,
-    )))
-}
-
-/// The existing execution attachment and caller-specific service selection.
-pub(crate) struct QuestionModel<'a, 'lease> {
-    pub(crate) resources: &'a crate::foreground_memory_jobs::MemoryJobResources,
-    pub(crate) service: &'lease graphit_auth::Service,
-    pub(crate) rpc_timeout: std::time::Duration,
-}
-pub(crate) struct QuestionSearch {
-    pub(crate) observation: serde_json::Value,
-    pub(crate) selected: Option<graphit_data::knowledge_search::KnowledgeSelectedDocuments>,
-}
-fn question_search_error(
-    error: KnowledgeSearchError,
-) -> crate::knowledge_semantic::KnowledgeSemanticError {
-    crate::knowledge_semantic::KnowledgeSemanticError::Search(Box::new(error))
-}
-fn question_observation(
-    view: PageView<'_>,
-    selection: &[String],
-    generation: &KnowledgeGeneration,
-    semantic: Option<&graphit_data::knowledge_embeddings::KnowledgeEmbeddingGeneration>,
-) -> serde_json::Value {
-    serde_json::json!({
-        "state": view.state,
-        "reason": view.reason,
-        "total": view.total,
-        "generation": generation,
-        "semantic_generation": semantic.map(|g| serde_json::json!({
-            "version": g.version,
-        })),
-        "selected_slugs": selection,
-    })
-}
-/// Retrieval keeps only ranked identifiers until the same pin reads selected bodies.
-pub(crate) async fn retrieve_question(
-    request: &graphit_hub::policy::RequestContext<'_>,
-    read: &Principal,
-    text: &str,
-    retrieval: &super::ask::Retrieval,
-    limits: KnowledgeSearchLimits,
-    preview: MarkdownPreviewLimits,
-    model: Option<QuestionModel<'_, '_>>,
-) -> Result<QuestionSearch, crate::knowledge_semantic::KnowledgeSemanticError> {
-    let original = request.snapshot();
-    let query = KnowledgeLexicalQuery {
-        text,
-        top_k: retrieval.top_k.get(),
-        page_size: NonZeroUsize::new(retrieval.top_k.get().min(100)).expect("nonzero selection"),
-        cursor: None,
-        caller_binding: "knowledge_question",
-        preview: false,
-    };
-    let absent = || QuestionSearch {
-        observation: serde_json::json!({"state":"no_corpus","selected_slugs":[]}),
-        selected: None,
-    };
-    if retrieval.mode == Mode::Fts {
-        let capture = match graphit_data::knowledge_search::capture_native_knowledge_search(
-            original,
-            read,
-            limits.read,
-        )
-        .await
-        .map_err(question_search_error)?
-        {
-            KnowledgeSearchRead::NoCorpus => return Ok(absent()),
-            KnowledgeSearchRead::Published(capture) => capture,
-        };
-        let mut page = graphit_knowledge::search::query_native_knowledge_search(
-            original, read, &capture, query, limits, preview,
-        )
-        .await
-        .map_err(question_search_error)?;
-        let mut selection: Vec<_> = std::mem::take(&mut page.hits)
-            .into_iter()
-            .map(|hit| hit.slug)
-            .collect();
-        while let Some(cursor) = page.next_cursor.take() {
-            let mut next_query = query;
-            next_query.cursor = Some(&cursor);
-            let next = graphit_knowledge::search::query_native_knowledge_search(
-                original, read, &capture, next_query, limits, preview,
-            )
-            .await
-            .map_err(question_search_error)?;
-            selection.extend(next.hits.into_iter().map(|hit| hit.slug));
-            page.next_cursor = next.next_cursor;
-        }
-        let observation =
-            question_observation(PageView::from(&page), &selection, &page.generation, None);
-        let selected = if selection.is_empty() {
-            None
-        } else {
-            let slugs: Vec<_> = selection.iter().map(String::as_str).collect();
-            Some(
-                capture
-                    .read_selected_documents(original, read, &slugs)
-                    .await
-                    .map_err(question_search_error)?,
-            )
-        };
-        return Ok(QuestionSearch {
-            observation,
-            selected,
-        });
-    }
-    if let Some(QuestionModel {
-        resources,
-        service,
-        rpc_timeout,
-    }) = model
-    {
-        let result = query_vector_capture(
-            resources,
-            request,
-            read,
-            service,
-            rpc_timeout,
-            crate::knowledge_semantic::KnowledgeSemanticSearchOptions {
-                page: query,
-                mode: match retrieval.mode {
-                    Mode::Semantic => {
-                        graphit_data::knowledge_search::KnowledgeVectorSearchMode::Semantic
-                    }
-                    Mode::Hybrid => {
-                        graphit_data::knowledge_search::KnowledgeVectorSearchMode::Hybrid
-                    }
-                    Mode::Fts => unreachable!("lexical handled above"),
-                },
-                metric: retrieval.metric.unwrap_or_default().native(),
-                limits,
-                preview,
-            },
-            true,
-        )
-        .await?;
-        let Some(crate::knowledge_semantic::KnowledgeSearchExecution {
-            page,
-            corpus: capture,
-            selected_slugs: selection,
-        }) = result
-        else {
-            return Ok(absent());
-        };
-        let observation = question_observation(
-            PageView::from(&page),
-            &selection,
-            &page.generation,
-            page.semantic_generation.as_ref(),
-        );
-        let selected = if selection.is_empty() {
-            None
-        } else {
-            let slugs: Vec<_> = selection.iter().map(String::as_str).collect();
-            Some(
-                capture
-                    .read_selected_documents(original, read, &slugs)
-                    .await
-                    .map_err(question_search_error)?,
-            )
-        };
-        return Ok(QuestionSearch {
-            observation,
-            selected,
-        });
-    }
-    let Some((mut page, capture)) =
-        query_without_model_capture(original, read, query, retrieval.mode, limits, preview)
-            .await
-            .map_err(question_search_error)?
-    else {
-        return Ok(absent());
-    };
-    let mut selection = Vec::new();
-    if let Some(lexical) = &mut page.lexical {
-        selection.extend(
-            std::mem::take(&mut lexical.hits)
-                .into_iter()
-                .map(|hit| hit.slug),
-        );
-        while let Some(cursor) = lexical.next_cursor.take() {
-            let mut next_query = query;
-            next_query.cursor = Some(&cursor);
-            let next = graphit_knowledge::search::query_native_knowledge_embedding_source_search(
-                original, read, &capture, next_query, limits, preview,
-            )
-            .await
-            .map_err(question_search_error)?;
-            selection.extend(next.hits.into_iter().map(|hit| hit.slug));
-            lexical.next_cursor = next.next_cursor;
-        }
-    }
-    let generation = page.generation.clone();
-    let semantic = page.semantic_generation.clone();
-    let outcome = SearchOutcome::WithoutModel(Some(page));
-    let ReadView::Page(view) = outcome.view() else {
-        unreachable!("captured a publication")
-    };
-    let observation = question_observation(view, &selection, &generation, semantic.as_ref());
-    let selected = if selection.is_empty() {
-        None
-    } else {
-        let slugs: Vec<_> = selection.iter().map(String::as_str).collect();
-        Some(
-            capture
-                .read_selected_documents(original, read, &slugs)
-                .await
-                .map_err(question_search_error)?,
-        )
-    };
-    Ok(QuestionSearch {
-        observation,
-        selected,
-    })
+    Ok(Some((WithoutModelPage { lexical, empty }, corpus)))
 }

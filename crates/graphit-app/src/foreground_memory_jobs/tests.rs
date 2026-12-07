@@ -947,7 +947,7 @@ pub(crate) async fn browser_search_fixture_configured(
 async fn browser_search_fixture_with_imports(
     browser: Option<&str>,
     imported_knowledge: bool,
-    knowledge_conversations: bool,
+    live_search: bool,
 ) -> (
     Fixture,
     ForegroundSource,
@@ -958,7 +958,7 @@ async fn browser_search_fixture_with_imports(
     browser_search_fixture_with_services(
         browser,
         imported_knowledge,
-        knowledge_conversations,
+        live_search,
         false,
         true,
         false,
@@ -980,7 +980,7 @@ pub(crate) async fn browser_syntax_fixture() -> (
 async fn browser_search_fixture_with_services(
     browser: Option<&str>,
     imported_knowledge: bool,
-    knowledge_conversations: bool,
+    live_search: bool,
     rerank: bool,
     embedding: bool,
     native: bool,
@@ -997,7 +997,7 @@ async fn browser_search_fixture_with_services(
     // the model peer started from the local provider stays attached, so a Broker session can be
     // shown never to use it.
     if let Some(endpoint) = browser {
-        fixture.browser_settings(endpoint, knowledge_conversations);
+        fixture.browser_settings(endpoint, live_search);
     }
     if embedding {
         if native {
@@ -1027,7 +1027,7 @@ async fn browser_search_fixture_with_services(
     // The Web fixture configures the Broker again, replacing it, and the model peer started
     // from the local provider stays attached: a Broker session must never use it.
     if let Some(endpoint) = browser {
-        fixture.configure_browser(endpoint, knowledge_conversations);
+        fixture.configure_browser(endpoint, live_search);
     }
     let mut foreground = ForegroundSource::start_with_inventory(
         &fixture.installation,
@@ -1217,7 +1217,7 @@ pub(crate) async fn live_ast_search_fixture(
 }
 async fn browser_ast_search_fixture_configured(
     browser: Option<&str>,
-    knowledge_conversations: bool,
+    live_search: bool,
 ) -> (
     Fixture,
     ForegroundSource,
@@ -1226,12 +1226,8 @@ async fn browser_ast_search_fixture_configured(
     String,
     (ProjectPaths, ProjectId, VersionContext),
 ) {
-    let (fixture, mut foreground, tasks, raw, _) = browser_search_fixture_with_imports(
-        browser,
-        knowledge_conversations,
-        knowledge_conversations,
-    )
-    .await;
+    let (fixture, mut foreground, tasks, raw, _) =
+        browser_search_fixture_with_imports(browser, live_search, live_search).await;
     let resources = foreground
         .memory_job_resources
         .upgrade()
@@ -1614,7 +1610,7 @@ impl Fixture {
         .unwrap();
         self.policy = HubResourcePolicy::resolve(&self.config).unwrap();
     }
-    fn browser_settings(&mut self, endpoint: &str, knowledge_conversations: bool) {
+    fn browser_settings(&mut self, endpoint: &str, live_search: bool) {
         let _ = endpoint;
         self.config = ConfigSnapshot::new(
             self.installation.brand(),
@@ -1630,7 +1626,7 @@ impl Fixture {
                         ConfigKey::new("task.browser").unwrap(),
                         json!({
                             "allow_loopback_http":true,
-                            "knowledge_conversations":knowledge_conversations,
+                            "live_search":live_search,
                         }),
                     ),
                 ],
@@ -1678,7 +1674,7 @@ impl Fixture {
             .unwrap();
         assert_eq!(outcome, graphit_auth::store::AuthPublicationEffect::Applied);
     }
-    fn configure_browser(&mut self, endpoint: &str, knowledge_conversations: bool) {
+    fn configure_browser(&mut self, endpoint: &str, live_search: bool) {
         {
             let cancellation = Cancellation::default();
             let request = self
@@ -1720,7 +1716,7 @@ impl Fixture {
                     ProviderConfig {
                         kind: ProviderKind::Broker(BrokerService {
                             endpoint: endpoint.into(),
-                            mcp_resource: knowledge_conversations.then(|| {
+                            mcp_resource: live_search.then(|| {
                                 crate::task_server::browser::user_memory_fixture::RESOURCE
                                     .to_owned()
                             }),
@@ -1744,7 +1740,7 @@ impl Fixture {
             publication,
             graphit_auth::store::AuthPublicationEffect::Applied
         );
-        self.browser_settings(endpoint, knowledge_conversations);
+        self.browser_settings(endpoint, live_search);
     }
     fn new() -> Self {
         Self::with_services(true, false)
@@ -2490,7 +2486,7 @@ pub(crate) async fn browser_knowledge_search_fixture() -> (
 pub(crate) async fn knowledge_cpu_search_fixture(
     imported: bool,
     browser: Option<&str>,
-    knowledge_conversations: bool,
+    live_search: bool,
 ) -> (
     Fixture,
     ForegroundSource,
@@ -2499,20 +2495,13 @@ pub(crate) async fn knowledge_cpu_search_fixture(
     String,
     (ProjectPaths, ProjectId, VersionContext),
 ) {
-    knowledge_cpu_search_fixture_configured(
-        imported,
-        browser,
-        knowledge_conversations,
-        false,
-        false,
-    )
-    .await
+    knowledge_cpu_search_fixture_configured(imported, browser, live_search, false, false).await
 }
 
 async fn knowledge_cpu_search_fixture_configured(
     imported: bool,
     browser: Option<&str>,
-    knowledge_conversations: bool,
+    live_search: bool,
     rerank: bool,
     native: bool,
 ) -> (
@@ -2536,15 +2525,9 @@ async fn knowledge_cpu_search_fixture_configured(
         knowledge_index::KnowledgeIndexWriteLimits,
     };
     use sha2::{Digest, Sha256};
-    let (fixture, mut foreground, tasks, raw, _) = browser_search_fixture_with_services(
-        browser,
-        imported,
-        knowledge_conversations,
-        rerank,
-        true,
-        native,
-    )
-    .await;
+    let (fixture, mut foreground, tasks, raw, _) =
+        browser_search_fixture_with_services(browser, imported, live_search, rerank, true, native)
+            .await;
     let resources = foreground
         .memory_job_resources
         .upgrade()
@@ -2698,7 +2681,7 @@ pub(crate) async fn live_imported_knowledge_cpu_search_fixture(
 
 async fn imported_knowledge_cpu_search_fixture_with_live(
     browser: Option<&str>,
-    knowledge_conversations: bool,
+    live_search: bool,
 ) -> (
     Fixture,
     ForegroundSource,
@@ -2725,7 +2708,7 @@ async fn imported_knowledge_cpu_search_fixture_with_live(
         },
     };
     let (fixture, foreground, tasks, source, raw, selected) =
-        knowledge_cpu_search_fixture(true, browser, knowledge_conversations).await;
+        knowledge_cpu_search_fixture(true, browser, live_search).await;
     let pair = {
         let cancel = Cancellation::default();
         let request = fixture

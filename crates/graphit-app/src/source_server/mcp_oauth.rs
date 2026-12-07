@@ -56,12 +56,11 @@ pub(crate) struct BrokerCaller {
     pub oauth: McpOAuth,
 }
 
-/// The web access of the installation's current Broker: the public MCP resource and the
-/// Knowledge conversation clients. Empty without a Broker.
+/// The web access of the installation's current Broker: its public MCP resource. Empty
+/// without a Broker.
 #[derive(Clone, Default)]
 pub(crate) struct WebAccess {
     pub mcp_oauth: Option<McpOAuth>,
-    pub conversations: Option<Arc<crate::knowledge_conversation::ConversationAccess>>,
 }
 
 /// Where the daemon publishes the current [`WebAccess`]; each request reads it once.
@@ -105,19 +104,8 @@ impl WebAccessSlot {
         )
     }
     /// Replace the current web access; callers of the previous one are refused from now on.
-    pub(crate) fn publish(&self, access: WebAccess) -> io::Result<()> {
-        if let Some(conversations) = &access.conversations {
-            let providers = &conversations.providers;
-            if providers.is_empty()
-                || providers.iter().enumerate().any(|(i, (name, _))| {
-                    name.is_empty() || providers[..i].iter().any(|(previous, _)| previous == name)
-                })
-            {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-        }
+    pub(crate) fn publish(&self, access: WebAccess) {
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = access;
-        Ok(())
     }
 }
 
@@ -398,11 +386,7 @@ mod tests {
     }
     fn slot(oauth: Option<McpOAuth>) -> WebAccessSlot {
         let slot = WebAccessSlot::new(content(), Duration::from_secs(5));
-        slot.publish(WebAccess {
-            mcp_oauth: oauth,
-            ..WebAccess::default()
-        })
-        .unwrap();
+        slot.publish(WebAccess { mcp_oauth: oauth });
         slot
     }
     fn app_with(slot: &WebAccessSlot) -> Router {
@@ -520,9 +504,7 @@ mod tests {
         // fresh challenge, the metadata names the new Broker, and its tokens are accepted.
         slot.publish(WebAccess {
             mcp_oauth: Some(second.oauth()),
-            ..WebAccess::default()
-        })
-        .unwrap();
+        });
         let (status, challenge, _) = send(&app, mcp(Some(&old), None)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(challenge.unwrap().contains("error=\"invalid_token\""));
@@ -535,7 +517,7 @@ mod tests {
 
         // The provider becomes local: no Broker resource, no metadata, and /mcp is left to
         // the native credentials.
-        slot.publish(WebAccess::default()).unwrap();
+        slot.publish(WebAccess::default());
         assert_eq!(metadata().await.0, StatusCode::NOT_FOUND);
         let (status, challenge, _) = send(&app, mcp(Some(&old), None)).await;
         assert_eq!((status, challenge), (StatusCode::OK, None));

@@ -45,8 +45,10 @@ use tower::ServiceExt;
 struct BrowserConfig {
     #[serde(default)]
     public_origin: Option<String>,
+    /// Let web users run Live search: it reads the project's Knowledge and keeps their Live
+    /// history.
     #[serde(default)]
-    knowledge_conversations: bool,
+    live_search: bool,
     #[serde(default)]
     allow_loopback_http: bool,
     #[serde(default = "login_default")]
@@ -108,14 +110,12 @@ pub(crate) fn task_policy(
 pub(crate) struct ForegroundTaskConfig {
     config: BrowserConfig,
     browser: BrowserPolicy,
-    task: TaskPolicy,
-    conversation_artifacts: graphit_core::artifact_store::ArtifactLimits,
     network: NetworkLimits,
     verifier: VerifierLimits,
 }
 impl ForegroundTaskConfig {
-    pub(crate) fn knowledge_conversations(&self) -> bool {
-        self.config.knowledge_conversations
+    pub(crate) fn live_search(&self) -> bool {
+        self.config.live_search
     }
     /// The web sign-in settings: `task.browser` when it is set, otherwise the defaults. They
     /// apply to whichever Broker the installation has.
@@ -209,8 +209,6 @@ impl ForegroundTaskConfig {
         Ok(Self {
             config,
             browser,
-            task,
-            conversation_artifacts: hub.artifacts(),
             network,
             verifier,
         })
@@ -255,8 +253,6 @@ pub(crate) struct ForegroundTasks {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     sources: std::sync::OnceLock<crate::source_server::SourceServer>,
     current: Arc<RwLock<Option<WebSignIn>>>,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    conversation_limits: graphit_ai::knowledge_conversation::ConversationLimits,
 }
 impl ForegroundTasks {
     /// Starts with the web sign-in of the Broker configured now; an invalid one fails the start.
@@ -270,18 +266,6 @@ impl ForegroundTasks {
         original: &SnapshotContext,
     ) -> io::Result<Self> {
         original.check()?;
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let conversation_limits = graphit_ai::knowledge_conversation::ConversationLimits {
-            artifacts: captured.conversation_artifacts,
-            record_bytes: NonZeroUsize::new(captured.task.content.max_input_bytes)
-                .ok_or_else(|| invalid("conversation input limit"))?,
-            field_bytes: NonZeroUsize::new(captured.task.content.max_scalar_bytes)
-                .ok_or_else(|| invalid("conversation scalar limit"))?,
-            sources: NonZeroUsize::new(captured.task.content.max_collection_entries)
-                .ok_or_else(|| invalid("conversation sources limit"))?,
-            list_records: NonZeroUsize::new(captured.task.content.max_collection_entries)
-                .ok_or_else(|| invalid("conversation list limit"))?,
-        };
         let origin = captured
             .config
             .public_origin
@@ -307,8 +291,6 @@ impl ForegroundTasks {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             sources: std::sync::OnceLock::new(),
             current: Arc::default(),
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            conversation_limits,
         };
         let (_, selected) = this.select();
         selected?;
@@ -326,9 +308,9 @@ impl ForegroundTasks {
             .mcp_resource
             .as_deref()
             .filter(|resource| !resource.trim().is_empty());
-        if config.knowledge_conversations && resource.is_none() {
+        if config.live_search && resource.is_none() {
             return Err(invalid(
-                "task.browser conversations require a configured Broker MCP resource",
+                "task.browser live_search requires a configured Broker MCP resource",
             ));
         }
         let network = || ClientPolicy {
@@ -376,16 +358,6 @@ impl ForegroundTasks {
                 )
             })
             .transpose()?;
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let conversations = config.knowledge_conversations.then(|| {
-            Arc::new(crate::knowledge_conversation::ConversationAccess {
-                providers: providers.clone(),
-                backend: Arc::clone(&backend),
-                limits: self.conversation_limits,
-            })
-        });
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        let conversations = None;
         let browser = BrowserAuth::new(
             providers,
             &self.origin,
@@ -409,13 +381,7 @@ impl ForegroundTasks {
         {
             web.router = self.web_router(&web);
         }
-        Ok((
-            web,
-            WebAccess {
-                mcp_oauth,
-                conversations,
-            },
-        ))
+        Ok((web, WebAccess { mcp_oauth }))
     }
 
     /// Select the web sign-in of the Broker configured now, when it is not the current one,
@@ -444,7 +410,7 @@ impl ForegroundTasks {
             None => (None, WebAccess::default(), Ok(())),
         };
         let replaced = std::mem::replace(&mut *current, next).map(|web| web.browser);
-        let result = result.and(self.web.publish(access));
+        self.web.publish(access);
         (replaced, result)
     }
 
@@ -568,23 +534,23 @@ impl ForegroundTasks {
 mod tests;
 
 #[cfg(test)]
-mod conversation_optin_tests {
+mod live_search_optin_tests {
     use super::*;
     #[test]
-    fn conversation_optin_is_false_unless_literal_bool_true() {
+    fn live_search_optin_is_false_unless_literal_bool_true() {
         let base = serde_json::json!({"public_origin":"https://graphit.example"});
         assert!(
             !serde_json::from_value::<BrowserConfig>(base.clone())
                 .unwrap()
-                .knowledge_conversations
+                .live_search
         );
         for value in [serde_json::json!(false), serde_json::json!(true)] {
             let mut input = base.clone();
-            input["knowledge_conversations"] = value.clone();
+            input["live_search"] = value.clone();
             assert_eq!(
                 serde_json::from_value::<BrowserConfig>(input)
                     .unwrap()
-                    .knowledge_conversations,
+                    .live_search,
                 value.as_bool().unwrap()
             );
         }
@@ -595,7 +561,7 @@ mod conversation_optin_tests {
             serde_json::json!([]),
         ] {
             let mut input = base.clone();
-            input["knowledge_conversations"] = value;
+            input["live_search"] = value;
             assert!(serde_json::from_value::<BrowserConfig>(input).is_err());
         }
     }

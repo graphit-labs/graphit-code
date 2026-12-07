@@ -100,14 +100,14 @@ pub(crate) fn failure(error: Failure) -> Box<Response> {
 /// The configured agent, whether Live can drive it, and its models (listed once per daemon).
 async fn binding(
     binding: NativeBinding,
-    ask: Option<&AgentAvailability>,
+    available: Option<&AgentAvailability>,
     cwd: &std::path::Path,
 ) -> Binding {
-    let agent = match ask {
-        Some(ask) if ask.info().binding == binding => ask.info(),
+    let agent = match available {
+        Some(available) if available.info().binding == binding => available.info(),
         Some(_) | None => AgentAvailability::Unavailable(Unavailable::NotInstalled(binding)).info(),
     };
-    let models = match ask.and_then(AgentAvailability::service) {
+    let models = match available.and_then(AgentAvailability::service) {
         Some(service) if agent.available => service.models(cwd).await.unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -258,12 +258,12 @@ pub(crate) async fn read(
     if choices.len() > resources.policy.content.max_collection_entries {
         return Err(failure(Failure::Invalid("response_limit")));
     }
-    let ask = tasks
-        .ask()
+    let agent = tasks
+        .agent()
         .map_err(|error| failure(Failure::Physical(error)))?;
     let capability = binding(
         resources.policy.binding,
-        ask.as_deref(),
+        agent.as_deref(),
         &std::env::temp_dir(),
     )
     .await;
@@ -533,17 +533,17 @@ mod tests {
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let path = vec![("PATH".into(), directory.path().as_os_str().to_owned())];
-        let ask =
+        let available =
             AgentAvailability::capture(NativeBinding::KiroV3, None, path.clone(), directory.path())
                 .unwrap();
         let empty = tempfile::tempdir().unwrap();
         assert!(
-            binding(NativeBinding::KiroV3, Some(&ask), empty.path())
+            binding(NativeBinding::KiroV3, Some(&available), empty.path())
                 .await
                 .agent
                 .available
         );
-        let other = binding(NativeBinding::Codex, Some(&ask), empty.path()).await;
+        let other = binding(NativeBinding::Codex, Some(&available), empty.path()).await;
         assert!(!other.agent.available);
         assert_eq!(other.agent.unavailable, Some("agent_not_installed"));
         assert!(

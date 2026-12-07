@@ -108,7 +108,6 @@ pub(crate) const AST_NEIGHBORHOOD: &str = "ast_neighborhood";
 pub(crate) const KNOWLEDGE_SEARCH: &str = "knowledge_search";
 pub(crate) const KNOWLEDGE_GET: &str = "knowledge_get";
 pub(crate) const KNOWLEDGE_LIST: &str = "knowledge_list";
-pub(crate) const KNOWLEDGE_ASK: &str = "knowledge_ask";
 pub(crate) const MEMORY_SEARCH: &str = "memory_search";
 pub(crate) const MEMORY_GET: &str = "memory_get";
 pub(crate) const MEMORY_SAVE: &str = "memory_save";
@@ -205,15 +204,6 @@ pub(crate) static ENTRIES: &[Entry] = &[
         parse: parse::<input::KnowledgeList>,
         description: "List Knowledge pages (heads), lint findings or the sync log.",
         surfaces: ALL,
-    },
-    Entry {
-        name: KNOWLEDGE_ASK,
-        need: Need::Read(Module::Knowledge),
-        read_only: true,
-        schema: schema::<input::KnowledgeAsk>,
-        parse: parse::<input::KnowledgeAsk>,
-        description: "Answer a question from Knowledge pages.",
-        surfaces: ROOT,
     },
     Entry {
         name: MEMORY_SEARCH,
@@ -656,17 +646,6 @@ pub(crate) mod input {
     pub(crate) struct DreamApply {
         /// Each `{"action":"fold",…}` or `{"action":"delete",…}` of the `dream` prompt's schema.
         pub actions: Vec<serde_json::Value>,
-        pub project: Project,
-    }
-    #[derive(Deserialize, JsonSchema)]
-    #[schemars(crate = "rmcp::schemars")]
-    #[serde(deny_unknown_fields)]
-    pub(crate) struct KnowledgeAsk {
-        pub question: String,
-        /// A model the default agent lists; omitted: the agent's own default.
-        #[serde(default)]
-        pub model: String,
-        pub slugs: Option<Vec<String>>,
         pub project: Project,
     }
     #[derive(Deserialize, JsonSchema)]
@@ -1153,7 +1132,6 @@ mod tests {
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
-                "knowledge_ask",
                 "memory_search",
                 "memory_get",
                 "memory_save",

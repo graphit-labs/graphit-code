@@ -1,4 +1,4 @@
-//! The user's default agent, driven headless for Ask, Live, Dream and role runs.
+//! The user's default agent, driven headless for Live, Dream, agent hooks and role runs.
 //!
 //! The agent is the one `graphit init --agent` configured (`agent`); `ai.cli` may name a
 //! different executable for it. When that agent cannot run headless, or is not installed,
@@ -74,7 +74,7 @@ pub(crate) struct AgentInfo {
     pub unavailable: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Agents that can run Live, Ask and Dream, for the message.
+    /// Agents that can run Live and Dream, for the message.
     pub drivable: Vec<NativeBinding>,
 }
 
@@ -200,6 +200,7 @@ impl AgentService {
     pub fn binding(&self) -> NativeBinding {
         self.binding
     }
+    #[cfg(test)]
     pub fn program(&self) -> &Path {
         &self.program
     }

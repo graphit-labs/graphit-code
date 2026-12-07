@@ -651,45 +651,6 @@
       }
     },
     {
-      "name": "graphit_knowledge_ask",
-      "description": "Answer a question from Knowledge pages.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "required": [
-          "question"
-        ],
-        "type": "object",
-        "properties": {
-          "question": {
-            "type": "string"
-          },
-          "model": {
-            "description": "A model the default agent lists; omitted: the agent's own default.",
-            "type": "string",
-            "default": ""
-          },
-          "slugs": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            }
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "annotations": {
-        "readOnlyHint": true
-      }
-    },
-    {
       "name": "graphit_memory_search",
       "description": "Search memories by text, or list them with filters when text is omitted.",
       "inputSchema": {

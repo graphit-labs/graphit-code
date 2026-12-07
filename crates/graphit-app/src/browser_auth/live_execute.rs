@@ -141,7 +141,7 @@ async fn mutation(
         }
     };
     let queued = tokio::select! {
-        result = routes.tasks.retain_browser_ask(work) => result,
+        result = routes.tasks.retain_browser_job(work) => result,
         () = shared.stop.cancelled() => return Failure::Unavailable.into_response(),
         () = policy.2.cancelled() => return Failure::Unavailable.into_response(),
         () = entry.cancelled.cancelled() => return Failure::Unauthorized.into_response(),

@@ -42,10 +42,6 @@ it. The full input schemas are generated into
 | `graphit_knowledge_search` | search wiki pages | `query`, `mode?` (`fts` default, `semantic`, `hybrid`) |
 | `graphit_knowledge_get` | read one page | `slug` or `path` (source path), `lines?` |
 | `graphit_knowledge_list` | list pages, lint findings or the change log | `view?` (`heads` default, `lint`, `log`) |
-| `graphit_knowledge_ask` | answer a question from the pages; returns `{answer, sources}` | `question`, `model`, `slugs?` (default: top 5 lexical matches) |
-
-`graphit_knowledge_ask` is listed only when an agent CLI for Ask is available (`ai.cli` or the
-selected agent).
 
 ## Memory
 

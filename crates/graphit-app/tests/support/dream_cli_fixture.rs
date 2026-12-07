@@ -37,9 +37,6 @@ fn run() -> Result<u8, Box<dyn std::error::Error>> {
     if env::var("DREAM_FIXTURE_MODE").as_deref() == Ok("browser_question") {
         return browser_question();
     }
-    if env::var("DREAM_FIXTURE_MODE").as_deref() == Ok("browser_ask") {
-        return browser_ask(&args);
-    }
     // The generic Codex driver: read-only, no Graphit MCP for Dream, prompt on stdin.
     assert_eq!(
         args,
@@ -217,71 +214,6 @@ fn codex_answer(stdout: &mut impl Write, answer: &str) -> io::Result<()> {
         stdout.flush()?;
     }
     Ok(())
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum BrowserAskMode {
-    Answer,
-    Marker,
-    Hold,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BrowserAskCase {
-    mode: BrowserAskMode,
-    answer: Option<String>,
-    capture_prompt: Option<std::path::PathBuf>,
-    capture_args: Option<std::path::PathBuf>,
-    marker: Option<std::path::PathBuf>,
-    pid: Option<std::path::PathBuf>,
-}
-
-fn browser_ask(args: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
-    let config = env::var_os("DREAM_BROWSER_ASK_CONFIG")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing Browser Ask case"))?;
-    let case: BrowserAskCase = serde_json::from_slice(&fs::read(config)?)?;
-    if matches!(case.mode, BrowserAskMode::Marker) {
-        fs::write(
-            case.marker.ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "missing launch marker")
-            })?,
-            "launched",
-        )?;
-        return Ok(0);
-    }
-    let mut prompt = String::new();
-    io::stdin().read_to_string(&mut prompt)?;
-    if let Some(path) = case.capture_prompt {
-        fs::write(path, prompt)?;
-    }
-    if let Some(path) = case.capture_args {
-        fs::write(path, serde_json::to_vec(args)?)?;
-    }
-    if let Some(path) = case.pid {
-        fs::write(path, std::process::id().to_string())?;
-    }
-    let mut stdout = io::stdout().lock();
-    writeln!(stdout, "{}", json!({"type":"turn.started"}))?;
-    writeln!(
-        stdout,
-        "{}",
-        json!({"type":"item.completed","item":{"id":"r","type":"reasoning","text":"reading the pages"}})
-    )?;
-    stdout.flush()?;
-    if matches!(case.mode, BrowserAskMode::Hold) {
-        loop {
-            std::thread::park();
-        }
-    }
-    codex_answer(
-        &mut stdout,
-        &case.answer.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "missing Browser Ask answer")
-        })?,
-    )?;
-    Ok(0)
 }
 
 #[cfg(unix)]

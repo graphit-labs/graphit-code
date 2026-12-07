@@ -531,7 +531,7 @@ impl ForegroundSource {
                 service: None,
             });
         }
-        if let Err(error) = owner.attach_ask(config, environment, original).await {
+        if let Err(error) = owner.attach_agent(config, environment, original).await {
             return Err(ForegroundFailure {
                 error,
                 owner: Some(Box::new(owner)),
@@ -1576,14 +1576,14 @@ impl ForegroundSource {
         Ok(())
     }
 
-    async fn attach_ask(
+    async fn attach_agent(
         &mut self,
         config: &ConfigSnapshot,
         environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
         original: &RequestContext<'_>,
     ) -> io::Result<()> {
         if let Some(server) = self.server.as_mut() {
-            server.attach_ask(config, environment, original).await?;
+            server.attach_agent(config, environment, original).await?;
         }
         Ok(())
     }
@@ -1764,7 +1764,8 @@ impl ForegroundSource {
             runtime_permissions.push(Permission::WriteFencedMemory);
         }
         let web = WebPolicy {
-            user: if task_config.knowledge_conversations() {
+            // Live search reads the project's Knowledge and keeps the user's Live history.
+            user: if task_config.live_search() {
                 vec![
                     Permission::ReadUser,
                     Permission::Read(Module::Memory),

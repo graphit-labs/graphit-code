@@ -14,12 +14,12 @@ New here? Start with [Getting started](guides/getting-started.md).
 | [Getting started](guides/getting-started.md) | install, initialize a project and check that it works |
 | [Agent integration](guides/agents-integration.md) | connect Claude Code, Codex, Copilot, Cursor, Antigravity, Kiro and 20 more agents, or any MCP client |
 | [Code investigation (AST)](guides/code-investigation.md) | search code, query the code graph and read source |
-| [Knowledge](guides/knowledge.md) | turn your docs into a searchable wiki and ask questions |
+| [Knowledge](guides/knowledge.md) | turn your docs into a searchable wiki |
 | [Memory](guides/memory.md) | keep decisions and corrections across sessions |
 | [Tasks](guides/tasks.md) | track agent work in sessions and tasks |
 | [Hub](guides/hub.md) | share skills, agents, rules, MCP servers and indexed contexts |
 | [Configuration](guides/configuration.md) | change settings, modules, indexed files and Git hooks |
-| [AI models](guides/ai-models.md) | semantic search, reranking, remote APIs, Knowledge Ask |
+| [AI models](guides/ai-models.md) | semantic search, reranking, remote APIs, the agent CLI for Live search |
 | [Daemon and web UI](guides/daemon-and-ui.md) | run the daemon, open the web UI, list projects |
 | [Languages and parsers](guides/languages-and-parsers.md) | languages, grammars, custom indexers and profiles |
 | [Remote sharing](guides/remote-sharing.md) | S3, Graphit Broker sign-in, HTTP MCP, container server |

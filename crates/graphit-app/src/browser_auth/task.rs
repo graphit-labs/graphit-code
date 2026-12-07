@@ -57,7 +57,6 @@ pub(super) fn router(
             "/api/knowledge/imported/search",
             post(imported_knowledge_search),
         )
-        .route("/api/knowledge/ask", post(knowledge_ask))
         .route("/api/records/references", post(records_references))
         .route(
             "/api/knowledge/imported/contexts",
@@ -110,9 +109,6 @@ async fn execute(
     arguments: Arguments,
     operation: &'static str,
     (cancellation, deadline): (&Cancellation, Instant),
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))] ask: Option<
-        crate::foreground_knowledge::ask::Transport,
-    >,
 ) -> Result<BrowserReadOutput, ReadError> {
     let shared = &routes.sessions.0;
     let original = RequestContext::new(routes.tasks.browser_policy().0, cancellation, deadline)
@@ -121,45 +117,23 @@ async fn execute(
         let principal = shared
             .principal(entry, routes.tasks.issuer(), original.snapshot())
             .await?;
-        let mut value = routes
+        let value = routes
             .tasks
-            .read_broker(
-                arguments,
-                operation,
-                &principal,
-                &routes.backend,
-                &original,
-                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-                ask,
-            )
+            .read_broker(arguments, operation, &principal, &routes.backend, &original)
             .await
             .map_err(ReadError::Task)?;
+        // A committed Memory write is reported as done.
+        if matches!(value, BrowserReadOutput::MemoryWrite(_)) {
+            return Ok(value);
+        }
         if original.snapshot().check().is_err() {
-            match &mut value {
-                // A committed Memory write is reported as done.
-                BrowserReadOutput::MemoryWrite(_) => {}
-                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-                BrowserReadOutput::KnowledgeAsk(output) => {
-                    *output = crate::source_server::knowledge_ask::cancelled(
-                        "Knowledge Ask request cancelled or expired",
-                    )
-                }
-                _ => return Err(Failure::Unavailable.into()),
-            }
+            return Err(Failure::Unavailable.into());
         }
         if entry.cancelled.is_cancelled()
             || entry.expires <= Instant::now()
             || shared.stop.is_cancelled()
         {
-            match &mut value {
-                BrowserReadOutput::MemoryWrite(_) => {}
-                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-                BrowserReadOutput::KnowledgeAsk(output) => {
-                    *output =
-                        crate::source_server::knowledge_ask::cancelled("the browser session ended")
-                }
-                _ => return Err(Failure::Unauthorized.into()),
-            }
+            return Err(Failure::Unauthorized.into());
         }
         Ok(value)
     }
@@ -178,10 +152,6 @@ async fn read(
     arguments: Arguments,
     operation: &'static str,
 ) -> Response {
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    if operation == "knowledge_ask" {
-        return read_ask(routes, jar, headers, arguments).await;
-    }
     let shared = &routes.sessions.0;
     if let Err(error) = shared.origin(&headers) {
         return error.into_response();
@@ -215,8 +185,6 @@ async fn read(
                 arguments,
                 operation,
                 (&original_cancel, deadline),
-                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-                None,
             ))
             .await;
             let _ = send.send(result);
@@ -234,126 +202,6 @@ async fn read(
     }
     result.into_response()
 }
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-async fn read_ask(
-    routes: Routes,
-    jar: CookieJar,
-    headers: HeaderMap,
-    arguments: Arguments,
-) -> Response {
-    use axum::response::{Sse, sse::Event};
-    let shared = &routes.sessions.0;
-    if let Err(error) = shared.origin(&headers) {
-        return error.into_response();
-    }
-    let (id, entry) = match shared.session(&jar).await {
-        Ok(value) => value,
-        Err(error) => return (shared.clear(jar, false), error).into_response(),
-    };
-    let (limits, timeout, task_stop) = routes.tasks.browser_policy();
-    let Some(deadline) = Instant::now().checked_add(timeout) else {
-        return Failure::Invalid.into_response();
-    };
-    let deadline = deadline.min(entry.expires);
-    let cancellation = Cancellation::default();
-    let cancel_on_drop = CancelOnDrop(cancellation.clone());
-    let (send, receive) = oneshot::channel();
-    let (ready_send, ready_receive) = oneshot::channel();
-    let (progress_send, progress_receive) = tokio::sync::mpsc::channel(1);
-    let work_routes = routes.clone();
-    let work_entry = Arc::clone(&entry);
-    let work_cancel = cancellation.clone();
-    let work_stop = task_stop.clone();
-    let live_entry = Arc::clone(&entry);
-    let live_shared = Arc::clone(shared);
-    let transport = crate::foreground_knowledge::ask::Transport {
-        ready: ready_send,
-        progress: progress_send,
-        session_live: Box::new(move || {
-            !live_entry.cancelled.is_cancelled()
-                && live_entry.expires > Instant::now()
-                && !live_shared.stop.is_cancelled()
-        }),
-    };
-    if routes.tasks.retain_browser_ask(async move {
-        let execution = execute(&work_routes, &work_entry, &id, arguments, "knowledge_ask", (&work_cancel, deadline), Some(transport));
-        tokio::pin!(execution);
-        let result = tokio::select! {
-            result = &mut execution => result,
-            () = work_routes.sessions.0.stop.cancelled() => { work_cancel.cancel(); execution.await },
-            () = work_stop.cancelled() => { work_cancel.cancel(); execution.await },
-            () = tokio::time::sleep_until(deadline.into()) => { work_cancel.cancel(); execution.await },
-        };
-        let _ = send.send(result);
-    }).await.is_err() { return Failure::Unavailable.into_response(); }
-    // Denied grants and unavailable startup bindings remain ordinary HTTP failures.
-    let ready = tokio::select! {
-        ready = ready_receive => ready.is_ok(),
-        () = shared.stop.cancelled() => return Failure::Unavailable.into_response(),
-        () = task_stop.cancelled() => return Failure::Unavailable.into_response(),
-        () = tokio::time::sleep_until(deadline.into()) => return Failure::Unavailable.into_response(),
-    };
-    if !ready {
-        return receive
-            .await
-            .unwrap_or_else(|_| Err(Failure::Unavailable.into()))
-            .into_response();
-    }
-    let events = futures_util::stream::unfold(
-        Some((progress_receive, receive, cancel_on_drop)),
-        move |state| async move {
-            let (mut progress, terminal, guard) = state?;
-            if let Some(event) = progress.recv().await {
-                return Some((
-                    Ok::<Event, std::convert::Infallible>(event),
-                    Some((progress, terminal, guard)),
-                ));
-            }
-            let result = terminal
-                .await
-                .unwrap_or_else(|_| Err(Failure::Unavailable.into()));
-            let event = match result {
-                Ok(BrowserReadOutput::KnowledgeAsk(result)) => {
-                    let name = if result.is_error == Some(true) {
-                        "error"
-                    } else {
-                        "final"
-                    };
-                    let payload = result
-                        .structured_content
-                        .unwrap_or_else(|| serde_json::json!({"error":{"code":"ask_failed"}}));
-                    match crate::task_server::browser::codec::encode_response(
-                        &payload,
-                        limits.max_output_bytes,
-                    ) {
-                        Ok(bytes) => Event::default()
-                            .event(name)
-                            .data(String::from_utf8(bytes).expect("JSON is UTF-8")),
-                        Err(_) => Event::default()
-                            .event("error")
-                            .data("{\"error\":{\"code\":\"response_limit\"}}"),
-                    }
-                }
-                result => {
-                    let response = result.into_response();
-                    match axum::body::to_bytes(response.into_body(), limits.max_output_bytes).await
-                    {
-                        Ok(bytes) => Event::default()
-                            .event("error")
-                            .data(String::from_utf8_lossy(&bytes)),
-                        Err(_) => Event::default()
-                            .event("error")
-                            .data("{\"error\":{\"code\":\"response_limit\"}}"),
-                    }
-                }
-            };
-            drop(guard);
-            Some((Ok(event), None))
-        },
-    );
-    Sse::new(events).into_response()
-}
-
 macro_rules! route {
     ($function:ident, $operation:literal) => {
         async fn $function(
@@ -568,11 +416,4 @@ native_route!(
     user_memory_delete,
     "user_memory_delete",
     crate::foreground_user_memory::parse
-);
-
-#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-native_route!(
-    knowledge_ask,
-    "knowledge_ask",
-    crate::foreground_knowledge::parse
 );

@@ -61,7 +61,7 @@ pub fn run(
     environment_keys: Vec<ConfigKey>,
     cancellation: &Cancellation,
     output: &mut impl Write,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let Arguments {
         global,
         timeout,
@@ -83,15 +83,19 @@ pub fn run(
                     )?],
                 )?)?;
             }
+            let restart = changed_agent(&key);
             let store = mutation_store(installation, cwd, global)?;
             let changed =
                 store.set(key, value, Duration::from_secs(timeout.get()), cancellation)?;
-            emit(output, &json!({"changed": changed}))
+            emit(output, &json!({"changed": changed}))?;
+            Ok(changed && restart)
         }
         Command::Unset { key } => {
+            let restart = changed_agent(&key);
             let store = mutation_store(installation, cwd, global)?;
             let changed = store.unset(key, Duration::from_secs(timeout.get()), cancellation)?;
-            emit(output, &json!({"changed": changed}))
+            emit(output, &json!({"changed": changed}))?;
+            Ok(changed && restart)
         }
         command => {
             let requested = match &command {
@@ -112,12 +116,18 @@ pub fn run(
                             "configuration key is not configured",
                         )
                     })?;
-                emit(output, &value)
+                emit(output, &value)?;
             } else {
-                emit(output, &values)
+                emit(output, &values)?;
             }
+            Ok(false)
         }
     }
+}
+
+/// The daemon captures the default agent and its executable when it starts.
+fn changed_agent(key: &ConfigKey) -> bool {
+    matches!(key.as_str(), "agent" | "ai.cli")
 }
 
 fn mutation_store(

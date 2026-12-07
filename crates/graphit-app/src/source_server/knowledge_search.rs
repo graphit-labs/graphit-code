@@ -450,7 +450,6 @@ async fn execute(
                     preview: search::preview_limits(state.policy.content)
                         .map_err(graphit_data::knowledge_search::KnowledgeSearchError::from)?,
                 },
-                false,
             )
             .await?;
             match execution {

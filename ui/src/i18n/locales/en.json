@@ -627,15 +627,7 @@
     "copyPath": "Copy file path",
     "updated": "Updated",
     "pager": "Previous and next page",
-    "ask": {
-      "open": "Ask the docs",
-      "question": "Question",
-      "model": "Model",
-      "submit": "Ask",
-      "thinking_one": "Reading the docs… ({{count}} step)",
-      "thinking_other": "Reading the docs… ({{count}} steps)",
-      "sources": "Sources:"
-    },
+    "openLive": "Ask in Live search",
     "health": {
       "title": "Docs health",
       "clean": "Docs look healthy",

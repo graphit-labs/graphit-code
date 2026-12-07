@@ -132,7 +132,7 @@ from the server-side sign-in, or, in local mode, same-origin loopback requests.
 
 Web sign-in follows the configured Broker while the daemon runs. `ForegroundTasks`
 (`foreground_tasks.rs`) holds the web sign-in of the current Broker: its `BrowserAuth` sessions,
-the routes serving them and the MCP resource and conversation clients published to the Source
+the routes serving them and the MCP resource published to the Source
 server (`WebAccessSlot`). On each `AuthStore` publication the daemon compares the Broker's name
 and provider revision; when they change (a provider replaced, updated or removed) it builds the
 new Broker's sign-in, swaps it in and shuts the old one down. Sessions of the old Broker are

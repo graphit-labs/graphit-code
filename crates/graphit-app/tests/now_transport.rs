@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 //! Client framing only. These protocol fixtures do not assert Broker authorization.
-use crate::knowledge_ask_server as support;
+use crate::source_fixture as support;
 use axum::{
     Router,
     body::{Body, Bytes},

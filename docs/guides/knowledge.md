@@ -1,6 +1,6 @@
 ---
 title: "Knowledge"
-description: "Turn project documentation into a searchable wiki: search, read, lint, ask and export."
+description: "Turn project documentation into a searchable wiki: search, read, lint and export."
 ---
 
 # Knowledge
@@ -50,21 +50,13 @@ graphit knowledge list --view log         # recent page updates
 graphit references <slug> --kind knowledge --direction incoming   # who links here
 ```
 
-## Ask
+## Questions about the docs
 
-`knowledge ask` sends relevant pages to your default agent, read-only, and returns
-`{answer, sources}`:
-
-```bash
-graphit knowledge ask "How are failed charges retried?"
-graphit knowledge ask "Summarize this page" --slug <slug> --model <model>
-```
-
-Without `--slug`, the five best lexical matches are used. `--model` takes a model the agent lists;
-without it the agent uses its own default. The agent runs headless with its own account (see
-[Agent integration](agents-integration.md#headless-runs-live-search-ask-dream-and-role-runs)); if
-it cannot run headless, the answer says so and names the agents that can. An agent connected over
-MCP can do the same job itself with the `ask-docs` prompt.
+To ask a question, use **Live search** in the web UI (*Ask in Live search* on the Docs page): your
+default agent reads the project's docs together with its code, memories and tasks, read-only, and
+cites the pages it used (see [Daemon and web UI](daemon-and-ui.md#the-web-ui) and
+[Agent integration](agents-integration.md#headless-runs-live-search-dream-and-role-runs)). An agent
+connected over MCP can run the same job itself with the `live-search` prompt.
 
 ## Export
 
@@ -82,8 +74,7 @@ cloning the repository.
 
 **Docs** shows the wiki: pages grouped by folder, search across them, and each page rendered from
 its markdown with links to other pages kept in the app. *Docs health* lists the lint findings
-(missing metadata, broken links, orphan and stale pages). With a Broker account, *Ask the docs*
-sends a question to your agent CLI and answers with its sources. Documentation installed from the
-Hub is listed under **Hub → Installed**.
+(missing metadata, broken links, orphan and stale pages). *Ask in Live search* opens Live search
+for a question about them. Documentation installed from the Hub is listed under **Hub → Installed**.
 
 ![Docs reader showing an order fulfillment contract with steps, an error table and an example](../site/assets/code-knowledge.jpg)

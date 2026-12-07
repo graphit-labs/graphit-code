@@ -61,7 +61,6 @@ fn global_opt_in_ignores_project_and_preserves_sdk_bounds() {
     assert_eq!(captured.browser.session_lifetime, Duration::from_secs(3600));
     assert_eq!(captured.browser.refresh_margin, Duration::from_secs(60));
     assert!(!captured.browser.allow_loopback_http);
-    assert_eq!(captured.task.read.batch_rows.get(), 8192);
     let mut zero = valid();
     zero["refresh_margin_ms"] = json!(0);
     assert!(
