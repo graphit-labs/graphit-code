@@ -1014,14 +1014,23 @@ fn checked_schema(dataset: &Dataset, schema: &Schema) -> Result<(), BranchError>
         Ok(())
     }
 }
+/// The scheme of `uri` as RFC 3986 spells it (a letter, then letters, digits, `+`, `-`
+/// or `.`, then `:`), lowercased. It is read from the text alone, so a selector the URL
+/// parser refuses (an odd host, a Windows path after `//`) still shows its scheme.
+fn selector_scheme(uri: &str) -> Option<String> {
+    let (scheme, _) = uri.split_once(':')?;
+    let mut characters = scheme.chars();
+    let valid = characters.next()?.is_ascii_alphabetic()
+        && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid.then(|| scheme.to_ascii_lowercase())
+}
 fn safe_selector(uri: &str) -> Result<(), BranchError> {
-    if let Ok(url) = url::Url::parse(uri) {
-        let scheme = url.scheme();
+    if let Some(scheme) = selector_scheme(uri) {
         if cfg!(windows) && scheme.len() == 1 {
             return Ok(());
         }
         if !matches!(
-            scheme,
+            scheme.as_str(),
             "file"
                 | "file-object-store"
                 | "s3"
@@ -1035,7 +1044,7 @@ fn safe_selector(uri: &str) -> Result<(), BranchError> {
                 | "goosefs"
                 | "cos"
         ) {
-            return Err(BranchError::UnsupportedCommitScheme(scheme.to_owned()));
+            return Err(BranchError::UnsupportedCommitScheme(scheme));
         }
     }
     Ok(())

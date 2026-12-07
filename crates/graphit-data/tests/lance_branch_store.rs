@@ -1149,6 +1149,11 @@ async fn validation_and_recovery_bindings_fail_before_sdk_io() -> TestResult {
         LanceBranchStore::open(&unsafe_uri, schema(), None).await,
         Err(BranchError::UnsupportedCommitScheme(_))
     ));
+    // A selector the URL parser refuses still shows its scheme and is refused for it.
+    assert!(matches!(
+        LanceBranchStore::open("unsafe://[not-a-host/records.lance", schema(), None).await,
+        Err(BranchError::UnsupportedCommitScheme(scheme)) if scheme == "unsafe"
+    ));
 
     Ok(())
 }
