@@ -117,6 +117,8 @@ overrides), `.graphit/ast/queries/` ([AST profile](../reference/ast-profiles.md)
 In the installation (`~/.graphit`, private): global config, accounts, models, the indexes and
 records of every project, installed Hub artifacts, daemon state. Do not commit or edit it by hand.
 
-`agent` is your default agent: `init` and `sync` use it when `--agent` is omitted, and the
-headless runs use it. With none configured it is OpenCode, and the first `init` sets it globally to
-its agent; `graphit config --global set agent <name>` changes it.
+`agent` is this machine's default agent: `init` and `sync` use it when `--agent` is omitted, and
+Graphit runs it headless for Ask, Live search, Dream and role runs, also when an agent calls those
+through MCP. It does not limit which agents a project integrates. With none configured it is
+OpenCode and the daemon starts anyway; the first `init` sets it globally to its agent, and
+`graphit config --global set agent <name>` changes it.

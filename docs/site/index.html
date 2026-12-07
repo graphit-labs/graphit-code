@@ -253,8 +253,8 @@
             <h2>27 agents, set up inside the project.</h2>
             <p>
               <code>graphit init --agent &lt;name&gt;</code> writes each agent's integration in its own format, inside
-              the project only, so it can be committed and works on every clone. Nothing goes to your home
-              configuration.
+              the project only, so it can be committed and works on every clone. Run it once per agent: several
+              agents share a project, across machines too. Nothing goes to your home configuration.
             </p>
           </div>
           <ul class="chips" aria-label="Supported agents">
@@ -279,7 +279,8 @@
             <article class="card">
               <h3>Headless runs, ACP first</h3>
               <p>
-                Live search, Ask the docs, Dream and role runs drive your default agent. One driver speaks the Agent
+                Live search, Ask the docs, Dream and role runs drive your default agent (OpenCode unless you pick
+                another). One driver speaks the Agent
                 Client Protocol to every agent that has it; native JSON drivers remain for Claude Code, Codex, Amp
                 and Pi. Models come from the agent itself.
               </p>

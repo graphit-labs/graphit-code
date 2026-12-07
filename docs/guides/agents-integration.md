@@ -32,8 +32,14 @@ lives in the project, so each project carries its own integration. The one excep
 Code, whose hooks exist only in its global configuration (see [Known limits](#known-limits)).
 The coordinator text is built into `graphit`; no separate copy ships beside it.
 
-Several agents can share a project: run `init` or `sync` once per agent. Shared files (AGENTS.md,
-`.mcp.json`, `.agents/skills/`) hold one Graphit entry, kept until the last agent is removed.
+Several agents can share a project: run `init` or `sync` once per agent, on one machine or on
+several with different agents. Shared files (AGENTS.md, `.mcp.json`, `.agents/skills/`) hold one
+Graphit entry, kept until the last agent is removed.
+
+The integration is per project and per agent. Separately, each machine has one **default agent**
+(the global `agent`), which Graphit itself runs headless for work no agent session drives:
+[Ask, Live search, Dream and role runs](#headless-runs-live-search-ask-dream-and-role-runs). It is
+also what `init` and `sync` use when `--agent` is omitted.
 
 ## Context injection, best channel first
 

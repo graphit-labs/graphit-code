@@ -60,7 +60,7 @@ The installer verifies the checksum and installs `graphit`, `graphit-model-serve
 
 ```bash
 cd your-project
-graphit init                      # Codex by default; --agent claude, cursor, …
+graphit init                      # your default agent (OpenCode if none); --agent claude, cursor, …
 graphit daemon status
 ```
 

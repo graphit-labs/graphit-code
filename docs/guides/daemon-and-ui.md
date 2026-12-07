@@ -75,7 +75,7 @@ memory or a docs page.
 | **Hub** | With a Broker account: what is installed for this project and machine, and the catalogue to install from |
 | **Status** | Daemon, indexing per project with *Rescan*, local models (their automatic download, then the device they run on), Dream, and how to connect an agent |
 
-Live search runs your default agent (`graphit init --agent`), locally and with a Broker account,
+Live search runs your [default agent](configuration.md#what-lives-where), locally and with a Broker account,
 choosing among the models that agent lists. When that agent has no headless mode or is not
 installed, the Live page says so and names the agents that can. It never edits anything: the agent
 gets Graphit's read-only tools and refused edits (see

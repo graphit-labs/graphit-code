@@ -26,7 +26,7 @@ context `id@version` (default: the current checkout). Errors go to stderr, as
 
 | Command | Does |
 |---|---|
-| `init [--agent A] [--project-dir D] [--name N] [--project-id ID] [--broker URL [--broker-provider P] [--device \| --service-credential-file F]]` | prepare the project, start the daemon, install the agent integration in the project; the local provider is active unless `--broker` replaces it: it signs in to the Broker and makes it the installation's one provider (no local models) |
+| `init [--agent A] [--project-dir D] [--name N] [--project-id ID] [--broker URL [--broker-provider P] [--device \| --service-credential-file F]]` | prepare the project, start the daemon, install agent A's integration in the project (once per agent; omitted: the default agent, OpenCode when none); the local provider is active unless `--broker` replaces it: it signs in to the Broker and makes it the installation's one provider (no local models) |
 | `sync [--agent A] [--project-dir D]` | reconcile Hub artifacts, skills, helper agents, Git and agent hooks, MCP config in the project |
 | `remove [--agent A] [--project-dir D]` | remove the project integration, or one agent's |
 | `uninstall` | stop and remove the user installation and its local data |

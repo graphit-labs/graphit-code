@@ -28,7 +28,7 @@ app. Check with `graphit --version`. Update later with `graphit self-update`.
 
 ```bash
 cd your-project
-graphit init                  # Codex by default
+graphit init                  # your default agent; OpenCode when none is configured
 graphit init --agent claude   # see the agent list in agents-integration.md
 ```
 
@@ -40,6 +40,11 @@ graphit init --agent claude   # see the agent list in agents-integration.md
   Once you install a local model (step 5), it embeds code, docs, memory and tasks with it;
 - registers Git hooks when the folder is a Git repository (Git is optional);
 - writes the agent integration: MCP server, instructions, module skills, helper agents and hooks.
+
+Run `init --agent <name>` once per agent you use in the project, on any machine: each run adds
+that agent's integration and keeps the others. The first `init` on a machine also sets its
+[default agent](configuration.md#what-lives-where), the one Graphit itself runs for Ask, Live
+search and Dream; the daemon starts without one.
 
 Running `init` again is safe: it keeps the identity and repairs the integration. Clones and
 worktrees that share `.graphit/project.json` share one project ID and its data.
