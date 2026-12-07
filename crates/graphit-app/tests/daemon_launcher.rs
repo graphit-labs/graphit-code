@@ -274,6 +274,27 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
         cleanup: Duration::from_secs(3),
     };
     let executable = std::path::Path::new(env!("CARGO_BIN_EXE_graphit"));
+    // Without an agent the daemon would exit at once; the start is refused with the reason.
+    let store = ConfigStore::global(&installation)?;
+    store.unset(
+        ConfigKey::new("agent")?,
+        Duration::from_secs(5),
+        &cancellation,
+    )?;
+    let request = policy.request_context(Instant::now(), &cancellation)?;
+    match daemon_launcher::execute(inputs(executable), &request, &ServiceCommand::Start).await {
+        Err(Failure::Io(error))
+            if error.kind() == io::ErrorKind::InvalidInput
+                && error.to_string().contains("graphit init") => {}
+        Err(error) => return Err(format!("start without an agent: {error}").into()),
+        Ok(outcome) => return Err(format!("start without an agent: {outcome:?}").into()),
+    }
+    store.set(
+        ConfigKey::new("agent")?,
+        serde_json::json!("codex"),
+        Duration::from_secs(5),
+        &cancellation,
+    )?;
     let journey = async {
         let request = policy.request_context(Instant::now(), &cancellation)?;
         let Outcome::Running(first) =

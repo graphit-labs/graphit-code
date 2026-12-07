@@ -520,6 +520,32 @@ pub async fn readiness(
     }
 }
 
+/// A daemon without an agent exits at once, which a service manager start cannot report: the
+/// caller would wait out its whole deadline. Refuse the start with the reason instead.
+fn require_agent(inputs: &Inputs<'_>) -> io::Result<()> {
+    use graphit_core::config::{ConfigKey, ConfigSnapshot, ConfigStore};
+    let brand = inputs.installation.brand();
+    let key = ConfigKey::new("agent")?;
+    let config = ConfigSnapshot::new(
+        brand,
+        [
+            ConfigStore::global(inputs.installation)?.load()?,
+            ConfigSnapshot::capture_environment(
+                brand,
+                std::slice::from_ref(&key),
+                inputs.environment.iter().cloned(),
+            )?,
+        ],
+    )?;
+    if config.get::<&str>(&key)?.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the daemon requires a configured agent: run `graphit init --agent <name>` in a project",
+        ));
+    }
+    Ok(())
+}
+
 /// Serialize cooperating lifecycle callers, independently of the lifetime singleton.
 pub async fn lifecycle_lock(
     installation: &InstallationPaths,
@@ -674,6 +700,9 @@ async fn execute_inner(
             return Ok(Outcome::Running(reply));
         }
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "daemon is already stopping").into());
+    }
+    if matches!(command, ServiceCommand::Start | ServiceCommand::Restart) {
+        require_agent(&inputs)?;
     }
     #[cfg(target_os = "linux")]
     let manager = manager_availability(inputs.environment, original.snapshot()).await?;
