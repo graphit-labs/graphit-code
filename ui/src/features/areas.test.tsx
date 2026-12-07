@@ -113,7 +113,7 @@ describe('Live search', () => {
     await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Why is search hybrid?')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
-    expect(await screen.findByText('Why is search hybrid?')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Why is search hybrid?' })).toBeInTheDocument()
     expect(await screen.findByText(/Claude Code · Agent default/)).toBeInTheDocument()
     expect(await screen.findByText(/Searched code for/)).toBeInTheDocument()
     expect(screen.getByText(/Searched memories for/)).toBeInTheDocument()
@@ -143,7 +143,7 @@ describe('Live search', () => {
     await user.type(screen.getByRole('textbox', { name: 'Question' }), 'Where are refunds retried?')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
-    expect(await screen.findByText('Where are refunds retried?')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Where are refunds retried?' })).toBeInTheDocument()
   })
 
   it('starts from a Hub release published on a Broker, without installing it', async () => {
@@ -157,7 +157,7 @@ describe('Live search', () => {
     await user.type(screen.getByRole('textbox', { name: 'Question' }), 'How are refunds documented?')
     await user.click(screen.getByRole('button', { name: 'Search' }))
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/live\/./))
-    expect(await screen.findByText('How are refunds documented?')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'How are refunds documented?' })).toBeInTheDocument()
   })
 
   it('offers a published Hub release in Broker mode', async () => {
