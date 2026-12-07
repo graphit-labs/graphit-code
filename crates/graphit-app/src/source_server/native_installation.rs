@@ -14,6 +14,9 @@ fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
 }
 fn operation_failure(error: io::Error) -> CallToolResult {
+    if let Some(result) = crate::remote_file_install::unknown_provider_result(&error) {
+        return result;
+    }
     let code = match error.kind() {
         io::ErrorKind::PermissionDenied => "authentication_or_permission_denied",
         io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => "request_cancelled_or_expired",
@@ -99,7 +102,13 @@ async fn execute_selected(
             ServicePurpose::HubRead,
             &input.installation.provider,
         )
-        .map_err(|cause| io::Error::new(io::ErrorKind::PermissionDenied, cause))?;
+        .map_err(|cause| {
+            crate::remote_file_install::provider_failure(
+                issuer,
+                &input.installation.provider,
+                cause,
+            )
+        })?;
     if service.mode() != ServiceMode::BrokerNative {
         return Err(io::ErrorKind::PermissionDenied.into());
     }

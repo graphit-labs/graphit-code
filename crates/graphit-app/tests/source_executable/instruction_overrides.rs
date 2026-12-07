@@ -296,6 +296,7 @@ fn broker_installed(f: &Fixture, id: &str, provider: &str, producer: &str) -> Re
                 name,
             },
             payload: InstalledPayload::Original,
+            owners: graphit_hub::registry::Owners::direct(),
         }],
     };
     HubRegistry::project(project, &identity, policy.hub())?
@@ -317,7 +318,7 @@ async fn sync_failure(f: &Fixture, root: &str) -> Result<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn compiled_broker_required_artifacts_sync_cache_and_refuse_removal() -> Result {
-    const HOOK: &str = "fixture/policy.pre-commit";
+    const HOOK: &str = "fixture/policy.pre-commit.sh";
     let f = Fixture::new().await?;
     let cancellation = Cancellation::default();
     let config = ConfigStore::global(&f.paths)?;
@@ -349,11 +350,11 @@ async fn compiled_broker_required_artifacts_sync_cache_and_refuse_removal() -> R
     let project = format!("{root}@main");
     let source = f._temp.path().join("policy-hook");
     fs::create_dir(&source)?;
-    fs::write(source.join("policy.pre-commit"), "#!/bin/sh\n")?;
+    fs::write(source.join("policy.pre-commit.sh"), "#!/bin/sh\n")?;
     let installed = f.projects[0]
         .root()
         .join(f.paths.brand().directory())
-        .join("hooks/policy.pre-commit");
+        .join("hooks/policy.pre-commit.sh");
     let cache = f.paths.root().join("broker-required-artifacts.json");
     let required = json!({"v":1,"artifacts":[{"producer":producer,"artifact_type":"hook",
         "id":HOOK,"version":"release/one","exact":true}]});
@@ -396,6 +397,54 @@ async fn compiled_broker_required_artifacts_sync_cache_and_refuse_removal() -> R
         let cached: serde_json::Value = serde_json::from_slice(&fs::read(&cache)?)?;
         assert_eq!(cached["artifacts"][0]["id"], HOOK);
         let provider = cached["provider"].as_str().ok_or("cached provider")?.to_owned();
+        // An unknown --provider is named as unknown, with the configured ones, on every hub
+        // command that takes one.
+        let other = "fixture/other.pre-commit.sh";
+        let hub = |rest: &[&'static str]| -> Vec<String> {
+            ["hub"].iter().chain(rest).map(|part| part.to_string()).collect()
+        };
+        for mut args in [
+            hub(&["search", "--remote"]),
+            hub(&["install", "--type", "hook"]),
+            hub(&["update", "--type", "hook"]),
+            hub(&["install-native", "--kind", "ast", "--version", "1.0.0"]),
+            hub(&["publish", "--kind", "hook", "--version", "1.0.0", "--name", "Other"]),
+            hub(&["publish-native", "--kind", "ast", "--version", "1.0.0", "--name", "Other"]),
+            hub(&["unpublish", "--kind", "hook", "--version", "1.0.0"]),
+            hub(&["set-latest", "--kind", "hook", "--version", "1.0.0"]),
+        ] {
+            args.extend(["--provider".into(), "nowhere".into()]);
+            let command = args[1].clone();
+            if command.ends_with("-native") {
+                args.extend(["--id".into(), "fixture/other".into()]);
+            } else if command != "search" {
+                args.extend(["--id".into(), other.into()]);
+            }
+            if ["install", "update"].contains(&command.as_str()) {
+                args.extend(["--project".into(), project.clone()]);
+            }
+            if ["publish", "publish-native"].contains(&command.as_str()) {
+                args.extend(["--project-dir".into(), root.clone()]);
+            } else if command != "search" {
+                args.extend(["--producer".into(), producer.clone()]);
+            }
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            // These select no project, so they take no project version either.
+            let output = if ["install-native", "unpublish", "set-latest"].contains(&command.as_str()) {
+                tokio::time::timeout(
+                    Duration::from_secs(30),
+                    tokio::process::Command::from(f.command()).args(&args).kill_on_drop(true).output(),
+                )
+                .await??
+            } else {
+                cli_output(&f, &args).await?
+            };
+            let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(!output.status.success(), "{args:?}: {text}");
+            for expected in ["unknown_provider", "nowhere", &provider] {
+                assert!(text.contains(expected), "{args:?} lacks {expected}: {text}");
+            }
+        }
         // That local copy may go, so sync can install the Broker's.
         cli(&f, &remove).await?;
         assert!(!installed.exists());

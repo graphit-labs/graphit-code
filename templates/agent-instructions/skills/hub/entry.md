@@ -26,6 +26,6 @@ Publishing, syncing, local installs and forgetting are CLI operations (`graphit 
 - Install: `{"action": "install", "type": "skill", "id": "<id>", "producer": "<producer>", "version": "1.2.0"}`
 - Remove: `{"action": "remove", "type": "skill", "id": "<id>"}`
 
-A Git hook artifact (`<name>.<event>`, e.g. `lint.pre-commit`) runs on every matching Git event once installed: confirm with the engineer before installing one. Artifacts a Broker requires are installed by sync and cannot be removed.
+A Git hook artifact (`<name>.<event>.sh`, a shell script, or `<name>.<event>.md`, instructions the default agent checks each change against, e.g. `lint.pre-commit.sh`) runs on every matching Git event once installed: confirm with the engineer before installing one. A power installs a set of other artifacts together; its members stay while it is installed. Artifacts a Broker requires, or that an installed power lists, cannot be removed (`required_by_broker`, `required_by_power`).
 
 Record the resolved project, producer, artifact id and version in the task.

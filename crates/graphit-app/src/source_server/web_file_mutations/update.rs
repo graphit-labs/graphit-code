@@ -36,7 +36,7 @@ pub(super) async fn apply(
         graphit_core::artifact_store::PublicationSlot::Scope,
         PublicationScope::publication_slot,
     );
-    let candidates: Vec<_> = super::super::file_installation::update::remote_installations(
+    let mut candidates: Vec<_> = super::super::file_installation::update::remote_installations(
         &document,
         global,
         input.binding.unwrap_or(ctx.state.policy.binding),
@@ -47,6 +47,8 @@ pub(super) async fn apply(
             && (!global || installed.target == InstallationTarget::GlobalCache)
     })
     .collect();
+    // Powers go last, as in `hub update`: a power's version wins for its members.
+    candidates.sort_by_key(|(kind, _, _)| *kind == graphit_hub::ArtifactType::Power);
     *outcome = json!({"status":"error","operation":"update_all","scope":input.scope,"global":global,
         "items":candidates.iter().map(|(kind,id,installed)| json!({"artifact_type":kind,"id":id,
             "producer":installed.original_source.producer(),"previous_version":installed.original_source.version(),
@@ -121,6 +123,7 @@ pub(super) async fn apply(
                 selected,
                 project_scope,
                 &mut effects,
+                None,
             )
             .await
         }

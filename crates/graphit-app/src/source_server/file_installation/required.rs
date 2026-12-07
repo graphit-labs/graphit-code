@@ -82,12 +82,65 @@ pub(in crate::source_server) async fn sync(
             items.push(item);
         }
     }
+    // An artifact the Broker no longer requires stays, unprotected: whatever else installed
+    // it still owns it, and one only the Broker owned becomes the engineer's.
+    let released = release(&registry, &slot, &requirements.artifacts, request)?;
     Ok(json!({
         "status": if failed { "error" } else { "ok" },
         "provider": requirements.provider,
         "source": requirements.source,
         "artifacts": items,
+        "released": released,
     }))
+}
+
+fn release(
+    registry: &HubRegistry,
+    slot: &PublicationSlot,
+    required: &[Required],
+    request: &RequestContext<'_>,
+) -> io::Result<Vec<Value>> {
+    let mut writer = registry.writer(
+        request
+            .snapshot()
+            .required_deadline()?
+            .saturating_duration_since(Instant::now()),
+        request.cancellation(),
+    )?;
+    let document = writer.snapshot().clone();
+    let mut released = Vec::new();
+    for (kind, id, artifact) in document.entries() {
+        let consumer = graphit_hub::registry::consumer_for_artifact(slot.clone(), kind);
+        if artifact.consumer != consumer {
+            continue;
+        }
+        for installed in &artifact.installations {
+            let producer = installed.original_source.producer();
+            if !installed.owners.contains(&Owner::Broker)
+                || required.iter().any(|required| {
+                    required.producer == producer
+                        && required.artifact_type == kind
+                        && required.id == id
+                })
+            {
+                continue;
+            }
+            request.check()?;
+            let owners = unprotected(&installed.owners);
+            writer.set_owners(&consumer, kind, id, installed.target, owners)?;
+            released.push(json!({"artifact_type":kind,"id":id,"producer":producer,
+                "target":installed.target}));
+        }
+    }
+    Ok(released)
+}
+
+/// The owners of an artifact the Broker no longer requires: the Broker's protection goes,
+/// the installation stays (as the engineer's when nothing else owned it).
+pub(super) fn unprotected(owners: &graphit_hub::registry::Owners) -> graphit_hub::registry::Owners {
+    owners
+        .without(&Owner::Broker)
+        .unwrap_or_else(graphit_hub::registry::Owners::direct)
 }
 
 /// Install a missing or out-of-spec required artifact for one target; keep one in spec.
@@ -135,6 +188,25 @@ async fn ensure(
         && existing.original_source.version() == &literal
     {
         let current = existing.original_source.version().as_str();
+        if !existing.owners.contains(&Owner::Broker) {
+            let mut owners = existing.owners.clone();
+            owners.insert(Owner::Broker);
+            registry
+                .writer(
+                    request
+                        .snapshot()
+                        .required_deadline()?
+                        .saturating_duration_since(Instant::now()),
+                    request.cancellation(),
+                )?
+                .set_owners(
+                    &graphit_hub::registry::consumer_for_artifact(slot.clone(), kind),
+                    kind,
+                    &required.id,
+                    existing.target,
+                    owners,
+                )?;
+        }
         return Ok(json!({"state":"kept","installed_version":current}));
     }
     let previous = existing.map(|existing| existing.original_source.version().clone());
@@ -161,6 +233,7 @@ async fn ensure(
         credential,
         request,
         &mut effects,
+        (Some(Owner::Broker), Members::Resolve),
     )
     .await
     {

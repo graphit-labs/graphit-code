@@ -147,7 +147,7 @@ pub(super) async fn execute(
                     .1
                     .insert(source.producer());
             }
-            entries.push(json!({"artifact_type":kind,"id":id,"version":source.version(),"producer":source.producer(),"target":installed.target,"origin":source.remote_file_origin(),"alias":installed.alias,"entry_name":installed.entry_name,"display":installed.display}));
+            entries.push(json!({"artifact_type":kind,"id":id,"version":source.version(),"producer":source.producer(),"target":installed.target,"origin":source.remote_file_origin(),"alias":installed.alias,"entry_name":installed.entry_name,"display":installed.display,"owners":installed.owners}));
             matched += 1;
         }
         if next_offset.is_some() {

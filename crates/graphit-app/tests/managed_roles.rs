@@ -717,6 +717,7 @@ async fn installed_hub_rule_is_captured_and_project_override_wins() {
                 display: None,
                 backend: InstalledBackend::DynamicContext,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })
         .unwrap();

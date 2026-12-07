@@ -262,8 +262,8 @@ pub struct ProjectionPlanner {
 enum Entry {
     /// This name, else the first regular file.
     Named(&'static str),
-    /// The one regular file named `<name>.<event>`.
-    Hook(graphit_core::git_hooks::Event),
+    /// The one regular file named `<name>.<event>.sh` or `<name>.<event>.md`.
+    Hook(hook::HookName),
 }
 /// Pure derived data for provisioning/removal. No filesystem observation or ownership proof.
 #[derive(Clone, Debug)]
@@ -398,9 +398,10 @@ impl ProjectionPlanner {
             ),
             ArtifactType::Rule => (None, Some(Entry::Named("RULE.md")), ""),
             ArtifactType::Hook => {
-                // The installed name keeps the artifact's event: Git runs it for that event.
-                let event = hook::event(name).map_err(|_| invalid(ProjectionStage::Validate))?;
-                if hook::event(request.source.id().basename()).ok() != Some(event) {
+                // The installed name keeps the artifact's event and runner: Git runs it for that
+                // event, with bash or through the agent.
+                let event = hook::parse(name).map_err(|_| invalid(ProjectionStage::Validate))?;
+                if hook::parse(request.source.id().basename()).ok() != Some(event) {
                     return Err(invalid(ProjectionStage::Validate));
                 }
                 let brand = self.brand_directory.as_deref().ok_or_else(unsupported)?;
@@ -535,13 +536,13 @@ fn select_file(
 
 fn select_hook(
     root: &Path,
-    event: graphit_core::git_hooks::Event,
+    event: hook::HookName,
     limits: ProjectionLimits,
     mode: ArtifactMode,
 ) -> Result<PathBuf, ProjectionError> {
     let named = |name: &std::ffi::OsStr| {
         name.to_str()
-            .is_some_and(|name| hook::event(name).ok() == Some(event))
+            .is_some_and(|name| hook::parse(name).ok() == Some(event))
     };
     let mut matching = files(root, limits, mode, named, 2)?.into_iter();
     let selected = matching

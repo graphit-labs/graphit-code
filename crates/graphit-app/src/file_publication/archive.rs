@@ -1,7 +1,7 @@
 //! Finalized ordinary ZIP bytes retained under one original request.
 use graphit_core::{
     artifact_store::{CapturedSourceFile, CapturedSourceReader, CopyPolicy, SourceReadLimits},
-    git_hooks::Event,
+    project_identity::ProjectId,
 };
 use graphit_fs::NodeKind;
 use graphit_hub::{
@@ -17,6 +17,16 @@ use std::{
 };
 use tempfile::TempDir;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+/// What a payload of the published kind must hold besides valid entries.
+#[derive(Clone, Copy)]
+pub(super) enum Shape {
+    Any,
+    /// Exactly its one `<name>.<event>.sh|md` file.
+    Hook(graphit_hub::hook::HookName),
+    /// A valid `POWER.json` whose members default to this producer.
+    Power(ProjectId),
+}
 
 pub(super) struct Archive {
     pub(super) file: CapturedSourceFile,
@@ -36,7 +46,7 @@ fn zip_error(error: zip::result::ZipError) -> io::Error {
 /// validation before any payload/catalog I/O, without retaining file bodies.
 pub(super) fn spool(
     source: &CapturedSourceReader,
-    hook: Option<Event>,
+    shape: Shape,
     policy: &HubResourcePolicy,
     original: &RequestContext<'_>,
     check: &impl Fn() -> io::Result<()>,
@@ -112,16 +122,17 @@ pub(super) fn spool(
     if file.metadata()?.len() > policy.copy().total_file_bytes_limit() {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    let archive = received(owner, file, hook, policy, original, check)?;
+    let archive = received(owner, file, shape, policy, original, check)?;
     Ok(archive)
 }
 
 /// Retain exactly the finalized received ZIP, without rebuilding its entries.
-/// A hook payload must hold its one `<name>.<event>` file.
+/// A hook payload must hold its one `<name>.<event>.sh|md` file, a power payload a valid
+/// `POWER.json`.
 pub(super) fn received(
     owner: TempDir,
     mut file: File,
-    hook: Option<Event>,
+    shape: Shape,
     policy: &HubResourcePolicy,
     original: &RequestContext<'_>,
     check: &impl Fn() -> io::Result<()>,
@@ -134,8 +145,14 @@ pub(super) fn received(
     // The ordinary FILE consumer rejects ambiguous names, links, special modes,
     // duplicate headers, invalid CRC and path/resource overflows here as well.
     let verified = stage_file_payload(&mut file, owner.path(), policy.copy(), original.snapshot())?;
-    if let Some(event) = hook {
-        graphit_hub::hook::payload_file(verified.path(), event)?;
+    match shape {
+        Shape::Any => {}
+        Shape::Hook(hook) => {
+            graphit_hub::hook::payload_file(verified.path(), hook)?;
+        }
+        Shape::Power(producer) => {
+            graphit_hub::power::read(verified.path(), producer, policy.projection())?;
+        }
     }
     drop(verified);
     file.seek(SeekFrom::Start(0))?;

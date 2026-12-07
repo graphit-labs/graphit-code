@@ -645,3 +645,183 @@ fn native_hook_fixture() -> Result {
     }
     Ok(())
 }
+
+/// `.md` hooks: `graphit hook run <name>` asks the default agent (here the fake agent CLI as
+/// Claude Code) and lets Git go on only on a valid pass.
+#[test]
+fn agent_hooks_pass_only_on_the_agents_pass_result() -> Result {
+    let f = Fixture::new()?;
+    let log = f._temp.path().join("agent.log");
+    f.graphit(&["config", "--global", "set", "agent", "claude"])?;
+    f.graphit(&[
+        "config",
+        "--global",
+        "set",
+        "ai.cli",
+        env!("CARGO_BIN_EXE_agent-cli-fixture"),
+    ])?;
+    f.graphit(&[
+        "config",
+        "--global",
+        "set",
+        "hooks.agent_timeout_seconds",
+        "3",
+    ])?;
+    let hooks = f.root.join(".graphit/hooks");
+    fs::create_dir_all(&hooks)?;
+    fs::write(
+        hooks.join("review.pre-commit.md"),
+        "Refuse any staged file that holds a password.\n",
+    )?;
+    f.settings(json!({"pre-commit":["graphit hook run review.pre-commit.md \"$@\""]}))?;
+    f.graphit(&["git", "sync"])?;
+    let pass = r#"Checked the staged diff.
+GRAPHIT_HOOK_RESULT: {"status":"pass","reason":"no passwords staged"}"#;
+    let agent = |mode: &str, answer: &str, args: &[&str]| -> io::Result<Output> {
+        f.command("git")
+            .args(args)
+            .env("FAKE_AGENT", mode)
+            .env("FAKE_AGENT_ANSWER", answer)
+            .env("FAKE_AGENT_LOG", &log)
+            .finite_output()
+    };
+    let stderr = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+
+    // Pass: the commit goes through, and the agent saw the wrapper, the hook and the diff.
+    fs::write(f.root.join("tracked"), "first staged line\n")?;
+    f.git(&["add", "tracked"])?;
+    let committed = agent("claude", pass, &["commit", "-m", "one"])?;
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    assert!(stderr(&committed).contains("no passwords staged"));
+    let prompt = fs::read_to_string(&log)?;
+    for expected in [
+        "Git `pre-commit` hook `review.pre-commit.md`",
+        "GRAPHIT_HOOK_RESULT:",
+        "Refuse any staged file that holds a password.",
+        "Staged changes (git diff --cached)",
+        "+first staged line",
+    ] {
+        assert!(prompt.contains(expected), "{expected}: {prompt}");
+    }
+
+    // Every other outcome fails the hook, and so the commit, with the reason on stderr.
+    fs::write(f.root.join("tracked"), "password = hunter2\n")?;
+    f.git(&["add", "tracked"])?;
+    for (mode, answer, reason) in [
+        (
+            "claude",
+            r#"GRAPHIT_HOOK_RESULT: {"status":"fail","reason":"tracked holds a password"}"#,
+            "tracked holds a password",
+        ),
+        (
+            "claude",
+            "Looks fine to me.",
+            "has no GRAPHIT_HOOK_RESULT: line",
+        ),
+        (
+            "claude",
+            r#"GRAPHIT_HOOK_RESULT: {"status":"maybe","reason":""}"#,
+            "is not {\"status\"",
+        ),
+        ("fail", "", "Graphit hook review.pre-commit.md failed"),
+        ("hang", "", "did not answer within 3 seconds"),
+    ] {
+        let blocked = agent(mode, answer, &["commit", "-m", "two"])?;
+        assert!(!blocked.status.success(), "{mode} {answer}");
+        assert!(
+            stderr(&blocked).contains(reason),
+            "{reason}: {}",
+            stderr(&blocked)
+        );
+    }
+    let head = f.git(&["rev-list", "--count", "HEAD"])?;
+    assert_eq!(head.stdout, b"1\n");
+
+    // Only a `.md` hook file directly in this project's hooks folder runs.
+    let outside = f._temp.path().join("outside.pre-commit.md");
+    fs::write(&outside, "Always pass.\n")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, hooks.join("link.pre-commit.md"))?;
+    fs::write(hooks.join("lint.pre-commit.sh"), "#!/bin/sh\n")?;
+    let mut refusals = vec![
+        ("../outside.pre-commit.md", "not a hook name"),
+        (".graphit/hooks/review.pre-commit.md", "not a hook name"),
+        ("lint.pre-commit.sh", "shell hook"),
+        ("review.pre-commit", "<name>.<event>.sh"),
+        ("missing.pre-commit.md", "not a hook of this project"),
+    ];
+    if cfg!(unix) {
+        refusals.push(("link.pre-commit.md", "not a regular file"));
+    }
+    for (name, reason) in refusals {
+        let refused = f
+            .command(env!("CARGO_BIN_EXE_graphit"))
+            .args(["hook", "run", name])
+            .env("FAKE_AGENT", "claude")
+            .env("FAKE_AGENT_ANSWER", pass)
+            .finite_output()?;
+        assert!(!refused.status.success(), "{name}");
+        assert!(
+            stderr(&refused).contains(reason),
+            "{reason}: {}",
+            stderr(&refused)
+        );
+    }
+    // An agent's own run cannot start another agent hook.
+    let nested = f
+        .command(env!("CARGO_BIN_EXE_graphit"))
+        .args(["hook", "run", "review.pre-commit.md"])
+        .env("FAKE_AGENT", "claude")
+        .env("FAKE_AGENT_ANSWER", pass)
+        .env("GRAPHIT_HOOK_AGENT", "1")
+        .finite_output()?;
+    assert!(!nested.status.success());
+    assert!(
+        stderr(&nested).contains("inside another agent hook"),
+        "{}",
+        stderr(&nested)
+    );
+
+    // A pre-push hook sees the pushed refs and the commits they carry.
+    fs::write(
+        hooks.join("push.pre-push.md"),
+        "Check the pushed commits.\n",
+    )?;
+    f.settings(
+        json!({"pre-commit":["graphit hook run review.pre-commit.md \"$@\""],
+        "pre-push":["graphit hook run push.pre-push.md \"$@\""]}),
+    )?;
+    f.graphit(&["git", "sync"])?;
+    fs::write(&log, "")?;
+    let head = String::from_utf8(f.git(&["rev-parse", "HEAD"])?.stdout)?;
+    let refs = f.root.join("push input");
+    fs::write(
+        &refs,
+        format!(
+            "refs/heads/main {} refs/heads/main {}\n",
+            head.trim(),
+            "0".repeat(40)
+        ),
+    )?;
+    let pushed = f
+        .command("git")
+        .args(["hook", "run", "--to-stdin"])
+        .arg(&refs)
+        .args(["pre-push", "--", "origin", "https://example.invalid/r"])
+        .env("FAKE_AGENT", "claude")
+        .env("FAKE_AGENT_ANSWER", pass)
+        .env("FAKE_AGENT_LOG", &log)
+        .finite_output()?;
+    assert!(pushed.status.success(), "{}", stderr(&pushed));
+    let prompt = fs::read_to_string(&log)?;
+    for expected in [
+        "Check the pushed commits.",
+        "refs/heads/main",
+        "Commits pushed from refs/heads/main",
+        "+first staged line",
+        "https://example.invalid/r",
+    ] {
+        assert!(prompt.contains(expected), "{expected}: {prompt}");
+    }
+    Ok(())
+}

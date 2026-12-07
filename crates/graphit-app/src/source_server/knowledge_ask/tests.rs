@@ -848,6 +848,7 @@ fn knowledge_imported_lexical_search_mcp_reads_registered_copy_with_native_admis
                         display: None,
                         backend: InstalledBackend::Native,
                         payload: InstalledPayload::Original,
+                        owners: graphit_hub::registry::Owners::direct(),
                     }],
                 })
                 .unwrap();

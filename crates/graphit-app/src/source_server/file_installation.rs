@@ -3,6 +3,7 @@ use super::*;
 mod content_selection;
 pub(super) mod lifecycle;
 mod listing;
+pub(super) mod power;
 pub(super) mod required;
 mod templates;
 pub(super) mod update;
@@ -32,7 +33,7 @@ use graphit_hub::{
     publication::{PublicationOutcome, ScopedCoordinator},
     registry::{
         ArtifactDisplayMetadata, HubRegistry, Installation, InstalledArtifact, InstalledBackend,
-        InstalledPayload,
+        InstalledPayload, Owner,
     },
     remote_version::VersionSelector,
 };
@@ -219,6 +220,8 @@ async fn execute(
         )
     };
     let mut outcome = json!({"status":"error","cache":"not_attempted"});
+    // Content reads record nothing; an install or update by the engineer owns the artifact.
+    let owner = operation.writes().then_some(Owner::Direct);
     let result = install(
         state,
         &mut input,
@@ -226,6 +229,7 @@ async fn execute(
         credential,
         request,
         &mut outcome,
+        (owner, Members::Resolve),
     )
     .await;
     match result {
@@ -248,6 +252,25 @@ async fn execute(
         }
     }
 }
+/// What installing a power does with its members.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Members {
+    /// Install or update the members its manifest lists and release the ones it dropped.
+    Resolve,
+    /// Leave them: `hub sync` restores each recorded member on its own.
+    Keep,
+}
+
+/// A project installation that was published.
+pub(super) struct Installed {
+    pub source: SourceRef,
+    pub paths: graphit_core::project_paths::ProjectPaths,
+    pub project_version: String,
+    pub binding: graphit_hub::NativeBinding,
+}
+
+/// Install one artifact, recording `owner` among its owners (`None` keeps an installation's
+/// owners); a power then installs its members.
 async fn install(
     state: &State,
     input: &mut InstallArguments,
@@ -255,7 +278,36 @@ async fn install(
     credential: &str,
     request: &RequestContext<'_>,
     outcome: &mut Value,
+    (owner, members): (Option<Owner>, Members),
 ) -> io::Result<()> {
+    let installed =
+        install_one(state, input, operation, credential, request, outcome, owner).await?;
+    if let Some(installed) = installed
+        && installed.source.artifact_type() == ArtifactType::Power
+        && members == Members::Resolve
+    {
+        power::install_members(
+            state,
+            &input.selection,
+            &installed,
+            credential,
+            request,
+            outcome,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn install_one(
+    state: &State,
+    input: &mut InstallArguments,
+    operation: &Operation,
+    credential: &str,
+    request: &RequestContext<'_>,
+    outcome: &mut Value,
+    owner: Option<Owner>,
+) -> io::Result<Option<Installed>> {
     let policy = &state.policy.native_install.hub;
     input.selection.validate(policy)?;
     if input
@@ -459,7 +511,7 @@ async fn install(
             transport.read_text_file(stage.path(), path, state.policy.content.max_output_bytes)?;
         outcome["cache"] = "ephemeral".into();
         before()?;
-        return Ok(());
+        return Ok(None);
     }
     let previous = {
         let document = registry.load()?;
@@ -559,7 +611,7 @@ async fn install(
         before()?;
         outcome["content"] = content;
         outcome["cache"] = "Verified".into();
-        return Ok(());
+        return Ok(None);
     }
     let resolved = resolved.as_ref().ok_or(io::ErrorKind::InvalidData)?;
     before()?;
@@ -647,12 +699,13 @@ async fn install(
                 entry_name: None,
                 backend: InstalledBackend::GlobalCache,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })?;
         outcome["publication"] =
             json!({"change":if changed {"MetadataOnly"} else {"VerifiedUnchanged"}});
         before()?;
-        return Ok(());
+        return Ok(None);
     }
 
     let core = ArtifactStore::new(scope.clone(), policy.artifacts());
@@ -679,6 +732,7 @@ async fn install(
         &source,
         &coordinator,
         (Some(&display), expected),
+        owner,
         request,
         &before,
     );
@@ -699,7 +753,13 @@ async fn install(
         }
     }
     before()?;
-    Ok(())
+    let (paths, _, version) = project.ok_or(io::ErrorKind::InvalidInput)?;
+    Ok(Some(Installed {
+        source,
+        paths: paths.clone(),
+        project_version: version.version().to_owned(),
+        binding,
+    }))
 }
 
 /// Projection fields shared by the local and remote source consumers.
@@ -728,6 +788,7 @@ pub(super) fn publish(
     source: &SourceRef,
     coordinator: &ScopedCoordinator,
     metadata: (Option<&ArtifactDisplayMetadata>, Option<&Installation>),
+    owner: Option<Owner>,
     request: &RequestContext<'_>,
     check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<PublicationOutcome> {
@@ -757,7 +818,8 @@ pub(super) fn publish(
     }
     let writer = || -> io::Result<graphit_hub::publication::PublicationWriter> {
         check()?;
-        let writer = coordinator.writer(request).map_err(io::Error::other)?;
+        let mut writer = coordinator.writer(request).map_err(io::Error::other)?;
+        writer.set_owner(owner.clone());
         check()?;
         let target = InstallationTarget::for_artifact(binding, source.artifact_type());
         if let Some(old) = writer
@@ -904,8 +966,10 @@ pub(super) fn publish(
             .map_err(|error| publication_failure(*error))?;
         drop(writer);
         #[cfg(unix)]
+        if graphit_hub::hook::parse(plan.name())
+            .is_ok_and(|hook| hook.runner == graphit_hub::hook::Runner::Shell)
         {
-            // Git hooks are executables; whoever may read the file may run it.
+            // Shell hooks are executables; whoever may read the file may run it.
             use std::os::unix::fs::PermissionsExt;
             let path = plan.destination().as_path();
             let mut permissions = std::fs::metadata(path)?.permissions();
@@ -1066,6 +1130,20 @@ pub(super) fn unregister_hook(
     Ok(())
 }
 
+/// `required_by_broker` or `required_by_power` when an owner refused a removal.
+pub(crate) fn refusal_code(error: &io::Error) -> Option<&'static str> {
+    let cause = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<FileEffectFailure>())
+        .and_then(|effect| effect.cause.get_ref())?;
+    if cause.is::<crate::required_artifacts::RequiredByBroker>() {
+        Some("required_by_broker")
+    } else if cause.is::<power::RequiredByPower>() {
+        Some("required_by_power")
+    } else {
+        None
+    }
+}
 fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
 }
@@ -1074,13 +1152,11 @@ fn operation_failure(error: io::Error) -> CallToolResult {
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<FileEffectFailure>())
         .is_some_and(|effect| effect.outcome["source"] == "local");
-    let required = error
-        .get_ref()
-        .and_then(|cause| cause.downcast_ref::<FileEffectFailure>())
-        .and_then(|effect| effect.cause.get_ref())
-        .is_some_and(|cause| cause.is::<crate::required_artifacts::RequiredByBroker>());
+    let refusal = refusal_code(&error);
+    let unknown = crate::remote_file_install::find_unknown_provider(&error);
     let code = match error.kind() {
-        io::ErrorKind::PermissionDenied if required => "required_by_broker",
+        _ if unknown.is_some() => "unknown_provider",
+        io::ErrorKind::PermissionDenied if refusal.is_some() => refusal.unwrap_or_default(),
         io::ErrorKind::PermissionDenied => "authentication_or_permission_denied",
         io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => "request_cancelled_or_expired",
         io::ErrorKind::InvalidInput => "invalid_arguments",
@@ -1096,9 +1172,18 @@ fn operation_failure(error: io::Error) -> CallToolResult {
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<FileEffectFailure>())
     {
-        return crate::mcp_output::typed_error(
-            json!({"status":"error","code":code,"outcome":effect.outcome}),
-        );
+        let mut body = json!({"status":"error","code":code,"outcome":effect.outcome});
+        if let Some(unknown) = unknown {
+            body["provider"] = unknown.provider.clone().into();
+            body["configured_providers"] = json!(unknown.configured);
+            body["message"] = unknown.to_string().into();
+        }
+        return crate::mcp_output::typed_error(body);
+    }
+    if let Some(unknown) = unknown {
+        return crate::mcp_output::typed_error(json!({"status":"error","code":code,
+            "provider":unknown.provider,"configured_providers":unknown.configured,
+            "message":unknown.to_string()}));
     }
     failure(code)
 }

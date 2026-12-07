@@ -150,8 +150,16 @@ impl SourceServer {
                     .await
                 }
                 Query::Install(op, input) => {
-                    install::apply(&context, input, op, selected, scope.as_ref(), &mut outcome)
-                        .await
+                    install::apply(
+                        &context,
+                        input,
+                        op,
+                        selected,
+                        scope.as_ref(),
+                        &mut outcome,
+                        Some(graphit_hub::registry::Owner::Direct),
+                    )
+                    .await
                 }
                 Query::Lifecycle(op, input) => {
                     let native = crate::remote_file_install::lifecycle::Arguments {

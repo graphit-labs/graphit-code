@@ -3,7 +3,8 @@ use crate::{
     ArtifactType, Projection, ProjectionError, ProjectionPlanner, ProjectionRequest,
     registry::{
         ArtifactDisplayMetadata, DerivedPayload, HubDocument, HubRegistry, HubWriter, Installation,
-        InstalledArtifact, InstalledBackend, InstalledPayload, consumer_for_artifact,
+        InstalledArtifact, InstalledBackend, InstalledPayload, Owner, Owners,
+        consumer_for_artifact,
     },
 };
 use graphit_core::{
@@ -122,6 +123,9 @@ impl ScopedCoordinator {
             consumer,
         })
     }
+    pub fn registry(&self) -> &HubRegistry {
+        &self.registry
+    }
     /// The PROJECT whose checkout receives the publications; none for a global scope.
     pub fn project_paths(&self) -> Option<&graphit_core::project_paths::ProjectPaths> {
         self.registry.project_paths()
@@ -144,6 +148,7 @@ impl ScopedCoordinator {
             core,
             hub,
             context: std::sync::Arc::clone(request.snapshot()),
+            owner: None,
         })
     }
 }
@@ -152,8 +157,15 @@ pub struct PublicationWriter {
     core: ArtifactWriter,
     hub: HubWriter,
     context: std::sync::Arc<graphit_core::artifact_store::SnapshotContext>,
+    /// The reason this publication installs; `None` keeps an installation's owners (a new
+    /// installation is then `Direct`).
+    owner: Option<Owner>,
 }
 impl PublicationWriter {
+    /// Record `owner` among the published installation's owners.
+    pub fn set_owner(&mut self, owner: Option<Owner>) {
+        self.owner = owner;
+    }
     pub fn consumer(&self) -> &PublicationSlot {
         &self.coordinator.consumer
     }
@@ -208,6 +220,13 @@ impl PublicationWriter {
             .iter_mut()
             .find(|old| old.target == installation.target)
         {
+            // An installation keeps every reason it had to stay; this publication may add one.
+            let mut installation = installation;
+            if self.owner.is_some() {
+                installation.owners.merge(&previous.owners);
+            } else {
+                installation.owners = previous.owners.clone();
+            }
             *previous = installation;
         } else {
             entry.installations.push(installation);
@@ -285,6 +304,10 @@ impl PublicationWriter {
         let source = match &projection {
             Projection::Physical(plan) => plan.source(),
             Projection::DynamicRule(plan) => plan.source(),
+            // A power is its record: its members are installed as artifacts of their own.
+            Projection::Native(plan) if plan.source().artifact_type() == ArtifactType::Power => {
+                plan.source()
+            }
             Projection::Native(_) => return Ok(outcome(PublicationChange::Unsupported)),
         };
         let backend = match &projection {
@@ -295,7 +318,7 @@ impl PublicationWriter {
                 name: plan.name().into(),
             },
             Projection::DynamicRule(_) => InstalledBackend::DynamicContext,
-            Projection::Native(_) => unreachable!(),
+            Projection::Native(_) => InstalledBackend::Native,
         };
         let payload = match derived {
             Some(derived) => InstalledPayload::Derived(Box::new(DerivedPayload {
@@ -316,6 +339,7 @@ impl PublicationWriter {
             entry_name: request.entry_name.map(str::to_owned),
             backend,
             payload,
+            owners: Owners::of(self.owner.clone().unwrap_or(Owner::Direct)),
         });
         self.hub.preflight_metadata(&desired).map_err(failure)?;
         let Projection::Physical(plan) = &projection else {
@@ -398,6 +422,20 @@ impl PublicationWriter {
             .put_metadata(desired)
             .map_err(|error| after_physical(error, change))?;
         Ok(outcome(PublicationChange::Physical(change)))
+    }
+    /// Replace the owners of one installation of this writer's checkout.
+    pub fn set_owners(
+        &mut self,
+        kind: ArtifactType,
+        id: &str,
+        target: crate::InstallationTarget,
+        owners: Owners,
+    ) -> PublicResult<bool> {
+        self.context.check().map_err(failure)?;
+        let consumer = consumer_for_artifact(self.consumer().clone(), kind);
+        self.hub
+            .set_owners(&consumer, kind, id, target, owners)
+            .map_err(failure)
     }
     pub fn remove(&mut self, key: &ArtifactKey) -> PublicResult<PublicationOutcome> {
         self.context.check().map_err(failure)?;

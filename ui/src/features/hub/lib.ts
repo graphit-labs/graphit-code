@@ -11,7 +11,50 @@ import { storage, store } from '@/lib/utils'
 /** The file most artifacts of a kind are written around; the reader can type any other path. */
 export function mainFile(kind: string, id: string): string {
   const base = id.split('/').pop() ?? id
-  return kind === 'skill' ? 'SKILL.md' : kind === 'mcp' ? 'mcp.json' : `${base}.md`
+  return kind === 'skill' ? 'SKILL.md' : kind === 'mcp' ? 'mcp.json' : kind === 'power' ? POWER_MANIFEST : kind === 'hook' ? base : `${base}.md`
+}
+
+/** A power's one file: the artifacts it installs together. */
+export const POWER_MANIFEST = 'POWER.json'
+
+/** Git events a hook artifact may be named for (graphit_core::git_hooks::Event). */
+export const GIT_EVENTS = [
+  'applypatch-msg', 'pre-applypatch', 'post-applypatch', 'pre-commit', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg',
+  'post-commit', 'pre-rebase', 'post-checkout', 'post-merge', 'pre-push', 'pre-receive', 'update', 'proc-receive', 'post-receive',
+  'post-update', 'reference-transaction', 'push-to-checkout', 'pre-auto-gc', 'post-rewrite', 'sendemail-validate', 'fsmonitor-watchman',
+  'p4-changelist', 'p4-prepare-changelist', 'p4-post-changelist', 'p4-pre-submit', 'post-index-change',
+] as const
+
+/**
+ * A hook artifact's file name, the last segment of its id: `<name>.<event>.sh` (a shell script)
+ * or `<name>.<event>.md` (instructions the default agent checks). Events that speak a protocol
+ * with Git take no `.md` hook.
+ */
+export function hookName(id: string): { event: string; runner: 'shell' | 'agent' } | null {
+  const base = id.split('/').pop() ?? id
+  const match = /^(.+)\.([a-z0-9-]+)\.(sh|md)$/.exec(base)
+  if (!match || !match[1] || match[1].startsWith('.')) return null
+  const event = match[2]!
+  if (!(GIT_EVENTS as readonly string[]).includes(event)) return null
+  const runner = match[3] === 'sh' ? 'shell' : 'agent'
+  if (runner === 'agent' && (event === 'proc-receive' || event === 'fsmonitor-watchman')) return null
+  return { event, runner }
+}
+
+/** One member of a power, as its manifest lists it. */
+export type PowerMember = { producer?: string; artifact_type: string; id: string; version: string; exact: boolean }
+
+/** The members of a POWER.json, or null when it does not read as one. */
+export function powerMembers(text: string): PowerMember[] | null {
+  try {
+    const manifest = JSON.parse(text) as { v?: unknown; artifacts?: unknown }
+    if (manifest.v !== 1 || !Array.isArray(manifest.artifacts)) return null
+    return manifest.artifacts.filter(
+      (m): m is PowerMember => !!m && typeof m === 'object' && typeof m.artifact_type === 'string' && typeof m.id === 'string' && typeof m.version === 'string',
+    )
+  } catch {
+    return null
+  }
 }
 
 const BINDING_KEY = 'graphit.hub.binding'

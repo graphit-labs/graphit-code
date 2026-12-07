@@ -346,6 +346,7 @@ pub(crate) async fn register_copy(
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })
         .unwrap();

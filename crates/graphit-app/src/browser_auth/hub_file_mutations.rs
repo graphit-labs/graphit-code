@@ -66,6 +66,12 @@ fn classified(error: &io::Error) -> (StatusCode, &'static str) {
         .get_ref()
         .and_then(|error| error.downcast_ref::<FileEffectFailure>())
         .is_some_and(|effect| effect.outcome["operation"] == "install_local");
+    if let Some(code) = crate::source_server::file_installation::refusal_code(error) {
+        return (StatusCode::CONFLICT, code);
+    }
+    if crate::remote_file_install::find_unknown_provider(error).is_some() {
+        return (StatusCode::BAD_REQUEST, "unknown_provider");
+    }
     match error.kind() {
         io::ErrorKind::PermissionDenied => {
             (StatusCode::FORBIDDEN, "authentication_or_permission_denied")

@@ -136,6 +136,7 @@ pub(crate) fn prepare(
             DeliveryFailure {
                 code: "invalid_arguments",
                 exit: 2,
+                reason: None,
             },
         )
     })?;
@@ -151,6 +152,7 @@ pub(crate) fn prepare(
             DeliveryFailure {
                 code: "invalid_arguments",
                 exit: 2,
+                reason: None,
             },
         ));
     }
@@ -167,12 +169,21 @@ pub(crate) fn prepare(
 pub(crate) struct DeliveryFailure {
     code: &'static str,
     exit: u8,
+    /// Why an owner refused the removal, from the outcome.
+    reason: Option<String>,
 }
 impl std::fmt::Display for DeliveryFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "Hub lifecycle failed: {}", self.code)?;
-        if self.code == "required_by_broker" {
-            formatter.write_str(" (the active Broker's policy requires this artifact)")?;
+        match (&self.reason, self.code) {
+            (Some(reason), _) => write!(formatter, " ({reason})")?,
+            (None, "required_by_broker") => {
+                formatter.write_str(" (the active Broker's policy requires this artifact)")?
+            }
+            (None, "required_by_power") => {
+                formatter.write_str(" (an installed power still needs this artifact)")?
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -186,6 +197,7 @@ pub(crate) fn delivery_failure(
         return DeliveryFailure {
             code: "request_cancelled",
             exit: 130,
+            reason: None,
         };
     }
     let code = result
@@ -199,10 +211,17 @@ pub(crate) fn delivery_failure(
         Some("request_cancelled_or_expired") => ("request_cancelled_or_expired", 1),
         Some("installation_conflict") => ("installation_conflict", 1),
         Some("required_by_broker") => ("required_by_broker", 1),
+        Some("required_by_power") => ("required_by_power", 1),
         Some("artifact_not_found") => ("artifact_not_found", 1),
         _ => ("file_lifecycle_failed", 1),
     };
-    DeliveryFailure { code, exit }
+    let reason = result
+        .structured_content
+        .as_ref()
+        .and_then(|value| value.pointer("/outcome/reason"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    DeliveryFailure { code, exit, reason }
 }
 pub fn cli_exit_code(error: &(dyn std::error::Error + 'static)) -> Option<u8> {
     let mut error = Some(error);

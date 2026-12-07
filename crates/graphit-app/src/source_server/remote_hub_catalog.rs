@@ -19,6 +19,9 @@ fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
 }
 fn operation_failure(error: io::Error) -> CallToolResult {
+    if let Some(result) = crate::remote_file_install::unknown_provider_result(&error) {
+        return result;
+    }
     let code = if catalog::is_restart(&error) {
         "catalog_restart_required"
     } else {

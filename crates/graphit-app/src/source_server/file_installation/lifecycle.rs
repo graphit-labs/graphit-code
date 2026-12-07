@@ -183,6 +183,19 @@ pub(in crate::source_server) fn apply_selected(
         outcome["reason"] = refusal.to_string().into();
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
     }
+    if let Some(power) = super::power::needed_by(writer.snapshot(), &selected.owners) {
+        outcome["required_by"] = serde_json::to_value(&power).map_err(io::Error::other)?;
+        let refusal = super::power::RequiredByPower { power };
+        outcome["reason"] = refusal.to_string().into();
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+    }
+    // A power's members go with it unless something else still needs them.
+    let power = match selected.target {
+        InstallationTarget::NativeBinding { binding } if kind == ArtifactType::Power => {
+            Some(super::power::owner(&selected.original_source, binding))
+        }
+        _ => None,
+    };
     // Forget leaves the hook file and its `githooks` entry to the user; remove takes both.
     let hook_file = match (&selected.backend, operation) {
         (InstalledBackend::Physical { name, .. }, Operation::Remove)
@@ -205,6 +218,18 @@ pub(in crate::source_server) fn apply_selected(
     drop(writer);
     if let Some(file) = hook_file {
         super::unregister_hook(state, paths, &file, request)?;
+    }
+    if let Some(power) = power {
+        current()?;
+        let released = super::power::release(
+            state,
+            paths,
+            &power,
+            &|_, _, _| false,
+            matches!(operation, Operation::Forget),
+            request,
+        )?;
+        outcome["members"] = released.into();
     }
     current()
 }

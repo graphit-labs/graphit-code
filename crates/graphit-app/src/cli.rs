@@ -108,6 +108,8 @@ enum Command {
     Index(graphit_app::index_entry::Arguments),
     /// Configure Git hooks and bind native Task/Memory state to commits and merges.
     Git(graphit_app::git_records::Arguments),
+    /// Run a `.md` Git hook of this project with the default agent.
+    Hook(graphit_app::hook_run::Arguments),
     /// Search, query and read the code graph.
     Ast(AstArguments),
     /// Serve the MCP client transport over standard input/output.
@@ -217,6 +219,7 @@ fn style_command_help(mut command: clap::Command, family: &str) -> clap::Command
             "daemon" => "the local daemon",
             "hub" => "Hub artifacts",
             "git" => "the project's Git integration",
+            "hook" => "the project's Git hooks",
             "models" => "local models",
             "package" => "native packages",
             "task" => "Task and Session records",
@@ -1599,6 +1602,19 @@ fn dispatch(
                 ))
                 .map_err(|error| Box::new(error) as Box<dyn std::error::Error>)
         }
+        Command::Hook(graphit_app::hook_run::Arguments {
+            command: graphit_app::hook_run::Command::Run { name, arguments },
+        }) => Ok(runtime.block_on(graphit_app::hook_run::run(
+            graphit_app::hook_run::Context {
+                project: &project,
+                config: &config,
+                policy: &policy,
+                environment: &variables,
+                cancellation: &cancellation,
+            },
+            &name,
+            &arguments,
+        ))),
         Command::Git(arguments) => {
             use std::io::Seek;
             let configured = graphit_app::git_hook_commands::configured(&config)?;

@@ -17,6 +17,7 @@ import {
   type ArtifactKind,
   type AuthoredResource,
   type Listing,
+  type ProjectHook,
   type PublicationDraft,
 } from '@/api/hub'
 import { useProject } from '@/app/project'
@@ -36,7 +37,7 @@ import { cn } from '@/lib/utils'
 import { Branches } from './Branches'
 import { FileView } from './FileView'
 import { BindingSelect, KindBadge, KindIcon } from './kinds'
-import { groupBranches, isBranch, publishError, useBinding } from './lib'
+import { groupBranches, hookName, isBranch, publishError, useBinding } from './lib'
 
 /**
  * Share: what this project publishes on the Broker, the resources it maintains that can be
@@ -124,6 +125,7 @@ function Authored() {
   const authored = useAuthored()
   const [open, setOpen] = useState<AuthoredResource | null>(null)
   const [publishing, setPublishing] = useState<AuthoredResource | null>(null)
+  const [publishingHook, setPublishingHook] = useState<ProjectHook | null>(null)
   const key = (r: AuthoredResource) => `${r.artifact_type}/${r.id}/${r.version}`
   return (
     <section aria-labelledby="hub-authored" className="grid gap-3">
@@ -135,7 +137,7 @@ function Authored() {
         <SkeletonList rows={2} label={t('common.loading')} />
       ) : authored.isError ? (
         <ErrorState message={errorMessage(authored.error, t)} onRetry={() => void authored.refetch()} retrying={authored.isFetching} />
-      ) : authored.data.entries.length === 0 ? (
+      ) : authored.data.entries.length === 0 && authored.data.project_hooks.length === 0 ? (
         <Card>
           <EmptyState compact icon={<FolderOpen />} title={t('hub.share.noAuthored')}>
             {t('hub.share.noAuthoredBody')}
@@ -172,10 +174,25 @@ function Authored() {
                 </li>
               )
             })}
+            {authored.data.project_hooks.map((hook) => (
+              <li key={`hook-file/${hook.file}`} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                <KindIcon kind="hook" className="size-4 shrink-0 text-fg-subtle" />
+                <span className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-2">
+                  <span className="truncate font-mono text-sm font-medium">{hook.file}</span>
+                  <KindBadge kind="hook" />
+                  <span className="text-xs text-fg-muted">{hook.runner === 'agent' ? t('hub.share.hookAgent', { event: hook.event }) : t('hub.share.hookShell', { event: hook.event })}</span>
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => setPublishingHook(hook)}>
+                  <Send />
+                  {t('hub.share.publish')}
+                </Button>
+              </li>
+            ))}
           </ul>
         </Card>
       )}
       {publishing && <PublishDialog resource={publishing} onClose={() => setPublishing(null)} />}
+      {publishingHook && <PublishDialog resource={{ artifact_type: 'hook', id: publishingHook.file, version: '' }} hookFile={publishingHook.file} onClose={() => setPublishingHook(null)} />}
     </section>
   )
 }
@@ -248,6 +265,7 @@ function useValidate() {
   return (draft: PublicationDraft): Errors => {
     const errors: Errors = {}
     if (!draft.id.trim()) errors.id = t('hub.share.form.required')
+    else if (draft.artifact_type === 'hook' && !hookName(draft.id.trim())) errors.id = t('hub.share.form.hookId')
     if (!draft.version.trim()) errors.version = t('hub.share.form.required')
     else if (draft.version.trim().toLowerCase() === 'latest') errors.version = t('hub.share.form.notLatest')
     if (!draft.name.trim()) errors.name = t('hub.share.form.required')
@@ -326,7 +344,11 @@ function PublishedNotice({ producer, kind, id, version, children }: { producer: 
   )
 }
 
-function PublishDialog({ resource, onClose }: { resource: AuthoredResource; onClose: () => void }) {
+/**
+ * Publish a version of a resource. A hook file written in `.graphit/hooks` (`hookFile`) has no
+ * version yet and may take an id with a prefix, as long as it ends in the file's name.
+ */
+function PublishDialog({ resource, hookFile, onClose }: { resource: AuthoredResource; hookFile?: string; onClose: () => void }) {
   const { t } = useTranslation()
   const provider = useHubProvider()
   const scope = useProjectScope()
@@ -340,6 +362,7 @@ function PublishDialog({ resource, onClose }: { resource: AuthoredResource; onCl
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const found = validate(draft)
+    if (hookFile && !found.id && draft.id.trim().split('/').pop() !== hookFile) found.id = t('hub.share.form.hookFile', { file: hookFile })
     setErrors(found)
     if (Object.keys(found).length) return
     files.mutate(draft, {
@@ -358,7 +381,7 @@ function PublishDialog({ resource, onClose }: { resource: AuthoredResource; onCl
             <DialogDescription>{t('hub.share.publishBody', { provider: provider ?? '' })}</DialogDescription>
           </DialogHeader>
           <DialogBody className="grid gap-4">
-            <PublicationFields draft={draft} onChange={setDraft} errors={errors} lockIdentity />
+            <PublicationFields draft={draft} onChange={setDraft} errors={errors} lockIdentity={!hookFile} />
             {files.isError && <ErrorState compact title={t('hub.share.failed')} message={publishError(files.error, t)} />}
           </DialogBody>
           <DialogFooter>
@@ -493,7 +516,13 @@ function UploadPackage() {
                     <span className="min-w-0 text-sm text-fg-muted [overflow-wrap:anywhere]">{file ? t('hub.share.upload.chosen', { name: file.name, size: Math.ceil(file.size / 1024) }) : t('hub.share.upload.noFile')}</span>
                   </div>
                 </Field>
-                <p className="text-sm text-fg-muted sm:col-span-2">{isContext(draft.artifact_type) ? t('hub.share.upload.nativeHint') : t('hub.share.upload.zipHint')}</p>
+                <p className="text-sm text-fg-muted sm:col-span-2">{isContext(draft.artifact_type)
+                    ? t('hub.share.upload.nativeHint')
+                    : draft.artifact_type === 'hook'
+                    ? t('hub.share.upload.hookHint')
+                    : draft.artifact_type === 'power'
+                    ? t('hub.share.upload.powerHint')
+                    : t('hub.share.upload.zipHint')}</p>
               </div>
             )}
             {step === 'describe' && <PublicationFields draft={draft} onChange={setDraft} errors={errors} />}

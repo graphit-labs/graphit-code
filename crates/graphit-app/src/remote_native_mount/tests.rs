@@ -61,6 +61,7 @@ fn remote_entry(
                 .unwrap(),
             ),
             payload: InstalledPayload::Original,
+            owners: graphit_hub::registry::Owners::direct(),
         }],
     }
 }
@@ -97,6 +98,7 @@ fn cache_entry(fixture: &crate::source_server::test_fixture::Fixture) -> Install
             entry_name: None,
             backend: InstalledBackend::GlobalCache,
             payload: InstalledPayload::Original,
+            owners: graphit_hub::registry::Owners::direct(),
         }],
     }
 }
@@ -316,6 +318,7 @@ async fn published_selection_reads_without_a_registry_record() {
         entry_name: None,
         backend,
         payload: InstalledPayload::Original,
+        owners: graphit_hub::registry::Owners::direct(),
     };
     let record = RemoteNativeRecord::new(
         "selected",

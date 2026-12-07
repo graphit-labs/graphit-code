@@ -107,20 +107,22 @@ Status values: `open`, `in_progress`, `completed`, `cancelled`.
 | `hub search --remote --provider P [query] [--producer ID] [--type K] [--id ID]` | a provider's producers (by name prefix), or one producer's catalog |
 | `hub read --type K --id ID [--version V] [--path F]` | an installed manifest or file |
 | `hub install\|update --provider P --producer ID --type K --id ID [--version V]` | install or update in this project |
-| `hub remove --type K --id ID [--version V]` | remove from this project (refused for an artifact the Broker requires) |
+| `hub remove --type K --id ID [--version V]` | remove from this project (refused for an artifact the Broker requires or an installed power lists); removing a power removes the members nothing else needs |
 | `hub install-local --source-dir D --producer ID --kind K --id ID --version V` | install from a folder |
 | `hub install-native --provider P --producer ID --kind ast\|knowledge --id ID --version V` | install an indexed context |
 | `hub sync [--global]` | reinstall the recorded versions |
-| `hub forget --kind K --id ID [--version V]` | drop an installation record, keep its files |
+| `hub forget --kind K --id ID [--version V]` | drop an installation record, keep its files (refused like `remove`) |
 | `hub publish --provider P --kind K --id ID --version V --name N [--dependency K ID V]… [--set-latest]` | publish a file artifact |
 | `hub publish-native --provider P --kind ast\|knowledge --id ID --version V --name N [--skip-project-metadata]` | publish this project's code graph or wiki; `--skip-project-metadata` leaves the Hub project's name untouched |
 | `hub unpublish --provider P --producer ID --kind K --id ID --version V \| --all-versions \| --retain N` | retract from the catalog; `--retain N` keeps the newest N versions and `latest` |
 | `hub set-latest --provider P --producer ID --kind K --id ID --version V` | point `latest` at a version the catalog already holds (rollback) |
 | `package install\|export\|inspect\|import` | move native packages by file |
 
-Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power`, `mcp`, `language`, `hook` (a Git
-hook named `<name>.<event>`), and `ast`, `knowledge` for indexed contexts. `sync` also installs the
-artifacts the active Broker requires.
+Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power` (a set of other artifacts, from a
+`POWER.json`), `mcp`, `language`, `hook` (a Git hook named `<name>.<event>.sh` or
+`<name>.<event>.md`), and `ast`, `knowledge` for indexed contexts. `sync` also installs the
+artifacts the active Broker requires. A `--provider` that is not configured is refused with
+`unknown_provider`, naming the configured ones. See [Hub](../guides/hub.md).
 
 ## Accounts and remote access
 
@@ -147,3 +149,4 @@ artifacts the active Broker requires.
 | `projects maintain-checkout\|retire-checkout --project-id ID` | resume or stop work for a checkout |
 | `git install\|sync\|remove` | register Git hooks |
 | `git snapshot`, `git restore [<commit>]` | retry a task/memory snapshot or restore |
+| `hook run <name>.<event>.md [args…]` | run a `.md` Git hook of this project (a file in `.graphit/hooks/`, by name) with the default agent, read-only; exits 0 only when the agent's `GRAPHIT_HOOK_RESULT` line says `pass` ([agent hooks](../guides/hub.md#agent-hooks-md)) |

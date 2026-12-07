@@ -91,6 +91,7 @@ fn publish(source: &source_fixture::Fixture, kind: ArtifactType, version: &str) 
                     InstalledBackend::RemoteNative(remote)
                 },
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })
         .unwrap();

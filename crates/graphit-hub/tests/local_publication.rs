@@ -249,6 +249,7 @@ fn public_derived_project_and_installation_copy_preserve_origin_and_assets() {
                                 display: None,
                                 backend: InstalledBackend::Native,
                                 payload: derived_payload,
+                                owners: graphit_hub::registry::Owners::direct(),
                             }],
                         })
                         .is_err()

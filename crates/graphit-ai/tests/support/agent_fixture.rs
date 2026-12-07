@@ -1,7 +1,8 @@
 //! A fake agent CLI for the driver tests. It appends what it received (argv, chosen env,
 //! stdin, ACP requests and permission answers) as JSON lines to `$FAKE_AGENT_LOG` and
 //! answers in the format `$FAKE_AGENT` names: `acp`, `claude`, `codex`, `pi`, `models`
-//! (a Codex model listing), `lines` (one model per line), `hang` or `fail`.
+//! (a Codex model listing), `lines` (one model per line), `hang` or `fail`. `claude`
+//! answers `$FAKE_AGENT_ANSWER` when it is set.
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
@@ -57,6 +58,8 @@ fn stdin() -> String {
 
 fn claude() {
     let prompt = stdin();
+    let answer = std::env::var("FAKE_AGENT_ANSWER")
+        .unwrap_or_else(|_| format!("answer to {}", prompt.trim()));
     out(json!({"type": "system", "subtype": "init", "session_id": "c-1"}));
     out(
         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
@@ -77,12 +80,12 @@ fn claude() {
     println!("not json: a banner line");
     out(
         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
-            {"type": "text", "text": format!("answer to {}", prompt.trim())},
+            {"type": "text", "text": answer},
         ]}}),
     );
     out(
         json!({"type": "result", "subtype": "success", "is_error": false,
-        "result": format!("answer to {}", prompt.trim()), "session_id": "c-1"}),
+        "result": answer, "session_id": "c-1"}),
     );
 }
 

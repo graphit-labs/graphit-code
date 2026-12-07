@@ -61,7 +61,10 @@
     "authored_file_not_found": "Este arquivo não está mais no projeto.",
     "authored_content_not_text": "Este arquivo não é texto, então não pode ser exibido.",
     "remote_file_too_large": "Este arquivo é grande demais para mostrar aqui.",
-    "publication_source_not_found": "Estes arquivos não estão em .graphit/artifacts nesta versão do projeto."
+    "publication_source_not_found": "Estes arquivos não estão em .graphit/artifacts nesta versão do projeto.",
+    "required_by_power": "Um power instalado ainda lista este artefato. Remova o power, ou atualize-o para uma versão sem ele, antes.",
+    "required_by_broker": "O Broker exige este artefato em todos os projetos, então ele continua instalado.",
+    "unknown_provider": "Esse provedor não está configurado nesta máquina."
   },
   "nav": {
     "label": "Principal",
@@ -776,7 +779,7 @@
       "knowledge": "Documentação"
     },
     "installed": {
-      "files": "Skills, comandos e agentes",
+      "files": "Skills, comandos, agentes, hooks e powers",
       "filesHint": "Instalados para este projeto, nas pastas de cada agente.",
       "libraries": "Índices de código, docs e linguagens",
       "librariesHint": "Instalados nesta máquina para todos os projetos. Os agentes pesquisam neles; você pode lê-los aqui.",
@@ -821,7 +824,13 @@
       "forgetFailed": "Ainda é gerenciado",
       "noCache": "Nada no cache do Hub desta máquina",
       "nothingToUpdate": "Nada aqui foi instalado pelo Hub, então não há o que atualizar.",
-      "removeLocalImpact": "Os arquivos são removidos deste projeto e {{agent}} deixa de usá-lo. Você pode instalar de novo em Compartilhar."
+      "removeLocalImpact": "Os arquivos são removidos deste projeto e {{agent}} deixa de usá-lo. Você pode instalar de novo em Compartilhar.",
+      "forCheckout": "Roda no seu evento do Git em todo checkout",
+      "requiredByBroker": "Exigido pelo Broker",
+      "partOfPower": "Parte de {{name}}",
+      "members_one": "Instala {{count}} artefato:",
+      "members_other": "Instala {{count}} artefatos:",
+      "membersOf": "O que {{name}} instala"
     },
     "provider": "Broker: {{provider}}",
     "agent": "Agente",
@@ -963,9 +972,9 @@
       "latest": "mais recente {{version}}",
       "noLatest": "sem versão mais recente",
       "authored": "Mantidos neste projeto",
-      "authoredHint": "Skills, comandos e agentes mantidos em .graphit/artifacts. Publique uma versão, ou instale para um dos seus agentes sem publicar.",
+      "authoredHint": "Skills, comandos e agentes mantidos em .graphit/artifacts, e arquivos de hook escritos em .graphit/hooks. Publique uma versão, ou instale um recurso para um dos seus agentes sem publicar.",
       "noAuthored": "Nada mantido aqui ainda",
-      "noAuthoredBody": "Coloque os arquivos de um artefato em .graphit/artifacts/<tipo>/ neste projeto, ou envie um pacote pronto abaixo.",
+      "noAuthoredBody": "Coloque os arquivos de um artefato em .graphit/artifacts/<tipo>/ ou um arquivo de hook em .graphit/hooks/ neste projeto, ou envie um pacote pronto abaixo.",
       "noFiles": "Este recurso não tem arquivos.",
       "installLocal": "Instalar para",
       "installLocalAction": "Instalar sem publicar",
@@ -991,7 +1000,9 @@
         "setLatest": "Tornar esta a versão mais recente",
         "required": "Obrigatório.",
         "notLatest": "Use uma versão concreta: a mais recente é definida pela opção abaixo.",
-        "versionLocked": "A pasta de versão em .graphit/artifacts que é publicada."
+        "versionLocked": "A pasta de versão em .graphit/artifacts que é publicada.",
+        "hookId": "O id de um hook termina em <nome>.<evento>.sh (um script de shell) ou <nome>.<evento>.md (instruções para o agente), com um evento do Git como pre-commit.",
+        "hookFile": "O id precisa terminar em {{file}}, por exemplo time/{{file}}."
       },
       "upload": {
         "title": "Enviar um pacote",
@@ -1015,7 +1026,9 @@
         "back": "Voltar",
         "another": "Enviar outro",
         "choose": "Escolher arquivo",
-        "noFile": "Nenhum arquivo escolhido"
+        "noFile": "Nenhum arquivo escolhido",
+        "hookHint": "Um .zip com um arquivo nomeado como a última parte do id: <nome>.<evento>.sh ou <nome>.<evento>.md.",
+        "powerHint": "Um .zip com o POWER.json, os artefatos que o power instala. O Broker o verifica antes de ele entrar no catálogo."
       },
       "review": {
         "package": "Pacote",
@@ -1029,7 +1042,9 @@
         "latestNo": "Continua como está",
         "publisherOn": "{{project}} em {{provider}}"
       },
-      "notAdmin": "Publicar pela web exige que o dono deste Graphit nomeie sua conta como administradora do Hub (web_hub_administrators nas configurações de autenticação). Você ainda pode publicar com graphit hub publish."
+      "notAdmin": "Publicar pela web exige que o dono deste Graphit nomeie sua conta como administradora do Hub (web_hub_administrators nas configurações de autenticação). Você ainda pode publicar com graphit hub publish.",
+      "hookShell": "Script de shell para {{event}}, escrito em .graphit/hooks",
+      "hookAgent": "Verificação pelo agente para {{event}}, escrita em .graphit/hooks"
     },
     "branches": {
       "title": "Branches",
@@ -1050,6 +1065,15 @@
       "makeLatestImpact": "{{branch}} passa a apontar para este snapshot, tanto no índice de código quanto na documentação. Nada é despublicado: os snapshots mais novos continuam listados, e o próximo commit indexado volta a ser o mais recente.",
       "makeLatestDone": "{{ref}} agora é o mais recente",
       "makeLatestFailed": "O mais recente não foi alterado"
+    },
+    "power": {
+      "members_one": "Instala {{count}} artefato",
+      "members_other": "Instala {{count}} artefatos",
+      "membersOf": "O que {{name}} instala",
+      "exact": "exatamente {{version}}",
+      "latest": "versão mais recente",
+      "line": "a mais nova {{version}}.x",
+      "from": "de {{producer}}"
     }
   },
   "references": {

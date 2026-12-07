@@ -18,7 +18,7 @@ import { errorMessage } from '@/lib/errors'
 import { ContextReader } from './ContextReader'
 import { FileView } from './FileView'
 import { AskLive, BindingSelect, KindBadge } from './kinds'
-import { mainFile, publishError, useBinding, type Installed } from './lib'
+import { mainFile, POWER_MANIFEST, powerMembers, publishError, useBinding, type Installed } from './lib'
 
 /**
  * One shared artifact: what it is, its versions, and the two ways to use it. Code indexes and
@@ -240,7 +240,37 @@ function InstallFile({ listing, version, installed }: { listing: Listing; versio
 function RemotePreview({ listing, version }: { listing: Listing; version: string }) {
   const [path, setPath] = useState(mainFile(listing.artifact_type, listing.id))
   const read = useRemoteFile(listing, version, path)
-  return <FileView path={path} onPath={setPath} read={read} />
+  return (
+    <div className="grid gap-3">
+      {listing.artifact_type === 'power' && <RemoteMembers listing={listing} version={version} />}
+      <FileView path={path} onPath={setPath} read={read} />
+    </div>
+  )
+}
+
+/** What a power installs: the members its POWER.json lists, each from this publisher unless named. */
+function RemoteMembers({ listing, version }: { listing: Listing; version: string }) {
+  const { t } = useTranslation()
+  const manifest = useRemoteFile(listing, version, POWER_MANIFEST)
+  const members = manifest.data ? powerMembers(manifest.data.content.content) : null
+  if (!members) return null
+  return (
+    <div className="grid gap-1.5 text-sm">
+      <span className="font-medium">{t('hub.power.members', { count: members.length })}</span>
+      <ul className="grid gap-1" aria-label={t('hub.power.membersOf', { name: listing.name })}>
+        {members.map((member) => (
+          <li key={`${member.producer ?? ''}:${member.artifact_type}:${member.id}`} className="flex flex-wrap items-center gap-2">
+            <KindBadge kind={member.artifact_type} />
+            <span className="font-mono text-xs">{member.id}</span>
+            <span className="text-xs text-fg-muted">
+              {member.exact ? t('hub.power.exact', { version: member.version }) : member.version === 'latest' ? t('hub.power.latest') : t('hub.power.line', { version: member.version })}
+              {member.producer && member.producer !== listing.producer ? ` · ${t('hub.power.from', { producer: member.producer })}` : ''}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 function Unpublish({ listing, version }: { listing: Listing; version: string }) {

@@ -1510,6 +1510,7 @@ impl Fixture {
                     display: None,
                     backend: InstalledBackend::Native,
                     payload: InstalledPayload::Original,
+                    owners: graphit_hub::registry::Owners::direct(),
                 }],
             })
             .unwrap();
@@ -2858,6 +2859,7 @@ async fn imported_knowledge_cpu_search_fixture_with_live(
                     display: None,
                     backend: InstalledBackend::Native,
                     payload: InstalledPayload::Original,
+                    owners: graphit_hub::registry::Owners::direct(),
                 }],
             })
             .unwrap();

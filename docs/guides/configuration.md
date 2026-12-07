@@ -98,8 +98,10 @@ hook. Git's hook arguments are `$1`, `$2`, … and standard input is passed thro
 value replaces the global one as a whole.
 
 Installing a [Hub hook artifact](hub.md#hook-artifacts) adds its own command,
-`bash ./.graphit/hooks/<name>.<event>`, to the project's `githooks` and registers the event; removing
-it takes out only that command. Global commands are not copied into the project, so a project with
+`bash ./.graphit/hooks/<name>.<event>.sh` for a script or `graphit hook run <name>.<event>.md "$@"`
+for a hook the default agent checks ([agent hooks](hub.md#agent-hooks-md)), to the project's
+`githooks` and registers the event; removing it takes out only that command. You can write such a
+hook file in `.graphit/hooks/` yourself and add the same command. Global commands are not copied into the project, so a project with
 an installed hook stops running the global ones until you add them to `.graphit/project.json`.
 
 **Tasks and memory.** A commit records the current task and project memory state; checking out a

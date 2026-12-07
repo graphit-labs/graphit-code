@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn documents_are_versioned_and_strict() {
-        let body = br#"{"v":1,"artifacts":[{"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"hook","id":"org/lint.pre-commit","version":"2","exact":false}]}"#;
+        let body = br#"{"v":1,"artifacts":[{"producer":"01ARZ3NDEKTSV4RRFFQ69G5FAV","artifact_type":"hook","id":"org/lint.pre-commit.sh","version":"2","exact":false}]}"#;
         let artifacts = decode(body).unwrap();
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].artifact_type, ArtifactType::Hook);

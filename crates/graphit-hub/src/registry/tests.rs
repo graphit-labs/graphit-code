@@ -110,6 +110,7 @@ impl Fixture {
                     display: None,
                     backend: InstalledBackend::Native,
                     payload: crate::registry::InstalledPayload::Original,
+                    owners: crate::registry::Owners::direct(),
                 })
                 .collect(),
         }
@@ -155,6 +156,7 @@ impl Fixture {
                     name: plan.name().into(),
                 },
                 payload: crate::registry::InstalledPayload::Original,
+                owners: crate::registry::Owners::direct(),
             }],
         }
     }
@@ -380,6 +382,7 @@ fn ordered_membership_and_all_capabilities_roundtrip_without_source_files() {
                         InstalledBackend::Native
                     },
                     payload: crate::registry::InstalledPayload::Original,
+                    owners: crate::registry::Owners::direct(),
                 })
                 .collect(),
         };
@@ -774,6 +777,7 @@ fn global_corpus(f: &Fixture, kind: ArtifactType, version: &str) -> InstalledArt
             display: None,
             backend: InstalledBackend::Native,
             payload: InstalledPayload::Original,
+            owners: crate::registry::Owners::direct(),
         }],
     }
 }
@@ -881,6 +885,7 @@ fn remote_corpus(f: &Fixture, kind: ArtifactType, version: &str) -> InstalledArt
                 .unwrap(),
             ),
             payload: InstalledPayload::Original,
+            owners: crate::registry::Owners::direct(),
         }],
     }
 }
@@ -1351,7 +1356,7 @@ fn installed_display_roundtrip_updates_without_changing_source_and_rejects_inval
 fn hook_metadata_is_one_checkout_file_named_for_its_event() {
     let f = Fixture::new();
     let registry = f.registry();
-    let source = f.source(ArtifactType::Hook, "org/lint.pre-commit", "v1");
+    let source = f.source(ArtifactType::Hook, "org/lint.pre-commit.sh", "v1");
     let destination =
         |name: &str| NativePath::new(f.project.root().join(".graphit/hooks").join(name)).unwrap();
     let entry = |target, name: &str| InstalledArtifact {
@@ -1361,7 +1366,7 @@ fn hook_metadata_is_one_checkout_file_named_for_its_event() {
         installations: vec![Installation {
             target,
             original_source: source.clone(),
-            alias: (name != "lint.pre-commit").then(|| name.to_owned()),
+            alias: (name != "lint.pre-commit.sh").then(|| name.to_owned()),
             entry_name: None,
             display: None,
             backend: InstalledBackend::Physical {
@@ -1371,25 +1376,28 @@ fn hook_metadata_is_one_checkout_file_named_for_its_event() {
                 name: name.into(),
             },
             payload: crate::registry::InstalledPayload::Original,
+            owners: crate::registry::Owners::direct(),
         }],
     };
-    let valid = entry(InstallationTarget::Checkout, "lint.pre-commit");
+    let valid = entry(InstallationTarget::Checkout, "lint.pre-commit.sh");
     assert_eq!(
         consumer_for_artifact(f.consumer(), ArtifactType::Hook),
         f.consumer()
     );
     let mut w = writer(&registry);
     w.put_metadata(valid.clone()).unwrap();
-    w.put_metadata(entry(InstallationTarget::Checkout, "local.pre-commit"))
+    w.put_metadata(entry(InstallationTarget::Checkout, "local.pre-commit.sh"))
         .unwrap();
     let mut bad = vec![
-        entry(InstallationTarget::Checkout, "local.pre-push"),
+        entry(InstallationTarget::Checkout, "local.pre-push.sh"),
+        entry(InstallationTarget::Checkout, "local.pre-commit.md"),
+        entry(InstallationTarget::Checkout, "local.pre-commit"),
         entry(InstallationTarget::Checkout, "local"),
         entry(
             InstallationTarget::SharedAdapter {
                 adapter: crate::AdapterId::Codex,
             },
-            "lint.pre-commit",
+            "lint.pre-commit.sh",
         ),
     ];
     let mut scoped = valid.clone();

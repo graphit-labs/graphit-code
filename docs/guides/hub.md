@@ -9,9 +9,10 @@ The Hub is a versioned catalog of things worth reusing across projects, machines
 
 | Type | What it is |
 |---|---|
-| `skill`, `agent`, `rule`, `command`, `workflow`, `power` | agent instructions and profiles, written into each agent's own folders |
+| `skill`, `agent`, `rule`, `command`, `workflow` | agent instructions and profiles, written into each agent's own folders |
+| `power` | a set of other artifacts and versions, installed together for any agent (see [Powers](#powers)) |
 | `mcp` | an MCP server definition, added to the agent's MCP configuration |
-| `hook` | one Git hook script, run by every checkout of the project (see [Hook artifacts](#hook-artifacts)) |
+| `hook` | one Git hook, a shell script or instructions the default agent checks, run by every checkout of the project (see [Hook artifacts](#hook-artifacts)) |
 | `language` | an AST language profile |
 | `ast`, `knowledge` | an indexed codebase or documentation set, queryable without the source |
 
@@ -48,36 +49,134 @@ graphit hub forget --kind skill --id review-checklist   # drop the record, keep 
 ```
 
 If you edited an installed file, update and sync report a conflict instead of overwriting it.
-An artifact the Broker requires cannot be removed or forgotten (see
-[Required artifacts](#required-artifacts)).
+
+### Why an installed artifact stays
+
+Each installation records why it is there, its **owners**: `direct` (you installed or updated
+it), `broker` (the Broker requires it, see [Required artifacts](#required-artifacts)) and
+`power:<producer>/<id>` for each installed power that lists it (see [Powers](#powers)). An
+artifact goes only when nothing still needs it:
+
+- `remove` or `forget` of an artifact the Broker requires is refused (`required_by_broker`); of
+  an artifact an installed power lists, it is refused too (`required_by_power`, naming the power),
+  from the CLI, MCP and the web UI alike, even when you also installed it yourself. Remove the
+  power, or update it to a version without that artifact, first.
+- Removing a power, or updating it to a version that drops a member, removes only the members
+  nothing else needs: a member you installed directly, one the Broker requires or one another
+  installed power lists stays (the same artifact may belong to several powers).
+- When the Broker stops requiring an artifact, sync stops protecting it but never removes it;
+  you can remove it yourself.
+
+`graphit hub search` and **Installed** in the UI show each installation's owners.
 
 ## Hook artifacts
 
-A `hook` artifact is one Git hook script named `<name>.<event>`, where `<event>` is a Git hook such
-as `pre-commit` or `pre-push`: `lint.pre-commit`, `checks.pre-push`. The artifact ID ends in that
-name (`team/lint.pre-commit`); publishing or installing a name without a known event fails.
-Share it like the other file kinds: in the web UI, **Hub → Share** uploads a `.zip` holding that
-one file and publishes it (see [In the web UI](#in-the-web-ui)).
+A `hook` artifact is one Git hook file named `<name>.<event>.sh` or `<name>.<event>.md`, where
+`<event>` is a Git hook such as `pre-commit` or `pre-push`:
+
+- `.sh`: a shell script, run with `bash` (`lint.pre-commit.sh`);
+- `.md`: instructions your [default agent](configuration.md) checks the change against
+  (`review.pre-commit.md`, for example "refuse a commit that adds a secret or an unreviewed
+  migration").
+
+The artifact ID ends in that file name (`team/lint.pre-commit.sh`); publishing or installing any
+other name (no known event, no `.sh`/`.md`) fails with the expected form. Share it like the other
+file kinds: in the web UI, **Hub → Share** uploads a `.zip` holding that one file and publishes it
+(see [In the web UI](#in-the-web-ui)).
 
 ```bash
-graphit hub install --provider company --producer <project-id> --type hook --id team/lint.pre-commit
+graphit hub install --provider company --producer <project-id> --type hook --id team/lint.pre-commit.sh
+graphit hub install --provider company --producer <project-id> --type hook --id team/review.pre-commit.md
 ```
 
 Hooks belong to the project, not to an agent, so `--agent` does not matter for them. Installing:
 
-- writes the script to `.graphit/hooks/<name>.<event>`, executable;
-- appends `bash ./.graphit/hooks/<name>.<event>` under `<event>` in the project's `githooks`
-  (`.graphit/project.json`), after any commands already there, and registers the Git hook (see
-  [Git hooks](configuration.md#git-hooks)).
+- writes the file to `.graphit/hooks/<name>.<event>.sh|md` (a `.sh` script executable);
+- appends its command under `<event>` in the project's `githooks` (`.graphit/project.json`), after
+  any commands already there, and registers the Git hook (see
+  [Git hooks](configuration.md#git-hooks)): `bash ./.graphit/hooks/<name>.<event>.sh` for a script,
+  `graphit hook run <name>.<event>.md "$@"` for an agent hook.
 
-Update and sync replace the script in place and keep that one entry; a script you edited is a
-conflict, never overwritten. `remove` deletes the script and exactly that entry (the event, and
+Update and sync replace the file in place and keep that one entry; a file you edited is a
+conflict, never overwritten. `remove` deletes the file and exactly that entry (the event, and
 `githooks` itself, go when they become empty); commands you wrote stay. `forget` leaves both the
-script and the entry to you. Events that run one command (`proc-receive`, `fsmonitor-watchman`)
-refuse a hook when the event already has a command.
+file and the entry to you. Events that run one command (`proc-receive`, `fsmonitor-watchman`)
+refuse a hook when the event already has a command, and take no `.md` hook (they speak a protocol
+with Git).
 
 A project `githooks` replaces the global one as a whole, so once a hook is installed the global
 commands no longer run in that project; copy the ones you still want into `.graphit/project.json`.
+
+### Agent hooks (`.md`)
+
+`graphit hook run <name>.<event>.md [git arguments…]` is what an agent hook's `githooks` entry
+runs. It takes the hook's file name, never a path, and runs only a regular file directly in this
+project's `.graphit/hooks/` folder whose name ends in `.<event>.md` (links are refused), whether
+the Hub installed it or you wrote it. It sends your default agent (the global `agent`, OpenCode
+when none is set; `ai.cli` names another executable for it), headless and read-only:
+
+1. a wrapper instruction, the template `features/git-hook.md`, which you can override like the
+   other agent instructions (`.graphit/rules/features/git-hook.md` in the project,
+   `~/.graphit/rules/features/git-hook.md` for the machine, or the Broker's instructions);
+2. the hook's text;
+3. what Git gave the hook: the event, its arguments and standard input, the repository root and
+   the change it is about (the staged diff for `pre-commit`, `prepare-commit-msg` and
+   `commit-msg`, with the commit message for the last two; the pushed commits for `pre-push`),
+   cut at a fixed size.
+
+The agent must end its answer with exactly one line
+`GRAPHIT_HOOK_RESULT: {"status":"pass"|"fail","reason":"…"}`. The command exits 0 only for a
+valid `pass`; a `fail`, a missing or malformed result line, an agent error, an unavailable agent
+and a run longer than `hooks.agent_timeout_seconds` (default 300) all exit non-zero with the
+reason on stderr, so Git stops. An agent hook never starts inside another agent hook's run.
+
+### Hooks written in the project
+
+A hook does not have to come from the Hub: put a file `.graphit/hooks/<name>.<event>.sh|md` in
+the project and add its command to `githooks` in `.graphit/project.json` yourself (the same
+command an install adds). Hook files there that the Hub did not install are listed under **Hub →
+Share** with the project's resources, ready to publish, and `graphit hub publish --kind hook --id
+<id ending in the file name> --version …` publishes that one file when the project has no
+`.graphit/artifacts` resource for the id.
+
+## Powers
+
+A `power` is a set of other artifacts, each at a version, that installs together for any agent:
+a team's review skill, its reviewer agent and the lint and review hooks, say. Its payload is one
+file, `POWER.json`:
+
+```json
+{"v": 1, "artifacts": [
+  {"artifact_type": "skill", "id": "team/review", "version": "latest", "exact": false},
+  {"artifact_type": "agent", "id": "team/reviewer", "version": "2", "exact": false},
+  {"producer": "<project-id>", "artifact_type": "hook", "id": "team/lint.pre-commit.sh",
+   "version": "1.4.0", "exact": true}
+]}
+```
+
+Each member names its `artifact_type`, `id` and `version`: `latest`, a release line `MAJOR` or
+`MAJOR.MINOR`, or an exact version with `"exact": true`. `producer` defaults to the power's own
+producer. A power lists `skill`, `command`, `workflow`, `agent`, `rule` and `hook` artifacts, at
+most 256, each once; it cannot list another power, an MCP server, or code indexes, docs and
+languages (those install per machine with `hub install-native`). The manifest is checked strictly
+when the power is published and when it is installed.
+
+```bash
+graphit hub install --provider company --producer <project-id> --type power --id team/review-kit
+```
+
+Installing a power installs each member from the same provider through the ordinary install, for
+the agent you install it for, and records the power among the member's owners. `hub update`
+re-reads the power's latest manifest: new members are installed, the others updated to what it
+lists, and the members it no longer lists are removed unless something else still needs them
+(see [Why an installed artifact stays](#why-an-installed-artifact-stays)). `hub sync`, and so
+`graphit init` and `graphit sync` in a checkout, reinstall the recorded exact versions of the
+power and its members, as for any artifact; a power the Broker requires is updated by sync like
+the other [required artifacts](#required-artifacts), its members with it. `remove` removes
+the power and the members only it needed; `forget` drops the records and keeps the files.
+Conflicts are those of the members' own kinds. A power installs from a provider only: publish it
+first (from a `.graphit/artifacts` resource or a `.zip` in **Hub → Share**). The Broker's required
+artifacts may name a power.
 
 ## Required artifacts
 
@@ -92,7 +191,9 @@ failure does not stop the others, but sync then fails.
 The last list is kept in `~/.graphit/broker-required-artifacts.json` and used while the Broker is
 unreachable. A required artifact installed from that Broker cannot be removed or forgotten
 (`required_by_broker`); a copy from somewhere else can, so sync can install the Broker's. A Broker
-without required artifacts requires nothing.
+without required artifacts requires nothing. When an artifact is no longer required, sync stops
+protecting it and leaves it installed; a required power protects its members the same way while
+it is installed.
 
 ## Publish
 
@@ -105,6 +206,9 @@ graphit hub unpublish --provider company --producer <project-id> --kind skill \
 
 `--dependency <kind> <id> <version>` (repeatable) declares dependencies on other artifacts.
 Unpublishing removes the catalog entry; existing installations keep working.
+
+Every command that takes `--provider` refuses a name that is not a configured provider with
+`unknown_provider`, naming the providers that are (`graphit provider list`).
 
 ## Share indexed code and documentation
 
@@ -154,14 +258,16 @@ your account's; you never type a provider or a producer ID.
     takes it out of the catalogue; projects that installed it keep working and its packages stay in
     storage. Unpublishing the latest version leaves the artifact without a latest version until you
     publish again.
-- **Installed** lists the skills, commands, agents and rules installed for this project (or in this
-  machine's Hub cache), with *Update*, *Update all* (per agent), a look at their files, *Remove* and
-  *Forget* (Graphit stops tracking them; the files stay). Below are the code indexes, docs and
+- **Installed** lists the skills, commands, agents, rules, hooks and powers installed for this
+  project (or in this machine's Hub cache), with why each stays (installed by you, required by the
+  Broker, part of a power), *Update*, *Update all* (per agent), a look at their files, *Remove* and
+  *Forget* (Graphit stops tracking them; the files stay). A power shows its members. Below are the code indexes, docs and
   languages installed on this machine; open a code index or docs set to read it.
 - **Share** lists what this project publishes, the resources it keeps under `.graphit/artifacts`
-  (look at their files, publish a version, or install one for an agent without publishing), and a
-  guided upload of a ready package: a `.zip` for FILE kinds, or an exported `.ast` / `.knowledge`
-  file.
+  (look at their files, publish a version, or install one for an agent without publishing), the
+  hook files written in `.graphit/hooks` (publish them), and a guided upload of a ready package: a
+  `.zip` for FILE kinds (a hook's one `<name>.<event>.sh|md` file, a power's `POWER.json`), or an
+  exported `.ast` / `.knowledge` file.
 
 ![Hub Find: code indexes and docs published per branch, with a function read in place from the Broker](../site/assets/code-hub.jpg)
 

@@ -40,7 +40,10 @@ export type UpdateAll = z.infer<typeof updateAll>
 
 export const authoredResource = z.object({ artifact_type: z.string(), id: z.string(), version: z.string() })
 export type AuthoredResource = z.infer<typeof authoredResource>
-export const authoredPage = z.object({ entries: z.array(authoredResource), next_cursor: z.string().nullable() })
+/** A hook file written in the project's `.graphit/hooks` folder, not installed from the Hub. */
+export const projectHook = z.object({ file: z.string(), event: z.string(), runner: z.enum(['shell', 'agent']) })
+export type ProjectHook = z.infer<typeof projectHook>
+export const authoredPage = z.object({ entries: z.array(authoredResource), project_hooks: z.array(projectHook).default([]), next_cursor: z.string().nullable() })
 export const authoredReview = z.object({
   entries: z.array(z.object({ path: z.string(), kind: z.enum(['File', 'Directory']), bytes: z.union([z.number(), z.string()]) })),
   next_offset: z.number().nullable(),

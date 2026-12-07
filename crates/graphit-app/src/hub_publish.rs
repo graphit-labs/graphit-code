@@ -494,6 +494,16 @@ pub(crate) struct PublicationDeliveryFailure {
 }
 impl std::fmt::Display for PublicationDeliveryFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A failure that explains itself (an unknown provider) leads with its words.
+        if let Some(message) = self
+            .result
+            .structured_content
+            .as_ref()
+            .and_then(|body| body.get("message"))
+            .and_then(serde_json::Value::as_str)
+        {
+            write!(f, "{message}; ")?;
+        }
         write!(
             f,
             "Hub operation delivery failed: {}",

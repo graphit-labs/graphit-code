@@ -801,8 +801,10 @@ fn hooks_project_one_event_file_into_the_brand_hooks_folder_for_every_agent() {
     let directory = fixture.temp.path().join("source-hook");
     fs::create_dir_all(&directory).unwrap();
     fs::write(directory.join("README.md"), "notes").unwrap();
-    fs::write(directory.join("lint.pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
-    let source = fixture.source_at(&directory, ArtifactType::Hook, "group/lint.pre-commit");
+    // Another runner of the same event is not this hook's file.
+    fs::write(directory.join("review.pre-commit.md"), "Check").unwrap();
+    fs::write(directory.join("lint.pre-commit.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+    let source = fixture.source_at(&directory, ArtifactType::Hook, "group/lint.pre-commit.sh");
     let mode = ArtifactMode::Copy(CopyPolicy::FollowLinks);
     // Without the checkout's brand directory there is no destination to name.
     assert_eq!(
@@ -821,15 +823,15 @@ fn hooks_project_one_event_file_into_the_brand_hooks_folder_for_every_agent() {
             fixture
                 .project
                 .root()
-                .join(".graphit/hooks/lint.pre-commit")
+                .join(".graphit/hooks/lint.pre-commit.sh")
         );
-        assert_eq!(plan.selected(), directory.join("lint.pre-commit"));
+        assert_eq!(plan.selected(), directory.join("lint.pre-commit.sh"));
         assert_eq!(plan.kind(), NodeKind::File);
         assert_eq!(plan.key().adapter(), "checkout");
         assert_eq!(plan.key().artifact_type(), "hook");
     }
     let alias = ProjectionRequest {
-        alias: Some("local.pre-commit"),
+        alias: Some("local.pre-commit.sh"),
         ..request(&source, NativeBinding::Claude)
     };
     assert_eq!(
@@ -839,9 +841,14 @@ fn hooks_project_one_event_file_into_the_brand_hooks_folder_for_every_agent() {
         fixture
             .project
             .root()
-            .join(".graphit/hooks/local.pre-commit")
+            .join(".graphit/hooks/local.pre-commit.sh")
     );
-    for name in ["local.pre-push", "local"] {
+    for name in [
+        "local.pre-push.sh",
+        "local.pre-commit.md",
+        "local.pre-commit",
+        "local",
+    ] {
         let renamed = ProjectionRequest {
             alias: Some(name),
             ..request(&source, NativeBinding::Claude)
@@ -859,7 +866,7 @@ fn hooks_project_one_event_file_into_the_brand_hooks_folder_for_every_agent() {
             .stage(),
         ProjectionStage::Validate
     );
-    fs::write(directory.join("other.pre-commit"), "#!/bin/sh\n").unwrap();
+    fs::write(directory.join("other.pre-commit.sh"), "#!/bin/sh\n").unwrap();
     assert_eq!(
         planner
             .plan(request(&source, NativeBinding::Codex))
@@ -867,8 +874,8 @@ fn hooks_project_one_event_file_into_the_brand_hooks_folder_for_every_agent() {
             .stage(),
         ProjectionStage::Select
     );
-    fs::remove_file(directory.join("other.pre-commit")).unwrap();
-    fs::remove_file(directory.join("lint.pre-commit")).unwrap();
+    fs::remove_file(directory.join("other.pre-commit.sh")).unwrap();
+    fs::remove_file(directory.join("lint.pre-commit.sh")).unwrap();
     let missing = planner
         .plan(request(&source, NativeBinding::Codex))
         .unwrap_err();

@@ -32,6 +32,7 @@ fn cached(f: &Fixture, kind: ArtifactType, version: &str) -> InstalledArtifact {
             entry_name: None,
             backend: InstalledBackend::GlobalCache,
             payload: InstalledPayload::Original,
+            owners: crate::registry::Owners::direct(),
         }],
     }
 }

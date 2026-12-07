@@ -16,15 +16,19 @@ const REQUIRED_ARTIFACTS: &str = "/v1/hub/required-artifacts";
 impl RoleIssuer {
     /// Public configuration only. Reading the active origin grants no permissions.
     pub fn instruction_broker_origin(&self) -> io::Result<Option<String>> {
-        let snapshot = self.store().load().map_err(io::Error::other)?;
-        match snapshot.document().active() {
-            Ok((provider, _)) => match &provider.config().kind {
-                ProviderKind::Broker(service) => Ok(Some(service.endpoint.clone())),
-                ProviderKind::Local { .. } => Ok(None),
-            },
-            Err(ProfileError::NoActive) => Ok(None),
-            Err(error) => Err(io::Error::other(error)),
-        }
+        broker_origin(&self.store().load().map_err(io::Error::other)?)
+    }
+}
+
+/// The active Broker's endpoint, or `None` with a local provider or no active profile.
+pub fn broker_origin(snapshot: &crate::store::AuthSnapshot) -> io::Result<Option<String>> {
+    match snapshot.document().active() {
+        Ok((provider, _)) => match &provider.config().kind {
+            ProviderKind::Broker(service) => Ok(Some(service.endpoint.clone())),
+            ProviderKind::Local { .. } => Ok(None),
+        },
+        Err(ProfileError::NoActive) => Ok(None),
+        Err(error) => Err(io::Error::other(error)),
     }
 }
 

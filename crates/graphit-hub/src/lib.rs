@@ -10,6 +10,7 @@ pub mod native;
 pub mod native_package;
 pub mod native_root;
 pub mod policy;
+pub mod power;
 pub mod project_metadata;
 mod projection;
 pub mod publication;

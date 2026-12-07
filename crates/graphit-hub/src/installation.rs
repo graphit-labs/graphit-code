@@ -134,15 +134,14 @@ impl InstallationTarget {
         }
         Ok(())
     }
+    /// Agents and powers are installed per agent: a power installs its members for the agent
+    /// it was installed for.
     const fn engine_specific(adapter: AdapterId, kind: ArtifactType) -> bool {
-        matches!(kind, ArtifactType::Agent)
+        matches!(kind, ArtifactType::Agent | ArtifactType::Power)
             || (matches!(adapter, AdapterId::KiroV3)
                 && matches!(
                     kind,
-                    ArtifactType::Command
-                        | ArtifactType::Workflow
-                        | ArtifactType::Mcp
-                        | ArtifactType::Power
+                    ArtifactType::Command | ArtifactType::Workflow | ArtifactType::Mcp
                 ))
     }
 }
@@ -253,9 +252,10 @@ mod tests {
                 .is_err()
         );
         for kind in ArtifactType::ALL {
-            let key = ArtifactKey::new("checkout", kind.as_str(), "producer/x.pre-commit").unwrap();
+            let key =
+                ArtifactKey::new("checkout", kind.as_str(), "producer/x.pre-commit.sh").unwrap();
             let hook = kind == ArtifactType::Hook;
-            assert_eq!(target.key(kind, "producer/x.pre-commit").is_ok(), hook);
+            assert_eq!(target.key(kind, "producer/x.pre-commit.sh").is_ok(), hook);
             assert_eq!(InstallationTarget::from_key(&key).is_ok(), hook);
             for binding in NativeBinding::ALL {
                 assert!(target.includes(binding));
@@ -269,13 +269,13 @@ mod tests {
                         adapter: binding.adapter(),
                     },
                 ] {
-                    assert!(other.key(ArtifactType::Hook, "p/x.pre-commit").is_err());
+                    assert!(other.key(ArtifactType::Hook, "p/x.pre-commit.sh").is_err());
                 }
             }
         }
         assert_eq!(
             InstallationTarget::from_key(
-                &target.key(ArtifactType::Hook, "p/x.pre-commit").unwrap()
+                &target.key(ArtifactType::Hook, "p/x.pre-commit.sh").unwrap()
             )
             .unwrap(),
             target

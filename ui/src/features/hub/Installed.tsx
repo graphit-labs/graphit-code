@@ -163,9 +163,10 @@ function Files({ scope }: { scope: Scope | undefined }) {
                           <KindBadge kind={file.artifact_type} />
                           <span className="font-mono text-xs text-fg-muted">{file.version}</span>
                           {file.source_origin !== 'HubCache' && <Badge tone="warning">{t('hub.installed.fromProject')}</Badge>}
+                          <OwnerBadges file={file} />
                         </span>
                         <span className="mt-0.5 block text-sm text-fg-muted">
-                          {t('hub.installed.forAgent', { agent: agentLabel(file) })}
+                          {file.artifact_type === 'hook' ? t('hub.installed.forCheckout') : t('hub.installed.forAgent', { agent: agentLabel(file) })}
                           {file.display?.description ? ` · ${file.display.description}` : ''}
                         </span>
                       </span>
@@ -209,6 +210,7 @@ function Files({ scope }: { scope: Scope | undefined }) {
                         </DropdownMenu>
                       </span>
                     </div>
+                    {file.artifact_type === 'power' && <PowerMembers power={file} entries={entries} />}
                     {open && <InstalledPreview file={file} scope={scope} />}
                   </li>
                 )
@@ -249,6 +251,52 @@ function Files({ scope }: { scope: Scope | undefined }) {
         />
       )}
     </>
+  )
+}
+
+/** Why an installation stays besides you: the Broker, or the powers that list it. */
+function OwnerBadges({ file }: { file: InstalledFile }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {file.owners.map((owner) =>
+        owner.kind === 'broker' ? (
+          <Badge key="broker" tone="info">
+            {t('hub.installed.requiredByBroker')}
+          </Badge>
+        ) : owner.kind === 'power' ? (
+          <Badge key={`${owner.producer}/${owner.id}@${owner.binding}`} tone="neutral">
+            {t('hub.installed.partOfPower', { name: owner.id })}
+          </Badge>
+        ) : null,
+      )}
+    </>
+  )
+}
+
+/** The installed members of a power: the entries that list it among their owners. */
+function PowerMembers({ power, entries }: { power: InstalledFile; entries: InstalledFile[] }) {
+  const { t } = useTranslation()
+  const binding = agentOf(power)
+  const members = entries.filter((entry) =>
+    entry.owners.some((owner) => owner.kind === 'power' && owner.producer === power.producer && owner.id === power.id && owner.binding === binding),
+  )
+  return (
+    <div className="grid gap-1 ps-7 text-sm">
+      <span className="text-fg-muted">{t('hub.installed.members', { count: members.length })}</span>
+      {members.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5" aria-label={t('hub.installed.membersOf', { name: nameOf(power) })}>
+          {members.map((member) => (
+            <li key={fileKey(member)} className="flex items-center gap-1">
+              <KindBadge kind={member.artifact_type} />
+              <span className="font-mono text-xs">
+                {member.id}@{member.version}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   )
 }
 

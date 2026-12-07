@@ -307,12 +307,89 @@ impl<'a, 'request> FileTransport<'a, 'request> {
     }
 }
 
+/// A `--provider` that names no configured provider.
+#[derive(Debug)]
+pub(crate) struct UnknownProvider {
+    pub provider: String,
+    pub configured: Vec<String>,
+}
+impl std::fmt::Display for UnknownProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown provider {:?}; ", self.provider)?;
+        if self.configured.is_empty() {
+            f.write_str("no provider is configured (see `graphit auth`)")
+        } else {
+            write!(f, "configured providers: {}", self.configured.join(", "))
+        }
+    }
+}
+impl std::error::Error for UnknownProvider {}
+
+/// The unknown provider in a failure's cause chain.
+pub(crate) fn find_unknown_provider(error: &io::Error) -> Option<&UnknownProvider> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = error
+        .get_ref()
+        .map(|cause| cause as &(dyn std::error::Error + 'static));
+    while let Some(cause) = current {
+        if let Some(found) = cause.downcast_ref::<UnknownProvider>() {
+            return Some(found);
+        }
+        current = match cause.downcast_ref::<io::Error>() {
+            Some(inner) => inner
+                .get_ref()
+                .map(|cause| cause as &(dyn std::error::Error + 'static)),
+            None => cause.source(),
+        };
+    }
+    None
+}
+/// The MCP failure for an unknown provider, naming the configured ones.
+pub(crate) fn unknown_provider_result(error: &io::Error) -> Option<rmcp::model::CallToolResult> {
+    find_unknown_provider(error).map(|unknown| {
+        crate::mcp_output::typed_error(
+            serde_json::json!({"status":"error","code":"unknown_provider",
+            "provider":unknown.provider,"configured_providers":unknown.configured,
+            "message":unknown.to_string()}),
+        )
+    })
+}
+
+/// Name an unknown provider instead of a refused credential: a provider service failed and
+/// `provider` is not configured at all.
+pub(crate) fn provider_failure(
+    issuer: &graphit_auth::RoleIssuer,
+    provider: &str,
+    cause: impl std::error::Error + Send + Sync + 'static,
+) -> io::Error {
+    if let Ok(snapshot) = issuer.store().load()
+        && snapshot.document().provider(provider).is_none()
+    {
+        return io::Error::new(
+            io::ErrorKind::NotFound,
+            UnknownProvider {
+                provider: provider.to_owned(),
+                configured: snapshot
+                    .document()
+                    .providers()
+                    .iter()
+                    .map(|record| record.name().to_owned())
+                    .collect(),
+            },
+        );
+    }
+    io::Error::new(io::ErrorKind::PermissionDenied, cause)
+}
+
 /// The HubRead service of `origin` for `caller`.
 pub(crate) fn origin_service(
     issuer: &graphit_auth::RoleIssuer,
     caller: &Principal,
     origin: &graphit_hub::RemoteFileOrigin,
 ) -> io::Result<Service> {
+    let provider = match origin {
+        graphit_hub::RemoteFileOrigin::Broker { provider }
+        | graphit_hub::RemoteFileOrigin::Standalone { provider, .. } => provider,
+    };
     match origin {
         graphit_hub::RemoteFileOrigin::Broker { provider } => {
             issuer.provider_service(caller, ServicePurpose::HubRead, provider)
@@ -324,7 +401,7 @@ pub(crate) fn origin_service(
             profile.as_deref(),
         ),
     }
-    .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
+    .map_err(|error| provider_failure(issuer, provider, error))
 }
 
 /// The caller whose verified Broker identity selects standalone ACL grants. An explicit
@@ -411,4 +488,35 @@ fn storage_prefix(value: &str) -> io::Result<&str> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_provider_is_named_with_the_configured_ones_through_wrapped_errors() {
+        let unknown = |configured: &[&str]| UnknownProvider {
+            provider: "nowhere".into(),
+            configured: configured.iter().map(|name| name.to_string()).collect(),
+        };
+        assert_eq!(
+            unknown(&["company", "local"]).to_string(),
+            r#"unknown provider "nowhere"; configured providers: company, local"#
+        );
+        assert!(
+            unknown(&[])
+                .to_string()
+                .ends_with("no provider is configured (see `graphit auth`)")
+        );
+        let wrapped = io::Error::other(io::Error::new(
+            io::ErrorKind::NotFound,
+            unknown(&["company"]),
+        ));
+        assert_eq!(
+            find_unknown_provider(&wrapped).map(|found| found.configured.clone()),
+            Some(vec!["company".to_owned()])
+        );
+        assert!(find_unknown_provider(&io::Error::other("refused")).is_none());
+    }
 }

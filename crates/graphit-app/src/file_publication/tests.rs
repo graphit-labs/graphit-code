@@ -748,3 +748,27 @@ fn received_zip_rejects_invalid_bytes_limits_and_cancel_and_drops_owner() {
     );
     assert!(!path.exists());
 }
+
+#[test]
+fn a_refused_name_says_which_argument_and_why() {
+    let policy = policy();
+    for name in ["team/lint", "", " padded", "trailing.", "a|b"] {
+        let error = Metadata {
+            name: name.into(),
+            ..metadata()
+        }
+        .validate(&policy)
+        .err()
+        .unwrap_or_else(|| panic!("{name:?} was accepted"));
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("the name"), "{name:?}: {error}");
+    }
+    assert!(
+        Metadata {
+            name: "Lint before commit".into(),
+            ..metadata()
+        }
+        .validate(&policy)
+        .is_ok()
+    );
+}

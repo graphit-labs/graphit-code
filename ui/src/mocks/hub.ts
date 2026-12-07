@@ -77,8 +77,9 @@ type File = {
   id: string
   version: string
   producer: string
-  target: { kind: 'native_binding'; binding: string } | { kind: 'shared_adapter'; adapter: string } | { kind: 'global_cache' }
+  target: { kind: 'native_binding'; binding: string } | { kind: 'shared_adapter'; adapter: string } | { kind: 'global_cache' } | { kind: 'checkout' }
   source_origin: string
+  owners?: Array<{ kind: 'direct' } | { kind: 'broker' } | { kind: 'power'; producer: string; id: string; binding: string }>
   origin: { transport: 'broker'; provider: string } | null
   alias: null
   entry_name: null
@@ -87,7 +88,10 @@ type File = {
 const origin = { transport: 'broker' as const, provider: 'organization-broker' }
 const seedFiles = (): File[] => [
   { artifact_type: 'skill', id: 'release-checklist', version: '1.1.0', producer: PAYMENTS, target: { kind: 'shared_adapter', adapter: 'claude' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Release checklist', 'Steps to cut a release', ['release']) },
-  { artifact_type: 'command', id: 'review', version: '0.9.0', producer: PLATFORM, target: { kind: 'native_binding', binding: 'codex' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: { name: 'Review', tags: [] } },
+  { artifact_type: 'command', id: 'review', version: '0.9.0', producer: PLATFORM, target: { kind: 'native_binding', binding: 'codex' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: { name: 'Review', tags: [] }, owners: [{ kind: 'direct' }] },
+  // A power and what it installed: its hook is also required by the Broker.
+  { artifact_type: 'power', id: 'team/review-kit', version: '2.0.0', producer: PLATFORM, target: { kind: 'native_binding', binding: 'codex' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: { name: 'Review kit', tags: [] }, owners: [{ kind: 'direct' }] },
+  { artifact_type: 'hook', id: 'team/secrets.pre-commit.md', version: '1.0.0', producer: PLATFORM, target: { kind: 'checkout' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: { name: 'Secrets check', tags: [] }, owners: [{ kind: 'broker' }, { kind: 'power', producer: PLATFORM, id: 'team/review-kit', binding: 'codex' }] },
 ]
 const seedCache = (): File[] => [
   { artifact_type: 'skill', id: 'release-checklist', version: '1.1.0', producer: PAYMENTS, target: { kind: 'global_cache' }, source_origin: 'HubCache', origin, alias: null, entry_name: null, display: display('Release checklist', 'Steps to cut a release', ['release']) },
@@ -97,6 +101,7 @@ const authored = [
   { artifact_type: 'skill', id: 'ui-review', version: '1', name: null },
   { artifact_type: 'command', id: 'smoke', version: '0.2.0', name: null },
 ]
+const projectHooks = [{ file: 'docs.pre-push.md', event: 'pre-push', runner: 'agent' }]
 const authoredFiles: Record<string, Array<{ path: string; kind: 'File' | 'Directory'; bytes: number; content?: string }>> = {
   'ui-review': [
     { path: 'SKILL.md', kind: 'File', bytes: 64, content: '# UI review\n\nCheck both themes, both languages and 360 px.\n' },
@@ -268,7 +273,8 @@ export const hubHandlers = [
     '/api/hub/files/publish',
     data((body) => {
       const p = body.publication as { artifact_type: string; id: string; version: string; name: string; description?: string; tags?: string[]; set_latest?: boolean }
-      if (!authored.some((a) => a.id === p.id && a.artifact_type === p.artifact_type)) return fail(400, 'file_publication_failed')
+      const handWrittenHook = p.artifact_type === 'hook' && projectHooks.some((h) => p.id.split('/').pop() === h.file)
+      if (!handWrittenHook && !authored.some((a) => a.id === p.id && a.artifact_type === p.artifact_type)) return fail(400, 'file_publication_failed')
       publishInto(String(body.project_id), p)
       return HttpResponse.json({
         status: 'published',
@@ -321,7 +327,7 @@ export const hubHandlers = [
 
   http.post(
     '/api/hub/authored/list',
-    data((body) => HttpResponse.json({ status: 'ok', project_id: body.project_id, project_version: body.project_version, entries: empty() ? [] : authored, next_cursor: null })),
+    data((body) => HttpResponse.json({ status: 'ok', project_id: body.project_id, project_version: body.project_version, entries: empty() ? [] : authored, project_hooks: empty() ? [] : projectHooks, next_cursor: null })),
   ),
   http.post(
     '/api/hub/authored/review',

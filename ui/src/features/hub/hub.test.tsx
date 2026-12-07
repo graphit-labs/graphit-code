@@ -144,7 +144,7 @@ describe('Hub: installed', () => {
   it('updates everything for one agent and removes with confirmation', async () => {
     const user = userEvent.setup()
     renderApp('/hub/installed')
-    const list = await screen.findByRole('list', { name: 'Skills, commands and agents' })
+    const list = await screen.findByRole('list', { name: 'Skills, commands, agents, hooks and powers' })
     expect(within(list).getByText('Release checklist')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Update all' }))
@@ -164,7 +164,7 @@ describe('Hub: installed', () => {
     const user = userEvent.setup()
     const updates = spy('/api/hub/files/update')
     renderApp('/hub/installed')
-    const list = await screen.findByRole('list', { name: 'Skills, commands and agents' })
+    const list = await screen.findByRole('list', { name: 'Skills, commands, agents, hooks and powers' })
     const row = within(list).getByText('Review').closest('li')!
     await user.click(within(row).getByRole('button', { name: 'Update' }))
     expect(await screen.findByText('Review is at 1.0.0.')).toBeInTheDocument()
@@ -178,7 +178,7 @@ describe('Hub: installed', () => {
   it('forgets an artifact after saying its files stay', async () => {
     const user = userEvent.setup()
     renderApp('/hub/installed')
-    const list = await screen.findByRole('list', { name: 'Skills, commands and agents' })
+    const list = await screen.findByRole('list', { name: 'Skills, commands, agents, hooks and powers' })
     await user.click(within(list).getByRole('button', { name: 'More actions for Release checklist' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Forget' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Stop managing Release checklist?' })
@@ -204,12 +204,35 @@ describe('Hub: installed', () => {
     expect(await within(sheet).findByRole('button', { name: /RetryCharge/ })).toBeInTheDocument()
   })
 
+  it('says why each artifact stays and what a power installed', async () => {
+    renderApp('/hub/installed')
+    const list = await screen.findByRole('list', { name: 'Skills, commands, agents, hooks and powers' })
+    const hook = within(list).getByText('Secrets check').closest('li')!
+    expect(within(hook).getByText('Required by the Broker')).toBeInTheDocument()
+    expect(within(hook).getByText('Part of team/review-kit')).toBeInTheDocument()
+    expect(within(hook).getByText('Runs on its Git event in every checkout')).toBeInTheDocument()
+    const members = within(list).getByRole('list', { name: 'What Review kit installs' })
+    expect(within(members).getByText('team/secrets.pre-commit.md@1.0.0')).toBeInTheDocument()
+  })
+
+  it('names a power that still needs an artifact it cannot remove', async () => {
+    server.use(http.post('/api/hub/files/remove', () => HttpResponse.json({ error: { code: 'required_by_power', message: 'the power team/review-kit lists this artifact' } }, { status: 409 })))
+    const user = userEvent.setup()
+    renderApp('/hub/installed')
+    const list = await screen.findByRole('list', { name: 'Skills, commands, agents, hooks and powers' })
+    await user.click(within(list).getByRole('button', { name: 'More actions for Secrets check' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Remove Secrets check?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    expect(await screen.findByText(/An installed power still lists this artifact/)).toBeInTheDocument()
+  })
+
   it('reports a failed read in words, next to the content', async () => {
     server.use(http.post('/api/hub/installed/native', () => HttpResponse.json({ error: { code: 'authentication_or_permission_denied' } }, { status: 403 })))
     renderApp('/hub/installed')
     expect(await screen.findByText("You don't have permission to do this.")).toBeInTheDocument()
     // The other section still loads.
-    expect(await screen.findByRole('list', { name: 'Skills, commands and agents' })).toBeInTheDocument()
+    expect(await screen.findByRole('list', { name: 'Skills, commands, agents, hooks and powers' })).toBeInTheDocument()
   })
 })
 
@@ -238,6 +261,29 @@ describe('Hub: share', () => {
     const again = await screen.findByRole('dialog', { name: 'Publish ui-review' })
     expect(within(again).getByRole('textbox', { name: 'Name' })).toHaveValue('UI review')
     expect(within(again).getByRole('textbox', { name: 'Description' })).toHaveValue('Before merging UI work.')
+  })
+
+  it('publishes a hook file written in the project under an id ending in its name', async () => {
+    const user = userEvent.setup()
+    const publications = spy('/api/hub/files/publish')
+    renderApp('/hub/publish')
+    const authored = await screen.findByRole('list', { name: 'Maintained in this project' })
+    const row = (await within(authored).findByText('docs.pre-push.md')).closest('li')!
+    expect(within(row).getByText('Agent check for pre-push, written in .graphit/hooks')).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: 'Publish' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Publish docs.pre-push.md' })
+    const id = within(dialog).getByRole('textbox', { name: 'Identifier' })
+    await user.clear(id)
+    await user.type(id, 'team/docs.pre-push.sh')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Version' }), '1.0.0')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Name' }), 'Docs check')
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    expect(await within(dialog).findByText(/The id must end in docs.pre-push.md/)).toBeInTheDocument()
+    await user.clear(id)
+    await user.type(id, 'team/docs.pre-push.md')
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }))
+    expect(await screen.findByText('team/docs.pre-push.md 1.0.0 is published')).toBeInTheDocument()
+    expect(publications.at(-1)).toMatchObject({ publication: { artifact_type: 'hook', id: 'team/docs.pre-push.md', version: '1.0.0' } })
   })
 
   it('uploads a package in three steps', async () => {

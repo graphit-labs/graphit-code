@@ -246,6 +246,7 @@ impl Fixture {
                     display: None,
                     backend: InstalledBackend::Native,
                     payload: InstalledPayload::Original,
+                    owners: graphit_hub::registry::Owners::direct(),
                 }],
             })?;
         Ok(raw_version)
@@ -819,6 +820,7 @@ async fn compiled_source_imported_context_preserves_namespace_without_checkout_f
                     display: None,
                     backend: InstalledBackend::Native,
                     payload: InstalledPayload::Original,
+                    owners: graphit_hub::registry::Owners::direct(),
                 }],
             })?;
     }
@@ -1952,6 +1954,7 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })?;
     let imported_source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge","version":"release-1"}});
@@ -2037,6 +2040,7 @@ async fn compiled_knowledge_watcher_export_import_and_installed_mcp_query_withou
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })?;
     let roundtrip_source = json!({"kind":"imported_knowledge","artifact":{"id":"vendor/knowledge-roundtrip","version":"release-2"}});
@@ -2487,6 +2491,7 @@ async fn compiled_okf_and_obsidian_export_project_and_installed_source() -> Resu
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })?;
 

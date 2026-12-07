@@ -27,6 +27,9 @@ fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
 }
 fn operation_failure(error: io::Error) -> CallToolResult {
+    if let Some(result) = crate::remote_file_install::unknown_provider_result(&error) {
+        return result;
+    }
     let metadata = error
         .get_ref()
         .and_then(|e| e.downcast_ref::<crate::hub_project_metadata::Failure>());
@@ -88,7 +91,9 @@ async fn execute(
             ServicePurpose::HubWrite,
             &input.publication.provider,
         )
-        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+        .map_err(|e| {
+            crate::remote_file_install::provider_failure(issuer, &input.publication.provider, e)
+        })?;
     let storage = crate::native_storage_credentials::broker_credentials(
         &service,
         request,

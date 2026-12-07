@@ -44,3 +44,24 @@ describe('indexed branches', () => {
     expect(plain!.knowledge).toBeUndefined()
   })
 })
+
+describe('hook names and power manifests', () => {
+  it('reads a hook artifact name as its event and runner', async () => {
+    const { hookName } = await import('./lib')
+    expect(hookName('team/lint.pre-commit.sh')).toEqual({ event: 'pre-commit', runner: 'shell' })
+    expect(hookName('review.pre-push.md')).toEqual({ event: 'pre-push', runner: 'agent' })
+    for (const bad of ['lint.pre-commit', 'lint.nope.sh', 'pre-commit.sh', '.x.pre-commit.sh', 'x.proc-receive.md', 'x.pre-commit.txt']) {
+      expect(hookName(bad)).toBeNull()
+    }
+    expect(hookName('x.proc-receive.sh')).toEqual({ event: 'proc-receive', runner: 'shell' })
+  })
+
+  it('lists a power manifest only when it reads as one', async () => {
+    const { powerMembers } = await import('./lib')
+    expect(powerMembers('{"v":1,"artifacts":[{"artifact_type":"skill","id":"a","version":"latest","exact":false}]}')).toEqual([
+      { artifact_type: 'skill', id: 'a', version: 'latest', exact: false },
+    ])
+    expect(powerMembers('{"v":2,"artifacts":[]}')).toBeNull()
+    expect(powerMembers('not json')).toBeNull()
+  })
+})

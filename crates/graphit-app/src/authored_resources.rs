@@ -91,7 +91,18 @@ pub(crate) fn read(
                 .map(|after| input.next_cursor(after, policy))
                 .transpose()?;
             let entries: Vec<_> = page.entries.into_iter().map(|item| json!({"artifact_type":item.artifact_type,"id":item.id,"version":item.version,"name":null})).collect();
-            json!({"status":"ok","project_id":input.project_id,"project_version":input.project_version,"entries":entries,"next_cursor":next_cursor})
+            // Hook files written in the project are publishable too; the first page has them.
+            let project_hooks = if after.is_none()
+                && input.id.is_none()
+                && input
+                    .artifact_type
+                    .is_none_or(|kind| kind == ArtifactType::Hook)
+            {
+                crate::project_hooks::unpublished(paths, policy, original)?
+            } else {
+                Vec::new()
+            };
+            json!({"status":"ok","project_id":input.project_id,"project_version":input.project_version,"entries":entries,"project_hooks":project_hooks,"next_cursor":next_cursor})
         }
         Query::Review(input) => {
             let reader = capture(

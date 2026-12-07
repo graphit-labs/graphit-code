@@ -55,10 +55,19 @@ impl Metadata {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        if !graphit_hub::remote_metadata::valid_name(&self.name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the name {:?} is not allowed: give 1 to 255 characters without surrounding spaces, control characters, / \\ < > : \" | ? * or a trailing .",
+                    self.name
+                ),
+            ));
+        }
         let id = ArtifactId::new(&self.id, policy.projection())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         if self.artifact_type.artifact_type() == ArtifactType::Hook {
-            graphit_hub::hook::event(id.basename())?;
+            graphit_hub::hook::parse(id.basename())?;
         }
         Ok((
             id,
@@ -66,13 +75,16 @@ impl Metadata {
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
         ))
     }
-    /// A hook artifact's Git event, from its id.
-    fn hook_event(&self) -> io::Result<Option<graphit_core::git_hooks::Event>> {
-        if self.artifact_type.artifact_type() != ArtifactType::Hook {
-            return Ok(None);
-        }
-        let name = self.id.rsplit('/').next().unwrap_or(&self.id);
-        graphit_hub::hook::event(name).map(Some)
+    /// What the payload must hold for this kind: a hook's one script, a power's manifest.
+    fn shape(&self, producer: ProjectId) -> io::Result<archive::Shape> {
+        Ok(match self.artifact_type.artifact_type() {
+            ArtifactType::Hook => {
+                let name = self.id.rsplit('/').next().unwrap_or(&self.id);
+                archive::Shape::Hook(graphit_hub::hook::parse(name)?)
+            }
+            ArtifactType::Power => archive::Shape::Power(producer),
+            _ => archive::Shape::Any,
+        })
     }
 }
 #[derive(Debug, Serialize)]
@@ -125,7 +137,7 @@ pub(crate) fn prepare<'a>(
 ) -> io::Result<Prepared<'a>> {
     check()?;
     let (id, version) = metadata.validate(policy)?;
-    let archive = archive::spool(reader, metadata.hook_event()?, policy, original, check)?;
+    let archive = archive::spool(reader, metadata.shape(producer)?, policy, original, check)?;
     prepare_archive(
         Prepared {
             metadata,
@@ -152,7 +164,14 @@ pub(crate) fn prepare_received<'a>(
     check()?;
     let (id, version) = metadata.validate(policy)?;
     let file = std::fs::File::open(owner.path().join("payload.zip"))?;
-    let archive = archive::received(owner, file, metadata.hook_event()?, policy, original, check)?;
+    let archive = archive::received(
+        owner,
+        file,
+        metadata.shape(producer)?,
+        policy,
+        original,
+        check,
+    )?;
     prepare_archive(
         Prepared {
             metadata,

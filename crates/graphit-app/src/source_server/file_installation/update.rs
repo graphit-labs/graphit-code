@@ -126,7 +126,7 @@ async fn execute_mode(
         graphit_core::artifact_store::PublicationSlot::Scope,
         |scope| scope.publication_slot(),
     );
-    let candidates: Vec<_> = if reapply {
+    let mut candidates: Vec<_> = if reapply {
         installations(
             &document,
             input.global,
@@ -138,6 +138,9 @@ async fn execute_mode(
     } else {
         remote_installations(&document, input.global, binding, consumer.clone()).collect()
     };
+    // Powers go last: the version a power lists wins for a member that is also installed
+    // directly, and a member a power just moved is not seen as changed under its feet.
+    candidates.sort_by_key(|(kind, _, _)| *kind == ArtifactType::Power);
     let mut outcome = json!({"status":"ok","operation":if reapply {"sync"} else {"update_all"},"global":input.global,"items":candidates.iter().map(|(kind,id,installed)| {
         json!({"artifact_type":kind,"id":id,"producer":installed.original_source.producer(),"previous_version":installed.original_source.version(),"target":installed.target,"status":"not_attempted"})
     }).collect::<Vec<_>>()});
@@ -173,7 +176,7 @@ async fn execute_mode(
             {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            if reapply && matches!(installed.backend, InstalledBackend::Native) {
+            if reapply && matches!(installed.backend, InstalledBackend::Native) && kind != ArtifactType::Power {
                 let kind = match kind {
                     ArtifactType::Ast => graphit_hub::native_package::PackageKind::Ast,
                     ArtifactType::Knowledge => graphit_hub::native_package::PackageKind::Knowledge,
@@ -240,7 +243,10 @@ async fn execute_mode(
                         alias: installed.alias.clone(), entry_name: installed.entry_name.clone(), mode: None,
                     };
                     let mut effects = json!({"status":"error","cache":"not_attempted"});
-                    match install(state, &mut item, &Operation::Update, credential, request, &mut effects).await {
+                    // Sync restores the recorded versions, each member on its own; an update
+                    // re-resolves a power's members.
+                    let members = if reapply { Members::Keep } else { Members::Resolve };
+                    match install(state, &mut item, &Operation::Update, credential, request, &mut effects, (None, members)).await {
                         Ok(()) => { effects["status"] = "ok".into(); Ok(effects) }
                         Err(cause) => {
                             if effects["cache"] == "in_progress" { effects["cache"] = "not_confirmed".into(); }
@@ -337,7 +343,13 @@ fn installations(
                             },
                         )
                     };
+                    // Members only a power owns follow that power, not `update` on its own.
+                    let power_only = installed
+                        .owners
+                        .iter()
+                        .all(|owner| matches!(owner, graphit_hub::registry::Owner::Power { .. }));
                     target
+                        && (reapply || !power_only)
                         && (installed.original_source.remote_file_origin().is_some()
                             || matches!(installed.backend, InstalledBackend::RemoteNative(_))
                             || reapply && matches!(installed.backend, InstalledBackend::Native)

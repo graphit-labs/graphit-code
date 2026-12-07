@@ -125,19 +125,38 @@ impl SourceServer {
             policy.projection(),
         )
         .map_err(io::Error::other)?;
-        let relative = source
-            .directory()
-            .as_path()
-            .strip_prefix(paths.root())
-            .map_err(io::Error::other)?;
-        let reader = CapturedSourceReader::capture_project(
-            &scope,
-            relative,
-            graphit_fs::NodeKind::Directory,
-            &policy.snapshot_policy(CopyPolicy::RejectEntryLinks, [])?,
-            SourceReadLimits::new(64 * 1024, 64 * 1024, policy.copy().total_file_bytes_limit())?,
-            original.snapshot(),
+        // A hook may also be a file written in the project's hooks folder.
+        let project_hook = crate::project_hooks::publication_reader(
+            paths,
+            source.artifact_type(),
+            source.id(),
+            source.directory().as_path(),
+            policy,
+            original,
         )?;
+        let (_project_hook, reader) = match project_hook {
+            Some((owner, reader)) => (Some(owner), reader),
+            None => {
+                let relative = source
+                    .directory()
+                    .as_path()
+                    .strip_prefix(paths.root())
+                    .map_err(io::Error::other)?;
+                let reader = CapturedSourceReader::capture_project(
+                    &scope,
+                    relative,
+                    graphit_fs::NodeKind::Directory,
+                    &policy.snapshot_policy(CopyPolicy::RejectEntryLinks, [])?,
+                    SourceReadLimits::new(
+                        64 * 1024,
+                        64 * 1024,
+                        policy.copy().total_file_bytes_limit(),
+                    )?,
+                    original.snapshot(),
+                )?;
+                (None, reader)
+            }
+        };
         let prepared =
             file_publication::prepare(&input.publication, *id, &reader, policy, original, &before)?;
         before()?;

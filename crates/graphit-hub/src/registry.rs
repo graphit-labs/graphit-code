@@ -25,7 +25,7 @@ use graphit_core::{
 use graphit_fs::NodeKind;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs, io,
     time::{Duration, Instant},
 };
@@ -181,6 +181,92 @@ impl RawInstalledBackend {
         })
     }
 }
+/// Why an installation stays installed. It goes only when no owner is left.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Owner {
+    /// Installed or updated by the engineer (`hub install`, `hub update`, the UI).
+    Direct,
+    /// Required by the active Broker.
+    Broker,
+    /// A member of this power, installed for this agent.
+    Power {
+        producer: ProjectId,
+        id: String,
+        binding: NativeBinding,
+    },
+}
+impl Owner {
+    /// The power installation at `target` that owns members as this owner.
+    pub fn power(producer: ProjectId, id: &ArtifactId, target: InstallationTarget) -> Option<Self> {
+        match target {
+            InstallationTarget::NativeBinding { binding } => Some(Self::Power {
+                producer,
+                id: id.as_str().to_owned(),
+                binding,
+            }),
+            _ => None,
+        }
+    }
+}
+impl std::fmt::Display for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Direct => f.write_str("direct"),
+            Self::Broker => f.write_str("broker"),
+            Self::Power {
+                producer,
+                id,
+                binding,
+            } => write!(f, "power:{producer}/{id}@{}", binding.as_str()),
+        }
+    }
+}
+/// The nonempty owners of one installation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Owners(BTreeSet<Owner>);
+impl Owners {
+    pub fn direct() -> Self {
+        Self::of(Owner::Direct)
+    }
+    pub fn of(owner: Owner) -> Self {
+        Self(BTreeSet::from([owner]))
+    }
+    pub fn contains(&self, owner: &Owner) -> bool {
+        self.0.contains(owner)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &Owner> {
+        self.0.iter()
+    }
+    /// Add `owners`' members.
+    pub fn merge(&mut self, owners: &Self) {
+        self.0.extend(owners.0.iter().cloned());
+    }
+    pub fn insert(&mut self, owner: Owner) -> bool {
+        self.0.insert(owner)
+    }
+    /// Drop `owner`; `None` when no owner is left.
+    pub fn without(&self, owner: &Owner) -> Option<Self> {
+        let mut rest = self.0.clone();
+        rest.remove(owner);
+        (!rest.is_empty()).then_some(Self(rest))
+    }
+}
+impl<'de> Deserialize<'de> for Owners {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let owners = Vec::<Owner>::deserialize(deserializer)?;
+        let count = owners.len();
+        let set: BTreeSet<_> = owners.into_iter().collect();
+        if set.is_empty() || set.len() != count {
+            return Err(serde::de::Error::custom(
+                "owners must be a nonempty list without repeats",
+            ));
+        }
+        Ok(Self(set))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Installation {
     pub target: InstallationTarget,
@@ -193,6 +279,8 @@ pub struct Installation {
     pub entry_name: Option<String>,
     pub backend: InstalledBackend,
     pub payload: InstalledPayload,
+    /// Why this installation stays; ownership is not part of [`Installation::same_source`].
+    pub owners: Owners,
 }
 
 impl Installation {
@@ -240,6 +328,7 @@ struct RawInstallation {
     entry_name: Option<String>,
     backend: RawInstalledBackend,
     payload: InstalledPayload,
+    owners: Owners,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct InstalledArtifact {
@@ -296,6 +385,7 @@ impl RawInstalledArtifact {
                 entry_name: installation.entry_name,
                 backend: installation.backend.restore(limits)?,
                 payload: installation.payload,
+                owners: installation.owners,
             });
         }
         let entry = InstalledArtifact {
@@ -316,6 +406,11 @@ impl InstalledArtifact {
         }
         for (index, installation) in self.installations.iter().enumerate() {
             installation.target.validate_type(self.artifact_type)?;
+            for owner in installation.owners.iter() {
+                if let Owner::Power { id, .. } = owner {
+                    ArtifactId::new(id, limits.projection).map_err(projection_error)?;
+                }
+            }
             if let Some(display) = &installation.display {
                 display.validate(limits)?;
             }
@@ -440,11 +535,12 @@ impl InstalledArtifact {
                     limits.path(destination)?;
                     let extension = match kind {
                         ArtifactType::Skill => "",
-                        // `<name>.<event>` for the artifact's own event, in the checkout.
+                        // `<name>.<event>.sh|md` for the artifact's own event and runner, in the
+                        // checkout.
                         ArtifactType::Hook => {
-                            let event = crate::hook::event(name).map_err(|_| invalid())?;
+                            let event = crate::hook::parse(name).map_err(|_| invalid())?;
                             if installation.target != InstallationTarget::Checkout
-                                || crate::hook::event(self.id.basename()).ok() != Some(event)
+                                || crate::hook::parse(self.id.basename()).ok() != Some(event)
                             {
                                 return Err(invalid());
                             }
@@ -1060,6 +1156,35 @@ impl HubWriter {
             versions.push(entry);
         }
         Ok(document)
+    }
+    /// Replace the owners of one installation; the installation itself is unchanged.
+    pub fn set_owners(
+        &mut self,
+        consumer: &PublicationSlot,
+        kind: ArtifactType,
+        id: &str,
+        target: InstallationTarget,
+        owners: Owners,
+    ) -> io::Result<bool> {
+        let mut document = self.document.clone();
+        let installation = document
+            .artifacts
+            .get_mut(&kind)
+            .and_then(|entries| entries.get_mut(id))
+            .and_then(|versions| {
+                versions
+                    .iter_mut()
+                    .find(|entry| &entry.consumer == consumer)
+            })
+            .and_then(|entry| {
+                entry
+                    .installations
+                    .iter_mut()
+                    .find(|installed| installed.target == target)
+            })
+            .ok_or(io::ErrorKind::NotFound)?;
+        installation.owners = owners;
+        self.save(document)
     }
     /// Replace one exact global installation in a single registry save.
     /// Other installations and versions remain unchanged; selection is not authority.

@@ -81,6 +81,7 @@ pub(super) async fn apply(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let kind = input.source.kind.artifact_type();
+    super::super::file_installation::power::refuse_local(kind, outcome)?;
     let authored = SourceRef::resources(
         source_paths,
         producer.id(),
@@ -186,6 +187,7 @@ pub(super) async fn apply(
         &source,
         &coordinator,
         (None, previous.as_ref()),
+        Some(graphit_hub::registry::Owner::Direct),
         original,
         &current,
     );

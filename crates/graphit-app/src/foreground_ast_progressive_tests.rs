@@ -313,6 +313,7 @@ async fn export_and_read_current_package(
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })?;
     let context = "fixture/progressive-ast@after-delta";

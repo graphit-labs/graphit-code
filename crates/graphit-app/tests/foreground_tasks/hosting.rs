@@ -565,6 +565,7 @@ async fn register_knowledge(seed: &Seed, published: &index::KnowledgeFirstPublic
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })
         .unwrap();
@@ -886,6 +887,7 @@ fn install_ast_probe_context(fixture: &Prepared, project: &ProjectPaths) {
                             display: None,
                             backend: InstalledBackend::Native,
                             payload: InstalledPayload::Original,
+                            owners: graphit_hub::registry::Owners::direct(),
                         }],
                     })
                     .unwrap();

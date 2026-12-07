@@ -200,6 +200,7 @@ impl<'a> Selection<'a> {
                 entry_name: None,
                 backend: InstalledBackend::RemoteNative(record),
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             },
         )
     }

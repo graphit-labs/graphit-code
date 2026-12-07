@@ -2,23 +2,28 @@ use super::{
     EffectContext, Project, denied,
     inputs::{Install, Operation},
 };
-use crate::remote_file_install::{FileSelection, FileTransport, client::InstallArguments};
+use crate::remote_file_install::{
+    FileSelection, FileTransport,
+    client::{InstallArguments, RemoteArguments},
+};
 use graphit_core::{
     artifact_store::{ArtifactStore, PublicationScope, StoreOwner},
     native_path::NativePath,
     project_identity::ProjectIdentityStore,
 };
 use graphit_hub::{
-    ArtifactId, ConcreteVersion, InstallationTarget, SourceRef,
+    ArtifactId, ArtifactType, ConcreteVersion, InstallationTarget, SourceRef,
     publication::{PublicationChange, PublicationError, ScopedCoordinator},
     registry::{
         ArtifactDisplayMetadata, HubRegistry, Installation, InstalledArtifact, InstalledBackend,
-        InstalledPayload,
+        InstalledPayload, Owner,
     },
 };
 use serde_json::{Value, json};
 use std::{io, time::Instant};
 
+/// Install one artifact for the web caller, recording `owner` among its owners (`None` keeps
+/// an installation's owners); a power then installs its members.
 pub(super) async fn apply(
     ctx: &EffectContext<'_>,
     input: Install,
@@ -26,7 +31,117 @@ pub(super) async fn apply(
     selected: Option<&Project>,
     project_scope: Option<&PublicationScope>,
     outcome: &mut Value,
+    owner: Option<Owner>,
 ) -> io::Result<()> {
+    let (transport, provider, profile, identity_provider) = (
+        input.selection.transport,
+        input.selection.provider.clone(),
+        input.selection.profile.clone(),
+        input.selection.identity_provider.clone(),
+    );
+    let binding = input.binding;
+    let installed = apply_one(
+        ctx,
+        input,
+        operation,
+        selected,
+        project_scope,
+        outcome,
+        owner,
+    )
+    .await?;
+    let (Some(source), Some((paths, project_id, version)), Some(binding)) =
+        (installed, selected, binding)
+    else {
+        return Ok(());
+    };
+    if source.artifact_type() != ArtifactType::Power {
+        return Ok(());
+    }
+    let power = super::super::file_installation::power::owner(&source, binding);
+    let members = super::super::file_installation::power::plan(ctx.state, paths, &source, binding)?;
+    let mut items = Vec::with_capacity(members.len());
+    for (member, present) in &members {
+        let mut effects = json!({"status":"error","cache":"not_attempted"});
+        let member_input = Install {
+            selection: RemoteArguments {
+                transport,
+                provider: provider.clone(),
+                profile: profile.clone(),
+                identity_provider: identity_provider.clone(),
+                producer: member.producer.to_string(),
+                kind: serde_json::from_value(json!(member.artifact_type))
+                    .map_err(io::Error::other)?,
+                id: member.id.clone(),
+                version: member.version.clone(),
+                exact: member.exact,
+            },
+            scope: super::Scope::Project {
+                project_id: *project_id,
+                project_version: version.version().to_owned(),
+            },
+            binding: Some(binding),
+            alias: None,
+            entry_name: None,
+            mode: None,
+        };
+        let operation = if *present {
+            Operation::Update
+        } else {
+            Operation::Install
+        };
+        let result = apply_one(
+            ctx,
+            member_input,
+            operation,
+            selected,
+            project_scope,
+            &mut effects,
+            Some(power.clone()),
+        )
+        .await;
+        let mut item = super::super::file_installation::power::member_item(member);
+        match result {
+            Ok(_) => {
+                item["state"] = if *present { "updated" } else { "installed" }.into();
+                item["installed_version"] = effects["version"].clone();
+                items.push(item);
+            }
+            Err(cause) => {
+                item["state"] = "failed".into();
+                item["outcome"] = effects;
+                items.push(item);
+                outcome["members"] = items.into();
+                return Err(cause);
+            }
+        }
+    }
+    outcome["members"] = items.into();
+    let released = super::super::file_installation::power::release(
+        ctx.state,
+        paths,
+        &power,
+        &|kind, producer, id| {
+            members.iter().any(|(member, _)| {
+                member.artifact_type == kind && member.producer == producer && member.id == id
+            })
+        },
+        false,
+        ctx.original,
+    )?;
+    outcome["released"] = released.into();
+    (ctx.current)()
+}
+
+async fn apply_one(
+    ctx: &EffectContext<'_>,
+    input: Install,
+    operation: Operation,
+    selected: Option<&Project>,
+    project_scope: Option<&PublicationScope>,
+    outcome: &mut Value,
+    owner: Option<Owner>,
+) -> io::Result<Option<SourceRef>> {
     let state = ctx.state;
     let request = ctx.original;
     let policy = &state.policy.native_install.hub;
@@ -286,6 +401,7 @@ pub(super) async fn apply(
                 entry_name: None,
                 backend: InstalledBackend::GlobalCache,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         });
         match effect {
@@ -298,7 +414,7 @@ pub(super) async fn apply(
             }
         }
         current()?;
-        return Ok(());
+        return Ok(None);
     }
     let (paths, id, version) = selected.ok_or(io::ErrorKind::InvalidInput)?;
     outcome["project"] = id.to_string().into();
@@ -325,6 +441,7 @@ pub(super) async fn apply(
         &source,
         &coordinator,
         (Some(&display), expected),
+        owner,
         request,
         &current,
     );
@@ -346,5 +463,6 @@ pub(super) async fn apply(
             return Err(error);
         }
     }
-    current()
+    current()?;
+    Ok(Some(source))
 }

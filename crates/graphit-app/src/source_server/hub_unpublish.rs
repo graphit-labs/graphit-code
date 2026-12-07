@@ -26,6 +26,9 @@ fn denied(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, error)
 }
 fn operation_failure(error: io::Error) -> CallToolResult {
+    if let Some(result) = crate::remote_file_install::unknown_provider_result(&error) {
+        return result;
+    }
     let cause = error
         .get_ref()
         .and_then(|e| e.downcast_ref::<kernel::Failure>())
@@ -71,7 +74,13 @@ async fn execute(
         .auth
         .issuer()
         .provider_service(&caller, ServicePurpose::HubWrite, &input.provider)
-        .map_err(denied)?;
+        .map_err(|cause| {
+            crate::remote_file_install::provider_failure(
+                state.auth.issuer(),
+                &input.provider,
+                cause,
+            )
+        })?;
     // A Broker login, or a Broker key such as an indexing job's token.
     if !matches!(
         service.mode(),

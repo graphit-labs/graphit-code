@@ -1650,6 +1650,7 @@ fn installed_reader_requires_imported_ast_read_and_its_installation() {
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original {},
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })
         .unwrap();

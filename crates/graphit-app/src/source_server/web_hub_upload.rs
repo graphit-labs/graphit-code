@@ -487,7 +487,7 @@ mod tests {
             value["publication"]["format"] = json!(format);
             value["publication"]["artifact_type"] = json!(kind);
             if kind == "hook" {
-                value["publication"]["id"] = json!("fixture/upload.pre-commit");
+                value["publication"]["id"] = json!("fixture/upload.pre-commit.sh");
             }
             let mut bytes = Vec::new();
             part(

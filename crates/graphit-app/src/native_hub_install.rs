@@ -360,6 +360,7 @@ async fn install_release(
             entry_name: None,
             backend: InstalledBackend::RemoteNative(record),
             payload: InstalledPayload::Original,
+            owners: graphit_hub::registry::Owners::direct(),
         }],
     };
     // The actual Source composition supplies the installation identity. Scope ownership

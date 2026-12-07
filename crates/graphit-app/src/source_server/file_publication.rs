@@ -44,7 +44,9 @@ pub(super) async fn execute(
             ServicePurpose::HubWrite,
             &input.publication.provider,
         )
-        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+        .map_err(|e| {
+            crate::remote_file_install::provider_failure(issuer, &input.publication.provider, e)
+        })?;
     let before = || -> io::Result<()> {
         request.check()?;
         service.check().map_err(io::Error::other)?;
@@ -63,19 +65,38 @@ pub(super) async fn execute(
         policy.projection(),
     )
     .map_err(io::Error::other)?;
-    let relative = source
-        .directory()
-        .as_path()
-        .strip_prefix(paths.root())
-        .map_err(io::Error::other)?;
-    let reader = CapturedSourceReader::capture_project(
-        &scope,
-        relative,
-        graphit_fs::NodeKind::Directory,
-        &policy.snapshot_policy(CopyPolicy::FollowLinks, [])?,
-        SourceReadLimits::new(64 * 1024, 64 * 1024, policy.copy().total_file_bytes_limit())?,
-        request.snapshot(),
+    // A hook may also be a file written in the project's hooks folder.
+    let project_hook = crate::project_hooks::publication_reader(
+        paths,
+        source.artifact_type(),
+        source.id(),
+        source.directory().as_path(),
+        policy,
+        request,
     )?;
+    let (_project_hook, reader) = match project_hook {
+        Some((owner, reader)) => (Some(owner), reader),
+        None => {
+            let relative = source
+                .directory()
+                .as_path()
+                .strip_prefix(paths.root())
+                .map_err(io::Error::other)?;
+            let reader = CapturedSourceReader::capture_project(
+                &scope,
+                relative,
+                graphit_fs::NodeKind::Directory,
+                &policy.snapshot_policy(CopyPolicy::FollowLinks, [])?,
+                SourceReadLimits::new(
+                    64 * 1024,
+                    64 * 1024,
+                    policy.copy().total_file_bytes_limit(),
+                )?,
+                request.snapshot(),
+            )?;
+            (None, reader)
+        }
+    };
     let prepared =
         file_publication::prepare(&input.publication, *id, &reader, policy, request, &before)?;
     before()?;
@@ -123,6 +144,9 @@ pub(super) fn operation_failure(error: io::Error) -> CallToolResult {
         .get_ref()
         .and_then(|e| e.downcast_ref::<crate::hub_project_metadata::Failure>());
     let error = metadata.map_or(&error, |effect| &effect.cause);
+    if let Some(result) = crate::remote_file_install::unknown_provider_result(error) {
+        return result;
+    }
     let code = match (crate::native_publication::cause_code(error), error.kind()) {
         ("conditional_conflict", _) => "file_publication_conflict",
         (_, io::ErrorKind::PermissionDenied) => "authentication_or_permission_denied",
@@ -141,7 +165,17 @@ pub(super) fn operation_failure(error: io::Error) -> CallToolResult {
         };
         json!({"status":"error","code":code,"stage":effect.stage,"publication":effect.receipt,"cause":cause,"owned_temporary_residue":crate::native_publication::cleanup_residue(&effect.cause)})
     } else {
-        json!({"status":"error","code":code,"cause":crate::native_publication::cause_code(error)})
+        let mut body = json!({"status":"error","code":code,"cause":crate::native_publication::cause_code(error)});
+        // Say what was refused (a name with `/`, a bad version, an invalid `POWER.json`) when
+        // the error knows.
+        if matches!(
+            error.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData
+        ) && let Some(inner) = error.get_ref()
+        {
+            body["message"] = json!(inner.to_string());
+        }
+        body
     };
     if let Some(effect) = metadata {
         body["project_metadata"] = json!(effect.effect);

@@ -116,6 +116,7 @@ fn install(
     }
     let producer = input.producer.parse().map_err(io::Error::other)?;
     let kind = input.kind.artifact_type();
+    super::file_installation::power::refuse_local(kind, outcome)?;
     let source = SourceRef::local_link(
         NativePath::new(source_root)?,
         producer,
@@ -178,6 +179,7 @@ fn install(
         &source,
         &coordinator,
         (None, previous.as_ref()),
+        Some(graphit_hub::registry::Owner::Direct),
         request,
         &current,
     );

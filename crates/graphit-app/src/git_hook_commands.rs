@@ -67,14 +67,7 @@ pub async fn capture_input(
     policy: &HubResourcePolicy,
     cancellation: &Cancellation,
 ) -> io::Result<Option<File>> {
-    if !matches!(
-        event,
-        Event::PrePush
-            | Event::PreReceive
-            | Event::PostReceive
-            | Event::PostRewrite
-            | Event::ReferenceTransaction
-    ) {
+    if !crate::hook_run::reads_input(event) {
         return Ok(None);
     }
     let mut file = tempfile::tempfile()?;

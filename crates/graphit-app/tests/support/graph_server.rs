@@ -366,6 +366,7 @@ fn publish_graph_payload(
                 display: None,
                 backend: InstalledBackend::Native,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })
         .unwrap();

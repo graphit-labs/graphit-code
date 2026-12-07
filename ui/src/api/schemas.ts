@@ -482,8 +482,16 @@ export const installedLibrary = z.object({
 })
 export type InstalledLibrary = z.infer<typeof installedLibrary>
 export const installedLibraries = z.object({ entries: z.array(installedLibrary), next_offset: z.number().nullable() })
+/** One reason an installation stays (graphit_hub::registry::Owner). */
+export const hubOwner = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('direct') }),
+  z.object({ kind: z.literal('broker') }),
+  z.object({ kind: z.literal('power'), producer: z.string(), id: z.string(), binding: z.string() }),
+])
+export type HubOwner = z.infer<typeof hubOwner>
 const fileTarget = z.union([
   z.object({ kind: z.literal('global_cache') }),
+  z.object({ kind: z.literal('checkout') }),
   z.object({ kind: z.literal('native_binding'), binding: z.string() }),
   z.object({ kind: z.literal('shared_adapter'), adapter: z.string() }),
 ])
@@ -495,6 +503,8 @@ export const installedFile = z.object({
   target: fileTarget,
   source_origin: z.string(),
   display: hubDisplay,
+  /** Why it stays installed: you, the Broker, or each installed power that lists it. */
+  owners: z.array(hubOwner).default([]),
 })
 export type InstalledFile = z.infer<typeof installedFile>
 export const installedFiles = z.object({ entries: z.array(installedFile), next_offset: z.number().nullable() })

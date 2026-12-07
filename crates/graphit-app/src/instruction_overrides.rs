@@ -72,7 +72,16 @@ impl BrokerInstructions {
         global_root: &Path,
         original: &RequestContext<'_>,
     ) -> io::Result<Self> {
-        let Some(origin) = issuer.instruction_broker_origin()? else {
+        Self::load_for(issuer.instruction_broker_origin()?, global_root, original)
+    }
+
+    /// The cached layer when it belongs to `origin`, the active Broker.
+    pub(crate) fn load_for(
+        origin: Option<String>,
+        global_root: &Path,
+        original: &RequestContext<'_>,
+    ) -> io::Result<Self> {
+        let Some(origin) = origin else {
             return Ok(Self::default());
         };
         let path = global_root.join("broker-agent-instructions.json");
@@ -179,6 +188,19 @@ impl<'a> InstructionSources<'a> {
             broker: BrokerInstructions::load(issuer, global_root, original)?,
             global_root,
             project,
+        })
+    }
+
+    /// Without a daemon: the Broker layer of `origin` (see [`graphit_auth::broker_origin`]).
+    pub(crate) fn capture_for(
+        origin: Option<String>,
+        project: &'a ProjectPaths,
+        original: &RequestContext<'_>,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            broker: BrokerInstructions::load_for(origin, project.global_root(), original)?,
+            global_root: project.global_root(),
+            project: Some(project),
         })
     }
 

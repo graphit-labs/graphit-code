@@ -10,6 +10,7 @@ mod record_storage;
 mod services;
 pub mod store;
 
+pub use instruction_overrides::broker_origin;
 pub use issuer::{IssuedRole, RoleBearer, RoleIssuer};
 pub use policy::{AuthError, AuthPolicy, ExternalEffect, Permission, RoleDefinition, WebPolicy};
 pub use principal::{

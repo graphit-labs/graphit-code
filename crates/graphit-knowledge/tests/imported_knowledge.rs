@@ -108,6 +108,7 @@ fn registry_spelling_preserves_cache_metadata_and_rejects_foreign_brand_and_root
                 entry_name: None,
                 backend: InstalledBackend::GlobalCache,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         };
         f.registry

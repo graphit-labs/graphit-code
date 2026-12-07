@@ -209,6 +209,12 @@ pub fn feature_prompt(transport: FeatureTransport) -> PolicyTemplateSet {
     }
 }
 
+/// The wrapper around a `.md` Git hook that the default agent checks; render with `event`
+/// (the Git hook) and `hook` (the hook's file name).
+pub fn git_hook_prompt() -> PolicyTemplateSet {
+    policy_set!("features/git-hook.md", None)
+}
+
 pub const PROFILE_MODULES: [Module; 5] = [
     Module::Task,
     Module::Memory,

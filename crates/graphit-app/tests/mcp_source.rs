@@ -334,8 +334,13 @@ async fn same_stdio_proxy_discovers_replacement_endpoint_for_each_new_request() 
             .is_some_and(|text| text.text.contains("stage=discovery, category=not_found"))
     }));
     assert!(!fixture.paths.global_path(&["daemon", "mcp.json"])?.exists());
-    // Keep the old port reserved, proving that the next request cannot reuse it.
-    let old_port = std::net::TcpListener::bind(first_address)?;
+    // Keep the old port reserved, proving that the next request cannot reuse it. Under a full
+    // parallel run another test may already hold that ephemeral port, which reserves it too.
+    let old_port = match std::net::TcpListener::bind(first_address) {
+        Ok(listener) => Some(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => None,
+        Err(error) => return Err(error.into()),
+    };
     fixture.file(0, "file", "replacement endpoint payload");
     let second = fixture.start().await;
     assert_ne!(second.address, first_address);

@@ -29,6 +29,13 @@ impl fmt::Display for MetadataError {
 }
 impl Error for MetadataError {}
 
+/// Whether `value` may be an artifact's display name: non-empty, at most 255 characters,
+/// without surrounding spaces, control characters, `/ \ < > : " | ? *`, a trailing `.` or a
+/// reserved device name.
+pub fn valid_name(value: &str) -> bool {
+    crate::projection::validate_name(value).is_ok()
+}
+
 /// Explicit capacities for a single document, including JSON keys as scalar nodes.
 #[derive(Clone, Copy, Debug)]
 pub struct MetadataLimits {

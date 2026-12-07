@@ -49,6 +49,7 @@ fn put(
                 ),
                 backend,
                 payload: InstalledPayload::Original,
+                owners: graphit_hub::registry::Owners::direct(),
             }],
         })
         .unwrap();
