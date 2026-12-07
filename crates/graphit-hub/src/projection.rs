@@ -1,6 +1,6 @@
 //! Logical projection planning using ordinary configured paths.
 use crate::source::invalid;
-use crate::{ArtifactType, InstallationTarget, NativeBinding, SourceRef};
+use crate::{ArtifactType, InstallationTarget, NativeBinding, SourceRef, hook};
 use graphit_core::{
     artifact_store::{ArtifactKey, ArtifactMode, CopyPolicy, PayloadSelection},
     native_path::NativePath,
@@ -253,8 +253,17 @@ pub enum Projection {
 
 pub struct ProjectionPlanner {
     destination_root: NativePath,
+    brand_directory: Option<String>,
     limits: ProjectionLimits,
     mode: ArtifactMode,
+}
+/// The payload file a FILE projection publishes.
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    /// This name, else the first regular file.
+    Named(&'static str),
+    /// The one regular file named `<name>.<event>`.
+    Hook(graphit_core::git_hooks::Event),
 }
 /// Pure derived data for provisioning/removal. No filesystem observation or ownership proof.
 #[derive(Clone, Debug)]
@@ -262,7 +271,7 @@ pub struct ProjectionTarget {
     key: ArtifactKey,
     name: String,
     destination: Option<NativePath>,
-    canonical: Option<&'static str>,
+    canonical: Option<Entry>,
 }
 impl ProjectionTarget {
     pub fn key(&self) -> &ArtifactKey {
@@ -288,9 +297,15 @@ impl ProjectionPlanner {
     pub fn new(destination_root: NativePath, limits: ProjectionLimits, mode: ArtifactMode) -> Self {
         Self {
             destination_root,
+            brand_directory: None,
             limits,
             mode,
         }
+    }
+    /// The checkout's brand directory; hook artifacts are unsupported without it.
+    pub fn with_brand_directory(mut self, directory: &str) -> Self {
+        self.brand_directory = Some(directory.to_owned());
+        self
     }
     pub fn plan(&self, request: ProjectionRequest<'_>) -> Result<Projection, ProjectionError> {
         let prepared = self.prepare(&request)?;
@@ -367,21 +382,36 @@ impl ProjectionPlanner {
         )
         .map_err(|e| at(ProjectionStage::Validate, e))?;
         let layout = request.binding.adapter().layout();
+        let unsupported =
+            || ProjectionError::new(ProjectionStage::Unsupported, io::ErrorKind::Unsupported);
+        let hooks: String;
         let (folder, canonical, extension) = match request.source.artifact_type() {
             ArtifactType::Skill => (Some(layout.skills), None, ""),
             ArtifactType::Command | ArtifactType::Workflow => {
-                let folder = layout.commands.ok_or_else(|| {
-                    ProjectionError::new(ProjectionStage::Unsupported, io::ErrorKind::Unsupported)
-                })?;
-                (Some(folder), Some("COMMAND.md"), "md")
+                let folder = layout.commands.ok_or_else(unsupported)?;
+                (Some(folder), Some(Entry::Named("COMMAND.md")), "md")
             }
             ArtifactType::Agent => (
                 Some(layout.agents),
-                Some("AGENT.md"),
+                Some(Entry::Named("AGENT.md")),
                 request.binding.agent_extension(),
             ),
-            ArtifactType::Rule => (None, Some("RULE.md"), ""),
-            _ => (None, None, ""),
+            ArtifactType::Rule => (None, Some(Entry::Named("RULE.md")), ""),
+            ArtifactType::Hook => {
+                // The installed name keeps the artifact's event: Git runs it for that event.
+                let event = hook::event(name).map_err(|_| invalid(ProjectionStage::Validate))?;
+                if hook::event(request.source.id().basename()).ok() != Some(event) {
+                    return Err(invalid(ProjectionStage::Validate));
+                }
+                let brand = self.brand_directory.as_deref().ok_or_else(unsupported)?;
+                hooks = format!("{brand}/{}", hook::DIRECTORY);
+                (Some(hooks.as_str()), Some(Entry::Hook(event)), "")
+            }
+            ArtifactType::Mcp
+            | ArtifactType::Ast
+            | ArtifactType::Knowledge
+            | ArtifactType::Language
+            | ArtifactType::Power => (None, None, ""),
         };
         let destination = if let Some(folder) = folder {
             let file = if extension.is_empty() {
@@ -429,7 +459,8 @@ impl ProjectionPlanner {
             ));
         }
         let selected = match prepared.canonical {
-            Some(name) => select_file(directory, name, self.limits, self.mode)?,
+            Some(Entry::Named(name)) => select_file(directory, name, self.limits, self.mode)?,
+            Some(Entry::Hook(event)) => select_hook(directory, event, self.limits, self.mode)?,
             None => directory.to_owned(),
         };
         Ok(self.project_selected(request, prepared, selected))
@@ -496,6 +527,41 @@ fn select_file(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(at(ProjectionStage::Select, e)),
     }
+    files(root, limits, mode, |_| true, 1)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ProjectionError::new(ProjectionStage::Select, io::ErrorKind::NotFound))
+}
+
+fn select_hook(
+    root: &Path,
+    event: graphit_core::git_hooks::Event,
+    limits: ProjectionLimits,
+    mode: ArtifactMode,
+) -> Result<PathBuf, ProjectionError> {
+    let named = |name: &std::ffi::OsStr| {
+        name.to_str()
+            .is_some_and(|name| hook::event(name).ok() == Some(event))
+    };
+    let mut matching = files(root, limits, mode, named, 2)?.into_iter();
+    let selected = matching
+        .next()
+        .ok_or_else(|| ProjectionError::new(ProjectionStage::Select, io::ErrorKind::NotFound))?;
+    if matching.next().is_some() {
+        return Err(invalid(ProjectionStage::Select));
+    }
+    Ok(selected)
+}
+
+/// The first `max` regular files directly under `root` whose names `keep` accepts, in native
+/// order, links per `mode`. Later entries are never observed.
+fn files(
+    root: &Path,
+    limits: ProjectionLimits,
+    mode: ArtifactMode,
+    keep: impl Fn(&std::ffi::OsStr) -> bool,
+    max: usize,
+) -> Result<Vec<PathBuf>, ProjectionError> {
     let mut paths = Vec::new();
     let mut bytes = 0usize;
     for item in fs::read_dir(root).map_err(|e| at(ProjectionStage::Enumerate, e))? {
@@ -516,7 +582,14 @@ fn select_file(
         paths.push(name);
     }
     paths.sort_by_cached_key(|name| native_sort_key(Path::new(name)));
+    let mut selected = Vec::new();
     for name in paths {
+        if selected.len() == max {
+            break;
+        }
+        if !keep(&name) {
+            continue;
+        }
         let path = limits.join(root, &name)?;
         let original =
             fs::symlink_metadata(path.as_path()).map_err(|e| at(ProjectionStage::Select, e))?;
@@ -532,12 +605,9 @@ fn select_file(
         } else if !original.is_file() {
             continue;
         }
-        return Ok(path.as_path().to_owned());
+        selected.push(path.as_path().to_owned());
     }
-    Err(ProjectionError::new(
-        ProjectionStage::Select,
-        io::ErrorKind::NotFound,
-    ))
+    Ok(selected)
 }
 #[cfg(windows)]
 fn native_sort_key(path: &Path) -> Vec<u16> {

@@ -1,6 +1,6 @@
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { BookOpen, Bot, Braces, FileCode2, Languages, ListChecks, MessagesSquare, Plug, Scale, SquareTerminal, Workflow, Zap, type LucideIcon } from 'lucide-react'
+import { BookOpen, Bot, Braces, FileCode2, GitCommitHorizontal, Languages, ListChecks, MessagesSquare, Plug, Scale, SquareTerminal, Workflow, Zap, type LucideIcon } from 'lucide-react'
 import { useFeature } from '@/api/queries'
 import { NATIVE_BINDINGS, type NativeBinding } from '@/api/schemas'
 import { Badge } from '@/components/ui/badge'
@@ -21,6 +21,7 @@ const ICONS: Record<string, LucideIcon> = {
   mcp: Plug,
   language: Languages,
   power: Zap,
+  hook: GitCommitHorizontal,
   ast: Braces,
   knowledge: BookOpen,
 }

@@ -22,6 +22,7 @@ pub enum Kind {
     Mcp,
     Language,
     Power,
+    Hook,
 }
 impl Kind {
     pub(crate) fn artifact_type(self) -> ArtifactType {
@@ -34,6 +35,7 @@ impl Kind {
             Self::Mcp => ArtifactType::Mcp,
             Self::Language => ArtifactType::Language,
             Self::Power => ArtifactType::Power,
+            Self::Hook => ArtifactType::Hook,
         }
     }
 }

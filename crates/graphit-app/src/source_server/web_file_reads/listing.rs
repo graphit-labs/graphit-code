@@ -4,17 +4,18 @@ use graphit_hub::{ArtifactType, InstallationTarget};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn file_kind(kind: ArtifactType) -> bool {
-    matches!(
-        kind,
+    match kind {
         ArtifactType::Skill
-            | ArtifactType::Command
-            | ArtifactType::Workflow
-            | ArtifactType::Agent
-            | ArtifactType::Rule
-            | ArtifactType::Mcp
-            | ArtifactType::Language
-            | ArtifactType::Power
-    )
+        | ArtifactType::Command
+        | ArtifactType::Workflow
+        | ArtifactType::Agent
+        | ArtifactType::Rule
+        | ArtifactType::Mcp
+        | ArtifactType::Language
+        | ArtifactType::Power
+        | ArtifactType::Hook => true,
+        ArtifactType::Ast | ArtifactType::Knowledge => false,
+    }
 }
 pub(super) async fn read(
     state: &State,

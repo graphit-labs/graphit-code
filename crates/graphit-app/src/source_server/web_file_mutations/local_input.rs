@@ -121,7 +121,7 @@ mod tests {
             assert!(decode(&bad).is_err());
         }
         for kind in [
-            "agent", "skill", "command", "workflow", "rule", "mcp", "language", "power",
+            "agent", "skill", "command", "workflow", "rule", "mcp", "language", "power", "hook",
         ] {
             let mut value = value.clone();
             value["source"]["artifact_type"] = json!(kind);

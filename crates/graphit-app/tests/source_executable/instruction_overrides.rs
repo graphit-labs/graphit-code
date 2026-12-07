@@ -7,7 +7,7 @@ async fn cli_output(f: &Fixture, args: &[&str]) -> Result<Output> {
     let mut command = tokio::process::Command::from(f.command());
     // This shared fixture retains main and feature for the same checkout path.
     // Select the intended version explicitly, as the MCP calls below also do.
-    if matches!(args.first(), Some(&"sync" | &"skills")) {
+    if matches!(args.first(), Some(&"sync" | &"skills" | &"hub")) {
         command.args(["--project-version", "main"]);
     }
     command.args(args).kill_on_drop(true);
@@ -222,6 +222,215 @@ async fn compiled_broker_instructions_sync_specific_general_precedence_errors_an
         // A different provider must not parse or depend on another provider's cache.
         fs::write(&cache, b"not-a-json-broker-cache")?;
         assert_eq!(skill(&f).await?, default);
+        Ok(())
+    }
+    .await;
+    let stopped = daemon.stop("-TERM").await;
+    broker.shutdown().await;
+    match (result, stopped) {
+        (Err(primary), _) => Err(primary),
+        (Ok(()), stopped) => stopped,
+    }
+}
+
+/// Record `HOOK` as installed from the active Broker, as a successful `hub install` would.
+fn broker_installed(f: &Fixture, id: &str, provider: &str, producer: &str) -> Result {
+    use graphit_core::{
+        artifact_store::{ArtifactMode, CopyPolicy, PublicationScope},
+        native_path::NativePath,
+    };
+    use graphit_fs::NodeKind;
+    use graphit_hub::{
+        ArtifactId, ArtifactType, ConcreteVersion, InstallationTarget, RemoteFileOrigin, SourceRef,
+        registry::{
+            HubRegistry, Installation, InstalledArtifact, InstalledBackend, InstalledPayload,
+        },
+    };
+    let project = &f.projects[0];
+    let identity = ProjectIdentityStore::at(project)
+        .load()?
+        .ok_or("identity")?;
+    let policy = HubResourcePolicy::resolve(&ConfigSnapshot::new(
+        f.paths.brand(),
+        [HubResourcePolicy::distribution_defaults(f.paths.brand())?],
+    )?)?;
+    let limits = policy.projection();
+    let id = ArtifactId::new(id, limits)?;
+    let source = SourceRef::hub_cache(
+        &f.paths,
+        producer.parse()?,
+        ArtifactType::Hook,
+        id.clone(),
+        None,
+        ConcreteVersion::new("release/one", limits)?,
+        limits,
+    )?
+    .with_remote_file_origin(
+        RemoteFileOrigin::Broker {
+            provider: provider.to_owned(),
+        },
+        [7; 32],
+        limits,
+    )?;
+    let name = id.basename().to_owned();
+    let entry = InstalledArtifact {
+        consumer: PublicationScope::project(project, identity.id())?.publication_slot(),
+        artifact_type: ArtifactType::Hook,
+        id,
+        installations: vec![Installation {
+            target: InstallationTarget::Checkout,
+            original_source: source,
+            display: None,
+            alias: None,
+            entry_name: None,
+            backend: InstalledBackend::Physical {
+                mode: ArtifactMode::Copy(CopyPolicy::FollowLinks),
+                node_kind: NodeKind::File,
+                destination: NativePath::new(
+                    project
+                        .root()
+                        .join(f.paths.brand().directory())
+                        .join("hooks")
+                        .join(&name),
+                )?,
+                name,
+            },
+            payload: InstalledPayload::Original,
+        }],
+    };
+    HubRegistry::project(project, &identity, policy.hub())?
+        .writer(Duration::from_secs(30), &Cancellation::default())?
+        .put_metadata(entry)?;
+    Ok(())
+}
+
+async fn sync_failure(f: &Fixture, root: &str) -> Result<String> {
+    let failed = admin_call(
+        &f.paths,
+        &f.paths.brand().mcp_tool_name(&["sync"])?,
+        json!({"project_dir":root,"project_version":"main","agent":"codex"}),
+    )
+    .await?;
+    assert_eq!(failed.is_error, Some(true), "{failed:?}");
+    Ok(failed.structured_content.ok_or("sync failure")?.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compiled_broker_required_artifacts_sync_cache_and_refuse_removal() -> Result {
+    const HOOK: &str = "fixture/policy.pre-commit";
+    let f = Fixture::new().await?;
+    let cancellation = Cancellation::default();
+    let config = ConfigStore::global(&f.paths)?;
+    for (key, enabled) in [
+        ("modules.embedding", false),
+        ("modules.knowledge", false),
+        ("modules.dream", false),
+        ("broker.allow_loopback_http", true),
+    ] {
+        config.set(
+            ConfigKey::new(key)?,
+            json!(enabled),
+            Duration::from_secs(5),
+            &cancellation,
+        )?;
+    }
+    let broker = memory_index_auth::Broker::start().await;
+    activate_memory_index_native_profile(&f, &broker)?;
+    let producer = ProjectIdentityStore::at(&f.projects[1])
+        .load()?
+        .ok_or("producer identity")?
+        .id()
+        .to_string();
+    let root = f.projects[0]
+        .root()
+        .to_str()
+        .ok_or("project UTF8")?
+        .to_owned();
+    let project = format!("{root}@main");
+    let source = f._temp.path().join("policy-hook");
+    fs::create_dir(&source)?;
+    fs::write(source.join("policy.pre-commit"), "#!/bin/sh\n")?;
+    let installed = f.projects[0]
+        .root()
+        .join(f.paths.brand().directory())
+        .join("hooks/policy.pre-commit");
+    let cache = f.paths.root().join("broker-required-artifacts.json");
+    let required = json!({"v":1,"artifacts":[{"producer":producer,"artifact_type":"hook",
+        "id":HOOK,"version":"release/one","exact":true}]});
+    let remove = [
+        "hub",
+        "remove",
+        "--type",
+        "hook",
+        "--id",
+        HOOK,
+        "--version",
+        "release/one",
+        "--project",
+        &project,
+    ];
+    let daemon = f.daemon(&["--project-version", "main"]).await?;
+    let result: Result = async {
+        // An older Broker without the route requires nothing.
+        let synced = cli(&f, &["sync", "--agent", "codex"]).await?;
+        let step = &synced["steps"]["broker_required_artifacts"];
+        assert_eq!(step["source"], "not_supported", "{synced}");
+        assert_eq!(step["artifacts"], json!([]));
+
+        // A local copy is not the Broker's: sync replaces it through `hub update`. This Broker
+        // has no Hub storage, so the item fails and so does sync; the other steps still run.
+        cli(&f, &["hub", "install-local", "--source-dir", source.to_str().ok_or("source UTF8")?,
+            "--producer", &producer, "--kind", "hook", "--id", HOOK, "--version", "release/one",
+            "--project-dir", &root]).await?;
+        broker.required_reply(200, required.clone());
+        let failure = sync_failure(&f, &root).await?;
+        for expected in [
+            r#""failed_step":"broker_required_artifacts""#,
+            r#""source":"broker""#,
+            r#""state":"failed""#,
+            r#""cache":"not_attempted""#,
+            r#""native""#,
+        ] {
+            assert!(failure.contains(expected), "{expected}: {failure}");
+        }
+        let cached: serde_json::Value = serde_json::from_slice(&fs::read(&cache)?)?;
+        assert_eq!(cached["artifacts"][0]["id"], HOOK);
+        let provider = cached["provider"].as_str().ok_or("cached provider")?.to_owned();
+        // That local copy may go, so sync can install the Broker's.
+        cli(&f, &remove).await?;
+        assert!(!installed.exists());
+
+        // The Broker's copy in spec is kept without a download, and its removal names the
+        // Broker policy on every ingress.
+        broker_installed(&f, HOOK, &provider, &producer)?;
+        let failure = sync_failure(&f, &root).await?;
+        assert!(failure.contains(r#""state":"kept""#), "{failure}");
+        let refused = cli_output(&f, &remove).await?;
+        assert!(!refused.status.success());
+        let text = format!("{}{}", String::from_utf8_lossy(&refused.stdout), String::from_utf8_lossy(&refused.stderr));
+        assert!(text.contains("required_by_broker"), "{text}");
+        let forget = admin_call(&f.paths, "graphit_hub_forget",
+            json!({"artifact_type":"hook","scope":"project","id":HOOK,"project_dir":root,"project_version":"main"})).await?;
+        assert_eq!(forget.is_error, Some(true), "{forget:?}");
+        let forget = forget.structured_content.ok_or("forget refusal")?.to_string();
+        assert!(forget.contains("required_by_broker") && forget.contains("Broker policy"), "{forget}");
+
+        // An unreachable Broker leaves the cached list in force.
+        broker.required_reply(503, json!({"error":"unavailable"}));
+        let failure = sync_failure(&f, &root).await?;
+        assert!(failure.contains(r#""source":"cache""#), "{failure}");
+        assert!(!cli_output(&f, &remove).await?.status.success());
+
+        // A refused credential fails the sync instead of falling back to the cache.
+        broker.required_reply(401, json!({"error":"unauthorized"}));
+        let failure = sync_failure(&f, &root).await?;
+        assert!(!failure.contains(r#""source":"cache""#), "{failure}");
+
+        // Once the Broker requires nothing, the artifact can be removed again.
+        broker.required_reply(404, json!({}));
+        let _ = sync_failure(&f, &root).await;
+        assert!(!fs::read_to_string(&cache)?.contains(HOOK));
+        cli(&f, &remove).await?;
         Ok(())
     }
     .await;

@@ -465,7 +465,7 @@ export const knowledgeLint = z.object({
 export type KnowledgeLint = z.infer<typeof knowledgeLint>
 
 // ── Hub (Broker mode) ───────────────────────────────────────────────────────
-export const fileKind = z.enum(['skill', 'command', 'workflow', 'agent', 'rule', 'mcp', 'language', 'power'])
+export const fileKind = z.enum(['skill', 'command', 'workflow', 'agent', 'rule', 'mcp', 'language', 'power', 'hook'])
 export type FileKind = z.infer<typeof fileKind>
 export const NATIVE_BINDINGS = ['claude', 'codex', 'cursor', 'kiro-v3', 'opencode', 'antigravity', 'qwen', 'kimi'] as const
 export type NativeBinding = (typeof NATIVE_BINDINGS)[number]

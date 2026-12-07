@@ -4,6 +4,7 @@ mod installation;
 pub use installation::InstallationTarget;
 pub use native::NativeBinding;
 pub mod file_payload;
+pub mod hook;
 pub mod materialization;
 pub mod native;
 pub mod native_package;

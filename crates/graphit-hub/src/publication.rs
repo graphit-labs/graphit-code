@@ -122,6 +122,10 @@ impl ScopedCoordinator {
             consumer,
         })
     }
+    /// The PROJECT whose checkout receives the publications; none for a global scope.
+    pub fn project_paths(&self) -> Option<&graphit_core::project_paths::ProjectPaths> {
+        self.registry.project_paths()
+    }
     pub fn writer(
         &self,
         request: &crate::policy::RequestContext<'_>,
@@ -161,11 +165,15 @@ impl PublicationWriter {
     }
     fn planner(&self, mode: ArtifactMode) -> ProjectionPlanner {
         let limits = self.coordinator.registry.limits();
-        ProjectionPlanner::new(
+        let planner = ProjectionPlanner::new(
             self.coordinator.destination_root.clone(),
             limits.projection(),
             mode,
-        )
+        );
+        match self.coordinator.registry.project_paths() {
+            Some(project) => planner.with_brand_directory(project.brand().directory()),
+            None => planner,
+        }
     }
     pub fn preview(
         &self,

@@ -170,7 +170,11 @@ pub(crate) struct DeliveryFailure {
 }
 impl std::fmt::Display for DeliveryFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "Hub lifecycle failed: {}", self.code)
+        write!(formatter, "Hub lifecycle failed: {}", self.code)?;
+        if self.code == "required_by_broker" {
+            formatter.write_str(" (the active Broker's policy requires this artifact)")?;
+        }
+        Ok(())
     }
 }
 impl std::error::Error for DeliveryFailure {}
@@ -194,6 +198,7 @@ pub(crate) fn delivery_failure(
         Some("authentication_or_permission_denied") => ("authentication_or_permission_denied", 1),
         Some("request_cancelled_or_expired") => ("request_cancelled_or_expired", 1),
         Some("installation_conflict") => ("installation_conflict", 1),
+        Some("required_by_broker") => ("required_by_broker", 1),
         Some("artifact_not_found") => ("artifact_not_found", 1),
         _ => ("file_lifecycle_failed", 1),
     };

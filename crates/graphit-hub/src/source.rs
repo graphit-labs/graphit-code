@@ -24,9 +24,10 @@ pub enum ArtifactType {
     Knowledge,
     Language,
     Power,
+    Hook,
 }
 impl ArtifactType {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Skill,
         Self::Command,
         Self::Workflow,
@@ -37,6 +38,7 @@ impl ArtifactType {
         Self::Knowledge,
         Self::Language,
         Self::Power,
+        Self::Hook,
     ];
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -50,6 +52,7 @@ impl ArtifactType {
             Self::Knowledge => "knowledge",
             Self::Language => "language",
             Self::Power => "power",
+            Self::Hook => "hook",
         }
     }
 }

@@ -771,6 +771,7 @@
       "mcp": "MCP server",
       "language": "Language",
       "power": "Power",
+      "hook": "Git hook",
       "ast": "Code index",
       "knowledge": "Docs"
     },

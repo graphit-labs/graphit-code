@@ -203,6 +203,38 @@ impl ManagedRolesHttp {
         original.check()?;
         Ok(config)
     }
+    /// Register this checkout's Git hooks for the events its effective `githooks` names.
+    pub(crate) fn reconcile_git_hooks(
+        &self,
+        root: &std::path::Path,
+        original: &RequestContext<'_>,
+    ) -> io::Result<serde_json::Value> {
+        let config = self.configured_snapshot(Some(root), original)?;
+        crate::git_hook_commands::configured(&config)?;
+        let snapshot = self.0.live_projects.snapshot()?;
+        let paths = snapshot
+            .projects
+            .iter()
+            .find(|(paths, _, _)| paths.root() == root)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let repository = crate::git_records::repository_present(root)?;
+        original.check()?;
+        if !repository {
+            return Ok(serde_json::json!({"state":"non_git"}));
+        }
+        let timeout = original
+            .snapshot()
+            .required_deadline()?
+            .saturating_duration_since(std::time::Instant::now());
+        crate::git_records::reconcile_hooks(
+            &paths.0,
+            &config,
+            false,
+            original.cancellation(),
+            timeout,
+        )?;
+        Ok(serde_json::json!({"state":"reconciled"}))
+    }
     /// Called only from an owned blocking Source management operation.
     pub(crate) fn sync_native(
         &self,
@@ -217,31 +249,7 @@ impl ManagedRolesHttp {
             .project_dir
             .as_deref()
             .ok_or(io::ErrorKind::InvalidInput)?;
-        let config = self.configured_snapshot(Some(root), original)?;
-        crate::git_hook_commands::configured(&config)?;
-        let paths = snapshot
-            .projects
-            .iter()
-            .find(|(paths, _, _)| paths.root() == root)
-            .ok_or(io::ErrorKind::NotFound)?;
-        let repository = crate::git_records::repository_present(root)?;
-        original.check()?;
-        let git_hooks = if repository {
-            let timeout = original
-                .snapshot()
-                .required_deadline()?
-                .saturating_duration_since(std::time::Instant::now());
-            crate::git_records::reconcile_hooks(
-                &paths.0,
-                &config,
-                false,
-                original.cancellation(),
-                timeout,
-            )?;
-            serde_json::json!({"state":"reconciled"})
-        } else {
-            serde_json::json!({"state":"non_git"})
-        };
+        let git_hooks = self.reconcile_git_hooks(root, original)?;
         let current = snapshot.current.unwrap_or(0);
         let resources = || -> io::Result<InstallResources<'_>> {
             Ok(InstallResources {

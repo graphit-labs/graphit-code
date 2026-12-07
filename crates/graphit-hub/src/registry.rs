@@ -256,8 +256,14 @@ pub fn consumer_for_artifact(slot: PublicationSlot, kind: ArtifactType) -> Publi
         ArtifactType::Agent
         | ArtifactType::Skill
         | ArtifactType::Command
-        | ArtifactType::Workflow => slot,
-        _ => PublicationSlot::Scope,
+        | ArtifactType::Workflow
+        | ArtifactType::Hook => slot,
+        ArtifactType::Rule
+        | ArtifactType::Mcp
+        | ArtifactType::Ast
+        | ArtifactType::Knowledge
+        | ArtifactType::Language
+        | ArtifactType::Power => PublicationSlot::Scope,
     }
 }
 #[derive(Deserialize)]
@@ -419,6 +425,7 @@ impl InstalledArtifact {
                             | ArtifactType::Command
                             | ArtifactType::Workflow
                             | ArtifactType::Agent
+                            | ArtifactType::Hook
                     ) || (matches!(kind, ArtifactType::Command | ArtifactType::Workflow)
                         && matches!(
                             installation.target.adapter(),
@@ -433,11 +440,22 @@ impl InstalledArtifact {
                     limits.path(destination)?;
                     let extension = match kind {
                         ArtifactType::Skill => "",
+                        // `<name>.<event>` for the artifact's own event, in the checkout.
+                        ArtifactType::Hook => {
+                            let event = crate::hook::event(name).map_err(|_| invalid())?;
+                            if installation.target != InstallationTarget::Checkout
+                                || crate::hook::event(self.id.basename()).ok() != Some(event)
+                            {
+                                return Err(invalid());
+                            }
+                            ""
+                        }
                         ArtifactType::Agent => match installation.target {
                             InstallationTarget::NativeBinding { binding } => {
                                 binding.agent_extension()
                             }
                             InstallationTarget::SharedAdapter { .. }
+                            | InstallationTarget::Checkout
                             | InstallationTarget::GlobalNative
                             | InstallationTarget::GlobalCache => return Err(invalid()),
                         },

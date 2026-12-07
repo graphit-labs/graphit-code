@@ -161,6 +161,11 @@ fn all_adapters_and_types_have_explicit_routes_without_planner_writes() {
                 assert_eq!(result.unwrap_err().stage(), ProjectionStage::Unsupported);
                 continue;
             }
+            if kind == ArtifactType::Hook {
+                // "item" names no Git event; hook routes are covered on their own.
+                assert_eq!(result.unwrap_err().stage(), ProjectionStage::Validate);
+                continue;
+            }
             match result.unwrap() {
                 Projection::Physical(plan) => {
                     let layout = binding.adapter().layout();
@@ -787,5 +792,88 @@ fn real_permission_error_does_not_become_canonical_absence() {
         "{}\n{}",
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn hooks_project_one_event_file_into_the_brand_hooks_folder_for_every_agent() {
+    let fixture = Fixture::new();
+    let directory = fixture.temp.path().join("source-hook");
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("README.md"), "notes").unwrap();
+    fs::write(directory.join("lint.pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
+    let source = fixture.source_at(&directory, ArtifactType::Hook, "group/lint.pre-commit");
+    let mode = ArtifactMode::Copy(CopyPolicy::FollowLinks);
+    // Without the checkout's brand directory there is no destination to name.
+    assert_eq!(
+        fixture
+            .planner(mode)
+            .plan(request(&source, NativeBinding::Codex))
+            .unwrap_err()
+            .stage(),
+        ProjectionStage::Unsupported
+    );
+    let planner = fixture.planner(mode).with_brand_directory(".graphit");
+    for binding in NativeBinding::ALL {
+        let plan = physical(planner.plan(request(&source, binding)).unwrap());
+        assert_eq!(
+            plan.destination().as_path(),
+            fixture
+                .project
+                .root()
+                .join(".graphit/hooks/lint.pre-commit")
+        );
+        assert_eq!(plan.selected(), directory.join("lint.pre-commit"));
+        assert_eq!(plan.kind(), NodeKind::File);
+        assert_eq!(plan.key().adapter(), "checkout");
+        assert_eq!(plan.key().artifact_type(), "hook");
+    }
+    let alias = ProjectionRequest {
+        alias: Some("local.pre-commit"),
+        ..request(&source, NativeBinding::Claude)
+    };
+    assert_eq!(
+        physical(planner.plan(alias).unwrap())
+            .destination()
+            .as_path(),
+        fixture
+            .project
+            .root()
+            .join(".graphit/hooks/local.pre-commit")
+    );
+    for name in ["local.pre-push", "local"] {
+        let renamed = ProjectionRequest {
+            alias: Some(name),
+            ..request(&source, NativeBinding::Claude)
+        };
+        assert_eq!(
+            planner.plan(renamed).unwrap_err().stage(),
+            ProjectionStage::Validate
+        );
+    }
+    let wrong = fixture.source_at(&directory, ArtifactType::Hook, "group/lint");
+    assert_eq!(
+        planner
+            .plan(request(&wrong, NativeBinding::Codex))
+            .unwrap_err()
+            .stage(),
+        ProjectionStage::Validate
+    );
+    fs::write(directory.join("other.pre-commit"), "#!/bin/sh\n").unwrap();
+    assert_eq!(
+        planner
+            .plan(request(&source, NativeBinding::Codex))
+            .unwrap_err()
+            .stage(),
+        ProjectionStage::Select
+    );
+    fs::remove_file(directory.join("other.pre-commit")).unwrap();
+    fs::remove_file(directory.join("lint.pre-commit")).unwrap();
+    let missing = planner
+        .plan(request(&source, NativeBinding::Codex))
+        .unwrap_err();
+    assert_eq!(
+        (missing.stage(), missing.kind()),
+        (ProjectionStage::Select, io::ErrorKind::NotFound)
     );
 }

@@ -1642,7 +1642,8 @@
               "ast",
               "knowledge",
               "language",
-              "power"
+              "power",
+              "hook"
             ]
           },
           "id": {
@@ -1706,7 +1707,8 @@
               "ast",
               "knowledge",
               "language",
-              "power"
+              "power",
+              "hook"
             ]
           },
           "id": {
@@ -1772,7 +1774,8 @@
               "ast",
               "knowledge",
               "language",
-              "power"
+              "power",
+              "hook"
             ]
           },
           "id": {

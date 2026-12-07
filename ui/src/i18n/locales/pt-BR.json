@@ -771,6 +771,7 @@
       "mcp": "Servidor MCP",
       "language": "Linguagem",
       "power": "Power",
+      "hook": "Hook do Git",
       "ast": "Índice de código",
       "knowledge": "Documentação"
     },

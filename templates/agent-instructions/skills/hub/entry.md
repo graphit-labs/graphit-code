@@ -1,6 +1,6 @@
 # {{ brand_display }} Hub
 
-Hub answers two questions: where is another project of this ecosystem (the local cluster first, then the published catalogue), and which shared artifact to use: skills, agents, rules, commands, workflows, MCP configurations, languages, powers, or AST and Knowledge libraries. Public libraries, frameworks and APIs need no Hub lookup; use their official docs.
+Hub answers two questions: where is another project of this ecosystem (the local cluster first, then the published catalogue), and which shared artifact to use: skills, agents, rules, commands, workflows, MCP configurations, languages, powers, Git hooks, or AST and Knowledge libraries. Public libraries, frameworks and APIs need no Hub lookup; use their official docs.
 
 {% include "shared/persistence-boundary.md" %}
 
@@ -25,5 +25,7 @@ Publishing, syncing, local installs and forgetting are CLI operations (`graphit 
 - Read: `{"type": "skill", "id": "<id>", "path": "SKILL.md"}`
 - Install: `{"action": "install", "type": "skill", "id": "<id>", "producer": "<producer>", "version": "1.2.0"}`
 - Remove: `{"action": "remove", "type": "skill", "id": "<id>"}`
+
+A Git hook artifact (`<name>.<event>`, e.g. `lint.pre-commit`) runs on every matching Git event once installed: confirm with the engineer before installing one. Artifacts a Broker requires are installed by sync and cannot be removed.
 
 Record the resolved project, producer, artifact id and version in the task.

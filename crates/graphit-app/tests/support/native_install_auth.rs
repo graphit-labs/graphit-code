@@ -42,6 +42,11 @@ pub struct Broker {
         reason = "Observed only by the Source executable consumer of this shared fixture"
     )]
     instruction_requests: Arc<AtomicUsize>,
+    #[allow(
+        dead_code,
+        reason = "Configured only by the Source executable consumer of this shared fixture"
+    )]
+    required: Arc<std::sync::Mutex<(u16, serde_json::Value)>>,
     stop: tokio::sync::oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -143,6 +148,27 @@ impl Broker {
                 }
             }),
         );
+        // Required artifacts follow the same bearer-guarded shape as the instruction route.
+        let required = Arc::new(std::sync::Mutex::new((404, json!({}))));
+        let required_reply = Arc::clone(&required);
+        let router = router.route(
+            "/v1/hub/required-artifacts",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let reply = required_reply.lock().unwrap().clone();
+                async move {
+                    assert!(
+                        headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .is_some_and(|value| value.starts_with("Bearer ") && value.len() > 7)
+                    );
+                    (
+                        axum::http::StatusCode::from_u16(reply.0).unwrap(),
+                        axum::Json(reply.1),
+                    )
+                }
+            }),
+        );
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             axum::serve(listener, router)
@@ -158,6 +184,7 @@ impl Broker {
             counts,
             instructions,
             instruction_requests,
+            required,
             stop,
             task,
         }
@@ -195,6 +222,13 @@ impl Broker {
     )]
     pub fn instruction_requests(&self) -> usize {
         self.instruction_requests.load(Ordering::SeqCst)
+    }
+    #[allow(
+        dead_code,
+        reason = "Source executable controls this optional route; Native install targets reuse the fixture without it"
+    )]
+    pub fn required_reply(&self, status: u16, body: serde_json::Value) {
+        *self.required.lock().unwrap() = (status, body);
     }
 }
 pub fn now() -> u64 {

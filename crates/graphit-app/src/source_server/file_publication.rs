@@ -118,6 +118,7 @@ pub(super) async fn execute(
 }
 
 pub(super) fn operation_failure(error: io::Error) -> CallToolResult {
+    tracing::warn!(error = ?error, "Hub file publication failed");
     let metadata = error
         .get_ref()
         .and_then(|e| e.downcast_ref::<crate::hub_project_metadata::Failure>());

@@ -83,6 +83,7 @@ pub mod project_hook_context;
 pub mod project_hook_install;
 pub mod project_retirement;
 mod reference_explorer;
+mod required_artifacts;
 mod search_rerank;
 pub mod self_update;
 pub mod self_update_release;

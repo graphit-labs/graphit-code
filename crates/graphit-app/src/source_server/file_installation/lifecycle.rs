@@ -163,18 +163,35 @@ pub(in crate::source_server) fn apply_selected(
                 .iter()
                 .find(|entry| entry.target == target)
         });
-    if let Some(selected) = selected {
-        if input
-            .version
-            .as_deref()
-            .is_some_and(|version| selected.original_source.version().as_str() != version)
-        {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        outcome["version"] = selected.original_source.version().as_str().into();
-    } else {
+    let Some(selected) = selected else {
         return Err(io::ErrorKind::NotFound.into());
+    };
+    if input
+        .version
+        .as_deref()
+        .is_some_and(|version| selected.original_source.version().as_str() != version)
+    {
+        return Err(io::ErrorKind::AlreadyExists.into());
     }
+    outcome["version"] = selected.original_source.version().as_str().into();
+    if let Some(provider) = crate::required_artifacts::required_by(
+        state.auth.issuer(),
+        state.policy.installation.root(),
+        &selected.original_source,
+    )? {
+        let refusal = crate::required_artifacts::RequiredByBroker { provider };
+        outcome["reason"] = refusal.to_string().into();
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+    }
+    // Forget leaves the hook file and its `githooks` entry to the user; remove takes both.
+    let hook_file = match (&selected.backend, operation) {
+        (InstalledBackend::Physical { name, .. }, Operation::Remove)
+            if kind == ArtifactType::Hook =>
+        {
+            Some(name.clone())
+        }
+        _ => None,
+    };
     current()?;
     let result = match operation {
         Operation::Remove => writer.remove(&key),
@@ -184,6 +201,10 @@ pub(in crate::source_server) fn apply_selected(
     outcome["publication"] = json!({"change":format!("{:?}",result.change)});
     if let Some(forgotten) = result.forgotten {
         outcome["forgotten"] = serde_json::to_value(forgotten).map_err(io::Error::other)?;
+    }
+    drop(writer);
+    if let Some(file) = hook_file {
+        super::unregister_hook(state, paths, &file, request)?;
     }
     current()
 }

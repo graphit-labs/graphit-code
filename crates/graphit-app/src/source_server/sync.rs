@@ -44,14 +44,15 @@ pub(super) async fn execute(
         .projects
         .get(index)
         .ok_or(io::ErrorKind::NotFound)?;
-    input.project_dir = Some(paths.root().to_owned());
-    input.project_version = Some(version.version().to_owned());
-    input.agent = Some(match input.agent {
+    let agent = match input.agent {
         Some(binding) => binding,
         None => state
             .roles
-            .configured_binding(input.project_dir.as_deref(), request)?,
-    });
+            .configured_binding(Some(paths.root()), request)?,
+    };
+    input.project_dir = Some(paths.root().to_owned());
+    input.project_version = Some(version.version().to_owned());
+    input.agent = Some(agent);
     let mut result = json!({"status":"ok","operation":"sync","steps":{}});
     match crate::instruction_overrides::sync(
         state.auth.issuer(),
@@ -69,6 +70,28 @@ pub(super) async fn execute(
             return Err(FileEffectFailure::observed(result, cause));
         }
     }
+    // Before the Hub updates, so a required artifact installed here is also reapplied there.
+    // One failing artifact leaves the others and the remaining steps running.
+    let required = super::file_installation::required::sync(
+        state,
+        &caller,
+        credential,
+        (paths, version.version(), agent),
+        request,
+    )
+    .await;
+    let required_failed = match required {
+        Ok(value) => {
+            let failed = value["status"] == "error";
+            result["steps"]["broker_required_artifacts"] = value;
+            failed
+        }
+        Err(cause) => {
+            result["status"] = "error".into();
+            result["failed_step"] = "broker_required_artifacts".into();
+            return Err(FileEffectFailure::observed(result, cause));
+        }
+    };
     // Machine-wide Hub installations (code indexes, docs, the download cache) live in
     // Graphit's own directory, never in an agent's home configuration.
     for global in [true, false] {
@@ -127,6 +150,14 @@ pub(super) async fn execute(
             }
             return Err(FileEffectFailure::observed(result, cause));
         }
+    }
+    if required_failed {
+        result["status"] = "error".into();
+        result["failed_step"] = "broker_required_artifacts".into();
+        return Err(FileEffectFailure::observed(
+            result,
+            io::Error::other("a Broker-required artifact could not be installed"),
+        ));
     }
     Ok(result)
 }

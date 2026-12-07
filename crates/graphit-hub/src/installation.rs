@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 use std::io;
 
 /// Identity of a global native corpus, qualified engine, or shared host surface.
+/// `Checkout` holds artifacts that belong to the project rather than to an agent (hooks).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InstallationTarget {
     GlobalNative,
     GlobalCache,
+    Checkout,
     NativeBinding { binding: NativeBinding },
     SharedAdapter { adapter: AdapterId },
 }
@@ -23,12 +25,14 @@ impl<'de> Deserialize<'de> for InstallationTarget {
         enum Target {
             GlobalNative {},
             GlobalCache {},
+            Checkout {},
             NativeBinding { binding: NativeBinding },
             SharedAdapter { adapter: AdapterId },
         }
         Ok(match Target::deserialize(deserializer)? {
             Target::GlobalNative {} => Self::GlobalNative,
             Target::GlobalCache {} => Self::GlobalCache,
+            Target::Checkout {} => Self::Checkout,
             Target::NativeBinding { binding } => Self::NativeBinding { binding },
             Target::SharedAdapter { adapter } => Self::SharedAdapter { adapter },
         })
@@ -36,7 +40,9 @@ impl<'de> Deserialize<'de> for InstallationTarget {
 }
 impl InstallationTarget {
     pub fn for_artifact(binding: NativeBinding, kind: ArtifactType) -> Self {
-        if Self::engine_specific(binding.adapter(), kind) {
+        if kind == ArtifactType::Hook {
+            Self::Checkout
+        } else if Self::engine_specific(binding.adapter(), kind) {
             Self::NativeBinding { binding }
         } else if kind == ArtifactType::Skill {
             // Agents that read `.agents/skills` share one installation there.
@@ -53,20 +59,22 @@ impl InstallationTarget {
         match self {
             Self::GlobalNative => "global_native",
             Self::GlobalCache => "global_cache",
+            Self::Checkout => "checkout",
             Self::NativeBinding { binding } => binding.as_str(),
             Self::SharedAdapter { adapter } => adapter.as_str(),
         }
     }
     pub const fn adapter(self) -> Option<AdapterId> {
         match self {
-            Self::GlobalNative | Self::GlobalCache => None,
+            Self::GlobalNative | Self::GlobalCache | Self::Checkout => None,
             Self::NativeBinding { binding } => Some(binding.adapter()),
             Self::SharedAdapter { adapter } => Some(adapter),
         }
     }
     pub fn includes(self, binding: NativeBinding) -> bool {
         match self {
-            Self::GlobalNative => true,
+            // Checkout artifacts serve every agent of the project.
+            Self::GlobalNative | Self::Checkout => true,
             Self::GlobalCache => false,
             Self::NativeBinding { binding: selected } => selected == binding,
             Self::SharedAdapter { adapter } => {
@@ -87,6 +95,8 @@ impl InstallationTarget {
             Self::GlobalNative
         } else if key.adapter() == "global_cache" {
             Self::GlobalCache
+        } else if key.adapter() == "checkout" {
+            Self::Checkout
         } else {
             match key.adapter().parse::<NativeBinding>() {
                 Ok(binding) if Self::engine_specific(binding.adapter(), kind) => {
@@ -113,8 +123,11 @@ impl InstallationTarget {
                 ArtifactType::Ast | ArtifactType::Knowledge | ArtifactType::Language
             ),
             Self::GlobalCache => !matches!(kind, ArtifactType::Ast | ArtifactType::Knowledge),
+            Self::Checkout => kind == ArtifactType::Hook,
             Self::NativeBinding { binding } => Self::engine_specific(binding.adapter(), kind),
-            Self::SharedAdapter { adapter } => !Self::engine_specific(adapter, kind),
+            Self::SharedAdapter { adapter } => {
+                kind != ArtifactType::Hook && !Self::engine_specific(adapter, kind)
+            }
         };
         if !valid {
             return Err(io::ErrorKind::InvalidData.into());
@@ -200,6 +213,10 @@ mod tests {
             for binding in NativeBinding::ALL {
                 let host = InstallationTarget::for_artifact(binding, kind);
                 assert_ne!(host, target);
+                if kind == ArtifactType::Hook {
+                    assert_eq!(host, InstallationTarget::Checkout);
+                    continue;
+                }
                 let adapter = if kind == ArtifactType::Skill {
                     binding.skill_adapter()
                 } else {
@@ -217,5 +234,51 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<InstallationTarget>(bad).is_err());
         }
+    }
+
+    #[test]
+    fn hooks_install_into_the_checkout_for_every_agent_and_nothing_else_does() {
+        let target = InstallationTarget::Checkout;
+        assert_eq!(target.adapter(), None);
+        assert_eq!(
+            serde_json::to_string(&target).unwrap(),
+            r#"{"kind":"checkout"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<InstallationTarget>(r#"{"kind":"checkout"}"#).unwrap(),
+            target
+        );
+        assert!(
+            serde_json::from_str::<InstallationTarget>(r#"{"kind":"checkout","adapter":"codex"}"#)
+                .is_err()
+        );
+        for kind in ArtifactType::ALL {
+            let key = ArtifactKey::new("checkout", kind.as_str(), "producer/x.pre-commit").unwrap();
+            let hook = kind == ArtifactType::Hook;
+            assert_eq!(target.key(kind, "producer/x.pre-commit").is_ok(), hook);
+            assert_eq!(InstallationTarget::from_key(&key).is_ok(), hook);
+            for binding in NativeBinding::ALL {
+                assert!(target.includes(binding));
+                assert_eq!(
+                    InstallationTarget::for_artifact(binding, kind) == target,
+                    hook
+                );
+                for other in [
+                    InstallationTarget::NativeBinding { binding },
+                    InstallationTarget::SharedAdapter {
+                        adapter: binding.adapter(),
+                    },
+                ] {
+                    assert!(other.key(ArtifactType::Hook, "p/x.pre-commit").is_err());
+                }
+            }
+        }
+        assert_eq!(
+            InstallationTarget::from_key(
+                &target.key(ArtifactType::Hook, "p/x.pre-commit").unwrap()
+            )
+            .unwrap(),
+            target
+        );
     }
 }

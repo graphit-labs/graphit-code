@@ -1346,3 +1346,61 @@ fn installed_display_roundtrip_updates_without_changing_source_and_rejects_inval
     assert!(registry.load().is_err());
     fs::write(registry.path(), bytes).unwrap();
 }
+
+#[test]
+fn hook_metadata_is_one_checkout_file_named_for_its_event() {
+    let f = Fixture::new();
+    let registry = f.registry();
+    let source = f.source(ArtifactType::Hook, "org/lint.pre-commit", "v1");
+    let destination =
+        |name: &str| NativePath::new(f.project.root().join(".graphit/hooks").join(name)).unwrap();
+    let entry = |target, name: &str| InstalledArtifact {
+        consumer: f.consumer(),
+        artifact_type: ArtifactType::Hook,
+        id: source.id().clone(),
+        installations: vec![Installation {
+            target,
+            original_source: source.clone(),
+            alias: (name != "lint.pre-commit").then(|| name.to_owned()),
+            entry_name: None,
+            display: None,
+            backend: InstalledBackend::Physical {
+                mode: ArtifactMode::Copy(CopyPolicy::FollowLinks),
+                node_kind: NodeKind::File,
+                destination: destination(name),
+                name: name.into(),
+            },
+            payload: crate::registry::InstalledPayload::Original,
+        }],
+    };
+    let valid = entry(InstallationTarget::Checkout, "lint.pre-commit");
+    assert_eq!(
+        consumer_for_artifact(f.consumer(), ArtifactType::Hook),
+        f.consumer()
+    );
+    let mut w = writer(&registry);
+    w.put_metadata(valid.clone()).unwrap();
+    w.put_metadata(entry(InstallationTarget::Checkout, "local.pre-commit"))
+        .unwrap();
+    let mut bad = vec![
+        entry(InstallationTarget::Checkout, "local.pre-push"),
+        entry(InstallationTarget::Checkout, "local"),
+        entry(
+            InstallationTarget::SharedAdapter {
+                adapter: crate::AdapterId::Codex,
+            },
+            "lint.pre-commit",
+        ),
+    ];
+    let mut scoped = valid.clone();
+    scoped.consumer = PublicationSlot::Scope;
+    bad.push(scoped);
+    let mut directory = valid.clone();
+    if let InstalledBackend::Physical { node_kind, .. } = &mut directory.installations[0].backend {
+        *node_kind = NodeKind::Directory;
+    }
+    bad.push(directory);
+    for case in bad {
+        assert!(w.put_metadata(case).is_err());
+    }
+}

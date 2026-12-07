@@ -1,6 +1,7 @@
 //! Finalized ordinary ZIP bytes retained under one original request.
-use graphit_core::artifact_store::{
-    CapturedSourceFile, CapturedSourceReader, CopyPolicy, SourceReadLimits,
+use graphit_core::{
+    artifact_store::{CapturedSourceFile, CapturedSourceReader, CopyPolicy, SourceReadLimits},
+    git_hooks::Event,
 };
 use graphit_fs::NodeKind;
 use graphit_hub::{
@@ -35,6 +36,7 @@ fn zip_error(error: zip::result::ZipError) -> io::Error {
 /// validation before any payload/catalog I/O, without retaining file bodies.
 pub(super) fn spool(
     source: &CapturedSourceReader,
+    hook: Option<Event>,
     policy: &HubResourcePolicy,
     original: &RequestContext<'_>,
     check: &impl Fn() -> io::Result<()>,
@@ -110,14 +112,16 @@ pub(super) fn spool(
     if file.metadata()?.len() > policy.copy().total_file_bytes_limit() {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    let archive = received(owner, file, policy, original, check)?;
+    let archive = received(owner, file, hook, policy, original, check)?;
     Ok(archive)
 }
 
 /// Retain exactly the finalized received ZIP, without rebuilding its entries.
+/// A hook payload must hold its one `<name>.<event>` file.
 pub(super) fn received(
     owner: TempDir,
     mut file: File,
+    hook: Option<Event>,
     policy: &HubResourcePolicy,
     original: &RequestContext<'_>,
     check: &impl Fn() -> io::Result<()>,
@@ -130,6 +134,9 @@ pub(super) fn received(
     // The ordinary FILE consumer rejects ambiguous names, links, special modes,
     // duplicate headers, invalid CRC and path/resource overflows here as well.
     let verified = stage_file_payload(&mut file, owner.path(), policy.copy(), original.snapshot())?;
+    if let Some(event) = hook {
+        graphit_hub::hook::payload_file(verified.path(), event)?;
+    }
     drop(verified);
     file.seek(SeekFrom::Start(0))?;
     let sha256 = hash_reader(&mut file, original.snapshot())?;

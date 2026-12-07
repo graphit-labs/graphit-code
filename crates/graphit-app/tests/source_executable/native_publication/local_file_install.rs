@@ -314,3 +314,152 @@ async fn compiled_local_hub_install_reapplies_and_removes_without_touching_sourc
         (Ok(()), stopped) => stopped,
     }
 }
+
+const HOOK: &str = "fixture/lint.pre-commit";
+
+fn githooks(f: &Fixture) -> Result<serde_json::Value> {
+    Ok(ConfigStore::project(&f.projects[0])?
+        .load()?
+        .get::<serde_json::Value>(&ConfigKey::new("githooks")?)?
+        .unwrap_or_default())
+}
+
+fn registered(f: &Fixture, event: &str) -> Result<bool> {
+    let key = format!("hook.{}--{event}.command", f.paths.brand().key());
+    Ok(Fixture::git(f._temp.path(), f.projects[0].root())
+        .args(["config", "--local", "--get", &key])
+        .output()?
+        .status
+        .success())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compiled_hook_artifact_installs_runs_from_githooks_updates_and_removes() -> Result {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new().await?;
+    for module in [
+        "agents",
+        "hooks",
+        "memory",
+        "task",
+        "ast",
+        "knowledge",
+        "embedding",
+        "dream",
+    ] {
+        ConfigStore::global(&f.paths)?.set(
+            ConfigKey::new(&format!("modules.{module}"))?,
+            json!(false),
+            Duration::from_secs(5),
+            &Cancellation::default(),
+        )?;
+    }
+    // An entry the user wrote stays first and untouched.
+    ConfigStore::project(&f.projects[0])?.set(
+        ConfigKey::new("githooks")?,
+        json!({"pre-commit":["make lint"]}),
+        Duration::from_secs(5),
+        &Cancellation::default(),
+    )?;
+    let source = f._temp.path().join("canonical-hook");
+    fs::create_dir(&source)?;
+    let source = fs::canonicalize(source)?;
+    let script = source.join("lint.pre-commit");
+    fs::write(&script, "#!/bin/sh\necho one\n")?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644))?;
+    let producer = ProjectIdentityStore::at(&f.projects[1])
+        .load()?
+        .ok_or("producer identity")?
+        .id()
+        .to_string();
+    let root = f.projects[0]
+        .root()
+        .to_str()
+        .ok_or("project UTF8")?
+        .to_owned();
+    let installed = f.projects[0]
+        .root()
+        .join(f.paths.brand().directory())
+        .join("hooks/lint.pre-commit");
+    let command = format!(
+        "bash ./{}/hooks/lint.pre-commit",
+        f.paths.brand().directory()
+    );
+    let daemon = f.daemon(&["--project-version", "main"]).await?;
+    let result: Result = async {
+        let source_dir = source.to_str().ok_or("source UTF8")?;
+        let install = ["hub", "install-local", "--source-dir", source_dir, "--producer", &producer,
+            "--kind", "hook", "--id", HOOK, "--version", VERSION, "--project-dir", &root];
+        // The name must end in a Git event.
+        let unnamed = f.command().args(["--project-version", "main"])
+            .args(["hub", "install-local", "--source-dir", source_dir, "--producer", &producer,
+                "--kind", "hook", "--id", "fixture/lint", "--version", VERSION, "--project-dir", &root])
+            .output()?;
+        assert!(!unnamed.status.success());
+        assert!(!installed.exists());
+
+        success(&f, &install)?;
+        assert_eq!(fs::read_to_string(&installed)?, "#!/bin/sh\necho one\n");
+        assert_ne!(fs::metadata(&installed)?.permissions().mode() & 0o111, 0);
+        assert_eq!(githooks(&f)?, json!({"pre-commit":["make lint", command]}));
+        assert!(registered(&f, "pre-commit")?);
+        let (entry, destination) = physical(&f, ArtifactType::Hook, HOOK)?;
+        assert_eq!(entry.target, InstallationTarget::Checkout);
+        assert_eq!(destination, installed);
+
+        // Sync reapplies the source in place and keeps exactly one entry.
+        fs::write(&script, "#!/bin/sh\necho two\n")?;
+        success(&f, &["hub", "sync", "--project-dir", &root])?;
+        assert_eq!(fs::read_to_string(&installed)?, "#!/bin/sh\necho two\n");
+        assert_eq!(githooks(&f)?, json!({"pre-commit":["make lint", command]}));
+
+        // A local edit is a conflict, never overwritten.
+        fs::write(&installed, "#!/bin/sh\necho mine\n")?;
+        fs::write(&script, "#!/bin/sh\necho three\n")?;
+        let conflict = f.command().args(["--project-version", "main"])
+            .args(["hub", "sync", "--project-dir", &root]).output()?;
+        assert!(!conflict.status.success());
+        assert_eq!(fs::read_to_string(&installed)?, "#!/bin/sh\necho mine\n");
+        fs::write(&installed, "#!/bin/sh\necho two\n")?;
+
+        let project = format!("{root}@main");
+        let removed = catalog_call(&f.paths, "graphit_hub_install",
+            json!({"action":"remove","type":"hook","id":HOOK,"version":VERSION,"project":project})).await?;
+        assert_ne!(removed.is_error, Some(true), "{removed:?}");
+        assert!(!installed.exists());
+        assert_eq!(githooks(&f)?, json!({"pre-commit":["make lint"]}));
+        assert!(registered(&f, "pre-commit")?);
+
+        // Forget hands the file and its entry to the user.
+        success(&f, &install)?;
+        success(&f, &["hub", "forget", "--kind", "hook", "--id", HOOK, "--project-dir", &root])?;
+        assert!(installed.exists());
+        assert!(physical(&f, ArtifactType::Hook, HOOK).is_err());
+        assert_eq!(githooks(&f)?, json!({"pre-commit":["make lint", command]}));
+
+        // The last entry of an event takes the event and, when empty, `githooks` with it.
+        let push = f._temp.path().join("canonical-push");
+        fs::create_dir(&push)?;
+        fs::write(push.join("check.pre-push"), "#!/bin/sh\n")?;
+        ConfigStore::project(&f.projects[0])?.unset(
+            ConfigKey::new("githooks")?, Duration::from_secs(5), &Cancellation::default())?;
+        success(&f, &["hub", "install-local", "--source-dir", push.to_str().ok_or("push UTF8")?,
+            "--producer", &producer, "--kind", "hook", "--id", "fixture/check.pre-push",
+            "--version", VERSION, "--project-dir", &root])?;
+        assert!(registered(&f, "pre-push")?);
+        let removed = catalog_call(&f.paths, "graphit_hub_install",
+            json!({"action":"remove","type":"hook","id":"fixture/check.pre-push","version":VERSION,"project":project})).await?;
+        assert_ne!(removed.is_error, Some(true), "{removed:?}");
+        assert_eq!(githooks(&f)?, serde_json::Value::Null);
+        assert!(!registered(&f, "pre-push")?);
+        Ok(())
+    }.await;
+    let stopped = daemon.stop("-TERM").await;
+    match (result, stopped) {
+        (Err(primary), Err(cleanup)) => {
+            Err(io::Error::other(format!("{primary}; daemon cleanup: {cleanup}")).into())
+        }
+        (Err(primary), _) => Err(primary),
+        (Ok(()), stopped) => stopped,
+    }
+}

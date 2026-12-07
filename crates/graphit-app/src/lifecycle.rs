@@ -16,7 +16,7 @@ use graphit_core::{
     project_paths::{InstallationPaths, ProjectPaths},
 };
 use graphit_hub::{
-    AdapterId, NativeBinding,
+    AdapterId, InstallationTarget, NativeBinding,
     policy::{HubResourcePolicy, RequestContext},
     publication::ScopedCoordinator,
     registry::HubRegistry,
@@ -264,7 +264,10 @@ impl Context<'_> {
         let mut writer = scoped.writer(self.original)?;
         for (kind, id, entry) in entries.entries_for_consumer(&slot) {
             for install in &entry.installations {
-                if agent.is_none_or(|agent| install.target.includes(agent)) {
+                // Checkout artifacts (hooks) belong to the project, not to one agent.
+                if agent.is_none_or(|agent| {
+                    install.target != InstallationTarget::Checkout && install.target.includes(agent)
+                }) {
                     self.original.check()?;
                     writer.remove(&install.target.key(kind, id)?)?;
                     count += 1;

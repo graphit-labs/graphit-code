@@ -1,6 +1,6 @@
 ---
 title: "Hub"
-description: "Publish and install skills, agents, rules, commands, MCP servers, language profiles and indexed code or documentation."
+description: "Publish and install skills, agents, rules, commands, MCP servers, Git hooks, language profiles and indexed code or documentation."
 ---
 
 # Hub
@@ -11,6 +11,7 @@ The Hub is a versioned catalog of things worth reusing across projects, machines
 |---|---|
 | `skill`, `agent`, `rule`, `command`, `workflow`, `power` | agent instructions and profiles, written into each agent's own folders |
 | `mcp` | an MCP server definition, added to the agent's MCP configuration |
+| `hook` | one Git hook script, run by every checkout of the project (see [Hook artifacts](#hook-artifacts)) |
 | `language` | an AST language profile |
 | `ast`, `knowledge` | an indexed codebase or documentation set, queryable without the source |
 
@@ -47,6 +48,51 @@ graphit hub forget --kind skill --id review-checklist   # drop the record, keep 
 ```
 
 If you edited an installed file, update and sync report a conflict instead of overwriting it.
+An artifact the Broker requires cannot be removed or forgotten (see
+[Required artifacts](#required-artifacts)).
+
+## Hook artifacts
+
+A `hook` artifact is one Git hook script named `<name>.<event>`, where `<event>` is a Git hook such
+as `pre-commit` or `pre-push`: `lint.pre-commit`, `checks.pre-push`. The artifact ID ends in that
+name (`team/lint.pre-commit`); publishing or installing a name without a known event fails.
+Share it like the other file kinds: in the web UI, **Hub → Share** uploads a `.zip` holding that
+one file and publishes it (see [In the web UI](#in-the-web-ui)).
+
+```bash
+graphit hub install --provider company --producer <project-id> --type hook --id team/lint.pre-commit
+```
+
+Hooks belong to the project, not to an agent, so `--agent` does not matter for them. Installing:
+
+- writes the script to `.graphit/hooks/<name>.<event>`, executable;
+- appends `bash ./.graphit/hooks/<name>.<event>` under `<event>` in the project's `githooks`
+  (`.graphit/project.json`), after any commands already there, and registers the Git hook (see
+  [Git hooks](configuration.md#git-hooks)).
+
+Update and sync replace the script in place and keep that one entry; a script you edited is a
+conflict, never overwritten. `remove` deletes the script and exactly that entry (the event, and
+`githooks` itself, go when they become empty); commands you wrote stay. `forget` leaves both the
+script and the entry to you. Events that run one command (`proc-receive`, `fsmonitor-watchman`)
+refuse a hook when the event already has a command.
+
+A project `githooks` replaces the global one as a whole, so once a hook is installed the global
+commands no longer run in that project; copy the ones you still want into `.graphit/project.json`.
+
+## Required artifacts
+
+A Broker administrator can require artifacts in every project. `graphit sync` (and `graphit init`,
+which runs it) fetches that list from the active Broker right after its agent instructions and,
+before the other Hub updates, installs each required artifact from that Broker that is missing and
+updates the others the way `graphit hub update` does, for the project's agents: to the latest
+version, or to the newest release of a required line such as `2` or `2.1`. A required exact
+version that is already installed is kept without asking the Broker. The sync result lists each one as `installed`, `updated`, `kept` or `failed`; one
+failure does not stop the others, but sync then fails.
+
+The last list is kept in `~/.graphit/broker-required-artifacts.json` and used while the Broker is
+unreachable. A required artifact installed from that Broker cannot be removed or forgotten
+(`required_by_broker`); a copy from somewhere else can, so sync can install the Broker's. A Broker
+without required artifacts requires nothing.
 
 ## Publish
 

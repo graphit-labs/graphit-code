@@ -97,6 +97,11 @@ Each command runs with `sh -c` from the repository root, in order; the first fai
 hook. Git's hook arguments are `$1`, `$2`, … and standard input is passed through. The project
 value replaces the global one as a whole.
 
+Installing a [Hub hook artifact](hub.md#hook-artifacts) adds its own command,
+`bash ./.graphit/hooks/<name>.<event>`, to the project's `githooks` and registers the event; removing
+it takes out only that command. Global commands are not copied into the project, so a project with
+an installed hook stops running the global ones until you add them to `.graphit/project.json`.
+
 **Tasks and memory.** A commit records the current task and project memory state; checking out a
 commit or branch restores the matching state; a merge combines independent changes. User memory is
 never versioned. If a hook step fails, the commit still exists; retry with:
@@ -109,7 +114,8 @@ graphit git install | sync | remove
 
 ## What lives where
 
-In the repository (commit these): `.graphit/project.json`, `.graphit/rules/` (instruction
+In the repository (commit these): `.graphit/project.json`, `.graphit/hooks/` (installed Hub
+hooks), `.graphit/rules/` (instruction
 overrides), `.graphit/ast/queries/` ([AST profile](../reference/ast-profiles.md) overrides),
 `.astignore`, `.wikiignore`, and the agent files written by `init`/`sync` (`.codex/`, `.claude/`,
 `.cursor/`, `.agents/`, …) according to your team's policy.

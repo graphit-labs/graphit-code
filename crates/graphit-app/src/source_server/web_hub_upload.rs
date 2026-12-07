@@ -479,12 +479,16 @@ mod tests {
             ("file", "mcp"),
             ("file", "language"),
             ("file", "power"),
+            ("file", "hook"),
             ("native", "ast"),
             ("native", "knowledge"),
         ] {
             let mut value = query();
             value["publication"]["format"] = json!(format);
             value["publication"]["artifact_type"] = json!(kind);
+            if kind == "hook" {
+                value["publication"]["id"] = json!("fixture/upload.pre-commit");
+            }
             let mut bytes = Vec::new();
             part(
                 &mut bytes,
@@ -500,6 +504,10 @@ mod tests {
             );
         }
         let mut invalid = Vec::new();
+        // A hook's name must end in the Git event it runs for.
+        let mut unnamed_hook = query();
+        unnamed_hook["publication"]["artifact_type"] = json!("hook");
+        invalid.push(unnamed_hook.to_string());
         for (field, value) in [
             ("project_dir", json!("/host/path")),
             ("producer", json!("spoof")),

@@ -1,4 +1,5 @@
-//! Native instruction synchronization uses only the active Broker's fixed route.
+//! Broker policy documents (instructions, required artifacts) come only from the active
+//! Broker's fixed routes.
 use crate::{
     Principal, PrincipalKind, RoleIssuer,
     profile::{ProfileError, ProviderKind},
@@ -9,7 +10,8 @@ use graphit_http::client::{
 use graphit_hub::policy::RequestContext;
 use std::{io, time::Duration};
 
-const PATH: &str = "/v1/agent-instructions";
+const INSTRUCTIONS: &str = "/v1/agent-instructions";
+const REQUIRED_ARTIFACTS: &str = "/v1/hub/required-artifacts";
 
 impl RoleIssuer {
     /// Public configuration only. Reading the active origin grants no permissions.
@@ -34,6 +36,44 @@ impl RoleIssuer {
         owner: &Principal,
         original: &RequestContext<'_>,
         origin: &str,
+        max_bytes: usize,
+        allow_loopback_http: bool,
+    ) -> io::Result<Option<secrecy::zeroize::Zeroizing<Vec<u8>>>> {
+        self.fetch_broker_document(
+            owner,
+            original,
+            (origin, INSTRUCTIONS),
+            max_bytes,
+            allow_loopback_http,
+        )
+        .await
+    }
+
+    /// Fetch the artifacts the active deployment requires every project to keep installed.
+    pub async fn fetch_broker_required_artifacts(
+        &self,
+        owner: &Principal,
+        original: &RequestContext<'_>,
+        origin: &str,
+        max_bytes: usize,
+        allow_loopback_http: bool,
+    ) -> io::Result<Option<secrecy::zeroize::Zeroizing<Vec<u8>>>> {
+        self.fetch_broker_document(
+            owner,
+            original,
+            (origin, REQUIRED_ARTIFACTS),
+            max_bytes,
+            allow_loopback_http,
+        )
+        .await
+    }
+
+    /// A 404 (a Broker without the route) is `None`.
+    async fn fetch_broker_document(
+        &self,
+        owner: &Principal,
+        original: &RequestContext<'_>,
+        (origin, path): (&str, &str),
         max_bytes: usize,
         allow_loopback_http: bool,
     ) -> io::Result<Option<secrecy::zeroize::Zeroizing<Vec<u8>>>> {
@@ -86,7 +126,7 @@ impl RoleIssuer {
             },
         )
         .map_err(io::Error::other)?;
-        let url = format!("{}{PATH}", origin.trim_end_matches('/'));
+        let url = format!("{}{path}", origin.trim_end_matches('/'));
         let response = client
             .execute(
                 NetworkRequest {
@@ -111,7 +151,7 @@ impl RoleIssuer {
                 } else {
                     io::ErrorKind::Other
                 },
-                format!("Broker instruction sync returned HTTP {status}"),
+                format!("Broker {path} returned HTTP {status}"),
             )),
         }
     }

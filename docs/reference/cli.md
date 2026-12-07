@@ -107,7 +107,7 @@ Status values: `open`, `in_progress`, `completed`, `cancelled`.
 | `hub search --remote --provider P [query] [--producer ID] [--type K] [--id ID]` | a provider's producers (by name prefix), or one producer's catalog |
 | `hub read --type K --id ID [--version V] [--path F]` | an installed manifest or file |
 | `hub install\|update --provider P --producer ID --type K --id ID [--version V]` | install or update in this project |
-| `hub remove --type K --id ID [--version V]` | remove from this project |
+| `hub remove --type K --id ID [--version V]` | remove from this project (refused for an artifact the Broker requires) |
 | `hub install-local --source-dir D --producer ID --kind K --id ID --version V` | install from a folder |
 | `hub install-native --provider P --producer ID --kind ast\|knowledge --id ID --version V` | install an indexed context |
 | `hub sync [--global]` | reinstall the recorded versions |
@@ -118,8 +118,9 @@ Status values: `open`, `in_progress`, `completed`, `cancelled`.
 | `hub set-latest --provider P --producer ID --kind K --id ID --version V` | point `latest` at a version the catalog already holds (rollback) |
 | `package install\|export\|inspect\|import` | move native packages by file |
 
-Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power`, `mcp`, `language` (and `ast`,
-`knowledge` for indexed contexts).
+Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power`, `mcp`, `language`, `hook` (a Git
+hook named `<name>.<event>`), and `ast`, `knowledge` for indexed contexts. `sync` also installs the
+artifacts the active Broker requires.
 
 ## Accounts and remote access
 

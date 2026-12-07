@@ -179,7 +179,8 @@ pub(super) fn installed(
                         NativePath::new(project_dir.clone().ok_or(io::ErrorKind::InvalidData)?)?,
                         policy.projection(),
                         mode,
-                    );
+                    )
+                    .with_brand_directory(state.policy.installation.brand().directory());
                     let projection = planner
                         .plan(ProjectionRequest {
                             binding: binding.ok_or(io::ErrorKind::InvalidData)?,

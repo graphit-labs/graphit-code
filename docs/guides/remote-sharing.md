@@ -75,6 +75,10 @@ provider defaults to `--embedding-mode broker --rerank-mode broker`; the other c
 `disabled`). Under a Broker no model runs on this machine and nothing falls back to local models.
 Identity providers, roles and storage are configured on the Broker.
 
+`graphit sync` (and `init`) also applies the Broker's policies: its agent instruction templates and
+its [required Hub artifacts](hub.md#required-artifacts), which every project keeps installed and
+cannot remove. Both are cached for when the Broker is unreachable.
+
 ## Web UI with Broker sign-in
 
 With a Broker configured, the web UI signs people in through that Broker, and the Broker's

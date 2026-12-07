@@ -3,6 +3,7 @@ use super::*;
 mod content_selection;
 pub(super) mod lifecycle;
 mod listing;
+pub(super) mod required;
 mod templates;
 pub(super) mod update;
 use crate::remote_file_install::{
@@ -886,6 +887,39 @@ pub(super) fn publish(
             .publish_derived(projection(), mode, derived, display)
             .map_err(|error| publication_failure(*error));
     }
+    if source.artifact_type() == ArtifactType::Hook {
+        let project = coordinator
+            .project_paths()
+            .ok_or(io::ErrorKind::Unsupported)?;
+        let mut writer = writer()?;
+        let graphit_hub::Projection::Physical(plan) = writer
+            .preview(projection(), mode)
+            .map_err(|error| publication_failure(*error))?
+        else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        check()?;
+        let outcome = writer
+            .publish(projection(), mode, display)
+            .map_err(|error| publication_failure(*error))?;
+        drop(writer);
+        #[cfg(unix)]
+        {
+            // Git hooks are executables; whoever may read the file may run it.
+            use std::os::unix::fs::PermissionsExt;
+            let path = plan.destination().as_path();
+            let mut permissions = std::fs::metadata(path)?.permissions();
+            let mode = permissions.mode();
+            let executable = mode | ((mode & 0o444) >> 2);
+            if executable != mode {
+                permissions.set_mode(executable);
+                std::fs::set_permissions(path, permissions)?;
+            }
+        }
+        // A failure here leaves the file installed; the next sync registers it again.
+        register_hook(state, project, plan.name(), request)?;
+        return Ok(outcome);
+    }
     if !matches!(
         source.artifact_type(),
         ArtifactType::Agent | ArtifactType::Skill
@@ -1001,6 +1035,37 @@ pub(super) fn publish(
         .map_err(|error| publication_failure(*error))
 }
 
+/// Run an installed hook file from the project's `githooks` and register its Git event.
+fn register_hook(
+    state: &State,
+    project: &graphit_core::project_paths::ProjectPaths,
+    file: &str,
+    request: &RequestContext<'_>,
+) -> io::Result<()> {
+    let timeout = request
+        .snapshot()
+        .required_deadline()?
+        .saturating_duration_since(Instant::now());
+    graphit_hub::hook::register(project, file, timeout, request.cancellation())?;
+    state.roles.reconcile_git_hooks(project.root(), request)?;
+    Ok(())
+}
+/// Drop a removed hook file's `githooks` entry and its Git event when nothing else uses it.
+pub(super) fn unregister_hook(
+    state: &State,
+    project: &graphit_core::project_paths::ProjectPaths,
+    file: &str,
+    request: &RequestContext<'_>,
+) -> io::Result<()> {
+    let timeout = request
+        .snapshot()
+        .required_deadline()?
+        .saturating_duration_since(Instant::now());
+    graphit_hub::hook::unregister(project, file, timeout, request.cancellation())?;
+    state.roles.reconcile_git_hooks(project.root(), request)?;
+    Ok(())
+}
+
 fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
 }
@@ -1009,7 +1074,13 @@ fn operation_failure(error: io::Error) -> CallToolResult {
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<FileEffectFailure>())
         .is_some_and(|effect| effect.outcome["source"] == "local");
+    let required = error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<FileEffectFailure>())
+        .and_then(|effect| effect.cause.get_ref())
+        .is_some_and(|cause| cause.is::<crate::required_artifacts::RequiredByBroker>());
     let code = match error.kind() {
+        io::ErrorKind::PermissionDenied if required => "required_by_broker",
         io::ErrorKind::PermissionDenied => "authentication_or_permission_denied",
         io::ErrorKind::Interrupted | io::ErrorKind::TimedOut => "request_cancelled_or_expired",
         io::ErrorKind::InvalidInput => "invalid_arguments",
