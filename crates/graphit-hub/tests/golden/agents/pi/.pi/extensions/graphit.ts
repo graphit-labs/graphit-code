@@ -20,8 +20,10 @@ function graphitContext(event, cwd) {
   const argv = COMMANDS[event];
   if (!argv) return Promise.resolve("");
   return new Promise((resolve) => {
-    execFile(argv[0], argv.slice(1), { cwd, timeout: TIMEOUT_MS, maxBuffer: 1 << 20, windowsHide: true },
+    const child = execFile(argv[0], argv.slice(1), { cwd, timeout: TIMEOUT_MS, maxBuffer: 1 << 20, windowsHide: true },
       (error, stdout) => resolve(error ? "" : String(stdout).trim()));
+    // The hook reads a payload until end of input; a plugin sends none.
+    child.stdin?.end();
   });
 }
 

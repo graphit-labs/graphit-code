@@ -332,7 +332,7 @@ pub(super) fn configure(tasks: &TaskServer) {
             .clone(),
         native_install,
     };
-    let hook = HookPolicy::capture(&policy, &config, resources.projects).unwrap();
+    let hook = HookPolicy::capture(&policy, &config).unwrap();
     tasks
         .attach_project_configuration((installation, Arc::new(hook)))
         .unwrap();

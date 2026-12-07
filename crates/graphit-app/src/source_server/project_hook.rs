@@ -74,27 +74,7 @@ impl HookPolicy {
     pub(crate) fn memory_limits(&self) -> MemoryStoreReadLimits {
         self.memory
     }
-    pub(crate) fn capture(
-        source: &SourcePolicy,
-        config: &ConfigSnapshot,
-        projects: &Projects,
-    ) -> io::Result<Self> {
-        let modules = projects
-            .iter()
-            .map(|(paths, _, _)| {
-                let mut layers: Vec<_> = [
-                    ConfigSource::Distribution,
-                    ConfigSource::Global,
-                    ConfigSource::Environment,
-                    ConfigSource::Command,
-                ]
-                .into_iter()
-                .filter_map(|source| config.layer(source).cloned())
-                .collect();
-                layers.push(ConfigStore::project(paths)?.load()?);
-                ModuleSettings::resolve(&ConfigSnapshot::new(paths.brand(), layers)?)
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+    pub(crate) fn capture(source: &SourcePolicy, config: &ConfigSnapshot) -> io::Result<Self> {
         let limits =
             crate::role_tool_server::RoleToolPolicy::capture(source.clone(), config.clone())?;
         let brand = source.installation.brand();
@@ -115,6 +95,8 @@ impl HookPolicy {
         }
         // Use the maintained template slots and the same name APIs as Role skill
         // dispatch. These names do not attest that a tool is available on /mcp.
+        // Every module's mandate is scanned: a project attached after this capture may
+        // enable any of them, and its mandate renders with these names.
         let sets = std::iter::once(policy_prompt(PolicyPrompt::ProjectHookContext)).chain(
             [
                 Module::Task,
@@ -124,7 +106,6 @@ impl HookPolicy {
                 Module::Knowledge,
             ]
             .into_iter()
-            .filter(|module| modules.iter().any(|settings| settings.enabled(*module)))
             .map(|module| {
                 module_mandate(module, MandateAudience::Coordinator)
                     .expect("compiled policy module")
@@ -1400,6 +1381,37 @@ mod tests {
             }
         }
     }
+    /// The daemon captures the hook policy before any project is attached; every module
+    /// mandate must still render for the projects attached later.
+    #[test]
+    fn captured_policy_names_every_mandate_slot_without_projects() {
+        let fixture = configured(&[graphit_auth::Permission::Read(Module::Memory)], json!({}));
+        let policy = HookPolicy::capture(
+            &fixture.server.0.policy,
+            &fixture.server.0.hook.as_ref().unwrap().base,
+        )
+        .unwrap();
+        for module in [
+            Module::Task,
+            Module::Memory,
+            Module::Ast,
+            Module::Hub,
+            Module::Knowledge,
+        ] {
+            let set = module_mandate(module, MandateAudience::Coordinator).unwrap();
+            for candidate in set.candidates() {
+                for prefix in ["mcp_tool_", "skill_name_"] {
+                    for (offset, _) in candidate.markdown.match_indices(prefix) {
+                        let name = candidate.markdown[offset..]
+                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .next()
+                            .unwrap();
+                        assert!(policy.variables.contains_key(name), "{module:?}: {name}");
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn selected_modules_reload_only_actual_project_and_preserve_command_environment() {
         let fixture = configured(&[graphit_auth::Permission::Read(Module::Ast)], json!({}));
@@ -1462,8 +1474,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let fixed =
-            HookPolicy::capture(&fixture.server.0.policy, &base, &snapshot.projects).unwrap();
+        let fixed = HookPolicy::capture(&fixture.server.0.policy, &base).unwrap();
         set(&local, "modules.ast", false);
         set(&local, "modules.embedding", true);
         let current = fixed

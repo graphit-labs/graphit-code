@@ -142,6 +142,8 @@ enum Operation {
 pub(super) struct ItemArguments {
     query: Option<String>,
     cursor: Option<String>,
+    /// The caller's selected checkout; it replaces the daemon's current selection.
+    current_dir: Option<Value>,
 }
 fn execute(
     state: &State,
@@ -210,7 +212,11 @@ pub(super) fn items(
                 (Some(true), Some(version)) => index_state(state, id, &checkout["dir"], version),
                 _ => "offline",
             };
-            items.push(json!({"id":id,"name":name,"dir":checkout["dir"],"version":version,"current":checkout["current"],"index_state":index_state}));
+            let current = match &input.current_dir {
+                Some(dir) => Value::Bool(checkout["dir"] == *dir),
+                None => checkout["current"].clone(),
+            };
+            items.push(json!({"id":id,"name":name,"dir":checkout["dir"],"version":version,"current":current,"index_state":index_state}));
         }
     }
     let mut value = json!({ "items": items });
@@ -836,6 +842,22 @@ mod tests {
                 .iter()
                 .all(|item| item["dir"].is_string())
         );
+        // The session's checkout is the current one, whatever the daemon selected.
+        let rows = listed["items"].as_array().unwrap();
+        for selected in rows
+            .iter()
+            .map(|item| item["dir"].clone())
+            .chain([json!("/absent")])
+        {
+            let input = ItemArguments {
+                current_dir: Some(selected.clone()),
+                ..Default::default()
+            };
+            let listed = items(&f.server.0, input, &caller, &request).unwrap();
+            for item in listed["items"].as_array().unwrap() {
+                assert_eq!(item["current"], json!(item["dir"] == selected));
+            }
+        }
         assert!(
             ProjectIdentityStore::at(paths)
                 .load()

@@ -451,17 +451,30 @@ pub(crate) fn compile_definition(
             | NativeBinding::Claude
             | NativeBinding::Kimi
     );
+    // Cursor cannot declare an agent without a shell: its read-only mode keeps
+    // non-mutating commands and a writable agent has every tool. Its roles keep the
+    // shell, and a role meant to have none is told so.
+    let host_shell = binding == NativeBinding::Cursor;
     // A read-only role keeps its inspection shell only where the host can hold both.
-    let allows_shell = role.allows_shell()
-        && (!role.read_only()
-            || graphit_hub::native::readonly_shell(
-                binding,
-                with_mcp && role == ManagedRole::Tracker,
-            ));
+    let allows_shell = host_shell
+        || role.allows_shell()
+            && (!role.read_only()
+                || graphit_hub::native::readonly_shell(
+                    binding,
+                    with_mcp && role == ManagedRole::Tracker,
+                ));
+    let body = if host_shell && !role.allows_shell() {
+        format!(
+            "{}\n\n{NO_SHELL_BY_INSTRUCTION}",
+            rendered.body().trim_end()
+        )
+    } else {
+        rendered.body().to_owned()
+    };
     let descriptor = AgentDescriptor::new(
         rendered.name(),
         rendered.summary(),
-        rendered.body(),
+        &body,
         role.read_only(),
         allows_shell,
         &mut renderer,
@@ -663,6 +676,10 @@ pub(crate) fn permissions(role: ManagedRole) -> Vec<Permission> {
         ],
     }
 }
+/// The rule a role without a shell gets on a host that keeps one for every agent.
+const NO_SHELL_BY_INSTRUCTION: &str = "This host keeps a shell for every agent, but this role \
+     has none: run no shell commands, and use only the Graphit MCP tools and file reads.";
+
 fn native_grants(binding: NativeBinding, role: ManagedRole, allows_shell: bool) -> ToolGrants {
     let names: &[&str] = match binding {
         NativeBinding::Codex | NativeBinding::Cursor => &[],

@@ -219,9 +219,17 @@ pub async fn call(
     };
     original.snapshot().check()?;
     if result.is_error == Some(true) {
-        return Err(io::Error::other(
-            "Session hook service rejected the request",
-        ));
+        // The service answers `{error:{code,message}}`; its message names the cause.
+        let reason = result
+            .content
+            .first()
+            .and_then(|content| content.as_text())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text.text).ok())
+            .and_then(|value| value["error"]["message"].as_str().map(str::to_owned));
+        return Err(io::Error::other(match reason {
+            Some(reason) => format!("Session hook service rejected the request: {reason}"),
+            None => "Session hook service rejected the request".to_owned(),
+        }));
     }
     let text = if let [content] = result.content.as_slice() {
         content.as_text()

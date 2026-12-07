@@ -828,6 +828,8 @@ pub(crate) mod input {
     pub(crate) struct Projects {
         pub query: Option<String>,
         pub cursor: Cursor,
+        /// The session's project: its checkout is the one marked `current`.
+        pub project: Project,
     }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]

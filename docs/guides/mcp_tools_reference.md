@@ -104,7 +104,7 @@ Publishing, local and native installs, sync and forget are CLI-only (`graphit hu
 
 | Tool | Does | Key arguments |
 |---|---|---|
-| `graphit_projects` | list known projects with versions, checkouts and index state | `query?` |
+| `graphit_projects` | list known projects with versions, checkouts and index state; `current` marks the session's project (the checkout `graphit mcp` started in, or `project`), else the daemon's selection | `query?`, `project?` |
 | `graphit_references` | links from or to a task, session or Knowledge page | `id`, `kind` (`task`, `session`, `knowledge`), `direction?` |
 | `graphit_module_skill` | load a module's usage instructions on demand | `module` (`task`, `memory`, `ast`, `hub`, `knowledge`), `reference?` |
 

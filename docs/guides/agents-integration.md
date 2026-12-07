@@ -17,7 +17,7 @@ inside the project only:
 | **MCP server** | runs `graphit mcp --stdio` so the agent can call the [Graphit tools](mcp_tools_reference.md) |
 | **Module skills** | `graphit-ast`, `graphit-knowledge`, `graphit-memory`, `graphit-task`, `graphit-hub`, in `.agents/skills/` wherever the agent reads it |
 | **Helper agents** | `graphit-scout` (recall and locate, read-only), `graphit-tracker` (impact of a change, read-only), `graphit-scribe` (write decided content into Task and Memory), with Graphit's MCP tools wherever the format allows |
-| **Context** | mandatory memory and the open task session, injected through the best channel the agent has (below) |
+| **Context** | the module mandates and the mandatory PROJECT and USER memories, injected through the best channel the agent has (below); the agent recovers the open task session with the Task tools, as the mandates direct |
 
 Generated files call `graphit` through `PATH` with project-relative paths, so they can be
 committed and work on other machines. Hook commands name no branch or version: the hook resolves
@@ -155,6 +155,9 @@ Claude Code) resolves one server. What remains:
 - **Qoder** and **CodeBuddy** follow Claude Code's layout; their docs do not list every path.
 - Helper agents for **Cline** and **Vibe** cannot call MCP tools; their role text says so and
   keeps them read-only by instruction.
+- Helper agents for **Cursor** always have a shell: Cursor cannot declare an agent without one.
+  The scout and the tracker run in Cursor's read-only mode, which still allows commands that
+  change nothing; the scout and the scribe are told in their role text to run no shell commands.
 - Helper agents for **Codex** inherit the session's MCP servers and call Graphit's tools, but a
   Codex agent file cannot restrict tools or set its own sandbox: the scout has no shell and the
   tracker stays read-only by instruction.

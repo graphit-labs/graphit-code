@@ -1262,7 +1262,6 @@ async fn run_owned_acp_v3_calls_actual_role_http_and_closes_without_secret_outpu
         let context = crate::source_server::project_hook::HookPolicy::capture(
             &server.0.policy.source,
             &server.0.policy.config,
-            &project_snapshot(&server).projects,
         )
         .unwrap();
         let modules = captured_module_settings(&server, &context, &original);
@@ -1333,7 +1332,6 @@ async fn run_owned_acp_cancel_closes_current_run_and_preserves_sibling() {
     let context = crate::source_server::project_hook::HookPolicy::capture(
         &server.0.policy.source,
         &server.0.policy.config,
-        &project_snapshot(&server).projects,
     )
     .unwrap();
     let modules = captured_module_settings(&server, &context, &original);
@@ -1396,7 +1394,6 @@ async fn run_launch_requires_current_effect_and_retained_project() {
     let denied_context = crate::source_server::project_hook::HookPolicy::capture(
         &denied.0.policy.source,
         &denied.0.policy.config,
-        &project_snapshot(&denied).projects,
     )
     .unwrap();
     let denied_modules = captured_module_settings(&denied, &denied_context, &original);
@@ -1432,7 +1429,6 @@ async fn run_launch_requires_current_effect_and_retained_project() {
     let context = crate::source_server::project_hook::HookPolicy::capture(
         &server.0.policy.source,
         &server.0.policy.config,
-        &project_snapshot(&server).projects,
     )
     .unwrap();
     let modules = captured_module_settings(&server, &context, &original);
@@ -1854,7 +1850,6 @@ async fn run_bootstrap_project_memory_uses_captured_per_project_gates_and_recipi
     let context = crate::source_server::project_hook::HookPolicy::capture(
         &server.0.policy.source,
         &server.0.policy.config,
-        &project_snapshot(&server).projects,
     )
     .unwrap();
     let modules = captured_module_settings(&server, &context, &original);
@@ -1967,7 +1962,6 @@ async fn run_bootstrap_failure_preserves_causes_and_closes_before_native_child()
     let context = crate::source_server::project_hook::HookPolicy::capture(
         &server.0.policy.source,
         &server.0.policy.config,
-        &project_snapshot(&server).projects,
     )
     .unwrap();
     let modules = captured_module_settings(&server, &context, &original);
@@ -2082,7 +2076,6 @@ async fn run_bootstrap_http_requires_attached_context_and_preserves_attachment_b
     let context = crate::source_server::project_hook::HookPolicy::capture(
         &server.0.policy.source,
         &server.0.policy.config,
-        &project_snapshot(&server).projects,
     )
     .unwrap();
     let stop = CancellationToken::new();

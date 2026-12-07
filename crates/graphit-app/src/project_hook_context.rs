@@ -65,6 +65,16 @@ pub enum HookContextError {
 }
 impl fmt::Debug for HookContextError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Name the instruction failure: a template error carries the template and line.
+        match self {
+            Self::Instruction(InstructionError::Template(e)) => {
+                return write!(f, "HookContextError::Instruction(Template: {e})");
+            }
+            Self::Instruction(e) => {
+                return write!(f, "HookContextError::Instruction({:?})", e.kind());
+            }
+            _ => {}
+        }
         f.write_str(match self {
             Self::Request(_) => "HookContextError::Request",
             Self::Auth(_) => "HookContextError::Auth",

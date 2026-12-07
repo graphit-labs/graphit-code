@@ -1828,6 +1828,13 @@
               "string",
               "null"
             ]
+          },
+          "project": {
+            "description": "The session's project: its checkout is the one marked `current`.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false,

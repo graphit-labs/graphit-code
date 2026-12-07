@@ -760,8 +760,7 @@ impl SourceServer {
         let state = Arc::get_mut(&mut self.0).ok_or_else(|| {
             io::Error::other("Hook configuration must be captured before serving")
         })?;
-        let snapshot = state.live_projects.snapshot()?;
-        let hook = project_hook::HookPolicy::capture(&state.policy, config, &snapshot.projects)?;
+        let hook = project_hook::HookPolicy::capture(&state.policy, config)?;
         state.roles.attach_context(
             config.clone(),
             hook.memory_limits(),

@@ -299,6 +299,39 @@ async fn claude_install_writes_every_role_and_a_tracker_without_shell() {
     assert!(agent("scribe").contains("Managed role"));
     f.stop(stop, job).await;
 }
+/// Cursor cannot declare an agent without a shell, so its roles keep one: the scout and the
+/// tracker stay in Cursor's read-only mode, and the scout and the scribe are told to run no
+/// shell commands. The install writes every role instead of failing on the scout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cursor_install_writes_every_role_with_the_shell_rule() {
+    let f = Fixture::new();
+    let (stop, job) = f.start();
+    let installed = outcome(
+        &f.executable(&["roles", "install", "--agent", "cursor"])
+            .await,
+    );
+    assert!(installed.failure.is_none(), "{:?}", installed.failure);
+    assert_eq!(installed.roles.len(), 3);
+    let agent = |role: &str| {
+        fs::read_to_string(
+            f.project
+                .root()
+                .join(".cursor/agents")
+                .join(format!("{}-{role}.md", f.project.brand().key())),
+        )
+        .unwrap()
+    };
+    let rule = "run no shell commands";
+    for role in ["scout", "scribe"] {
+        assert!(agent(role).contains(rule), "{role}");
+    }
+    assert!(!agent("tracker").contains(rule));
+    for role in ["scout", "tracker"] {
+        assert!(agent(role).contains("readonly: true"), "{role}");
+    }
+    assert!(!agent("scribe").contains("readonly: true"));
+    f.stop(stop, job).await;
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn general_sync_cli_mcp_restores_hooks_and_preserves_user_changes() {
     let f = Fixture::new();

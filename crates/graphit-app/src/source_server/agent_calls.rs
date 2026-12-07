@@ -575,7 +575,14 @@ impl SourceServer {
                 selected.flat(&mut out, false).map_err(Ok)?;
                 legacy(self.legacy(name, out, context).await)
             }
-            catalog::PROJECTS => legacy(self.legacy(projects::ITEMS, args, context).await),
+            catalog::PROJECTS => {
+                // The session's project (an MCP client's launch checkout) is the current one;
+                // without it, the daemon's own selection is.
+                if let Selected::Local { dir, .. } = selected {
+                    args.insert("current_dir".into(), dir.clone());
+                }
+                legacy(self.legacy(projects::ITEMS, args, context).await)
+            }
             catalog::REFERENCES => {
                 let (operation, input) = catalog::references_input(args).map_err(Ok)?;
                 let body = json!({"selection":selected.selection().map_err(Ok)?,"input":input});
