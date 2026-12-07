@@ -1478,8 +1478,10 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
     let invalid_type = startup_output(invalid_type_command).await?;
     assert_eq!(invalid_type.status.code(), Some(1));
     assert!(invalid_type.stdout.is_empty());
-    ConfigStore::global(&f.paths)?.unset(
+    // No agent configured starts on OpenCode; only an agent that is not one stops the daemon.
+    ConfigStore::global(&f.paths)?.set(
         ConfigKey::new("agent")?,
+        serde_json::json!("not-an-agent"),
         Duration::from_secs(5),
         &cancel,
     )?;
@@ -1488,20 +1490,21 @@ async fn compiled_config_globals_and_discovery_failures_remain_causal() -> Resul
         Duration::from_secs(5),
         &cancel,
     )?;
-    let mut missing_agent_command = f.command();
-    missing_agent_command.args(["daemon", "foreground"]);
-    let missing_agent = startup_output(missing_agent_command).await?;
-    assert_eq!(missing_agent.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&missing_agent.stderr).contains("requires configured agent"));
+    let mut invalid_agent_command = f.command();
+    invalid_agent_command.args(["daemon", "foreground"]);
+    let invalid_agent = startup_output(invalid_agent_command).await?;
+    assert_eq!(invalid_agent.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&invalid_agent.stderr);
+    assert!(stderr.contains("unknown or empty agent name"), "{stderr}");
     assert!(!f.paths.root().join("daemon/mcp.key").exists());
-    // The service manager restarts a managed daemon that fails; without an agent it must stop.
+    // The service manager restarts a managed daemon that fails; a restart cannot correct it.
     let mut managed_command = f.command();
     managed_command.args(["daemon", "--managed"]);
     let managed = startup_output(managed_command).await?;
     assert_eq!(managed.status.code(), Some(0));
     assert!(
         String::from_utf8_lossy(&managed.stderr)
-            .contains("not started: daemon requires configured agent")
+            .contains("not started: agent \"not-an-agent\": unknown or empty agent name")
     );
     assert!(!f.paths.root().join("daemon/mcp.key").exists());
     Ok(())

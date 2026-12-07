@@ -2170,13 +2170,13 @@ fn init_dispatch(
         ProjectPaths::at(requested, installation)?
     };
     let key = ConfigKey::new("agent")?;
+    // Omitted, the agent is the configured one, else OpenCode. With none configured globally,
+    // the chosen agent becomes the user's default.
     let agent = match input.agent {
         Some(agent) => agent,
-        None => onboarding_project_config(&config, &project)?
-            .get::<String>(&key)?
-            .map(|binding| binding.parse())
-            .transpose()?
-            .unwrap_or(graphit_hub::NativeBinding::Codex),
+        None => graphit_app::daemon_launcher::configured_agent(&onboarding_project_config(
+            &config, &project,
+        )?)?,
     };
     let persist_agent = ConfigStore::global(installation)?
         .load()?
@@ -3232,12 +3232,12 @@ fn managed_daemon_dispatch(
         &runtime,
     ) {
         // Every service manager restarts a failed daemon (systemd every 2 seconds, without a
-        // limit), and a restart cannot configure an agent. Exiting successfully leaves the
-        // service stopped until the next start, which `graphit init` issues once configured.
+        // limit), and a restart cannot correct an invalid agent. Exiting successfully leaves the
+        // service stopped until the next start.
         Err(error) if error.is::<AgentUnavailable>() => {
             eprintln!(
-                "Graphit daemon: not started: {error}; `graphit init --agent <name>` in a \
-                 project configures it"
+                "Graphit daemon: not started: {error}; `graphit config --global set agent <name>` \
+                 corrects it"
             );
             Ok(ExitCode::SUCCESS)
         }
@@ -3245,7 +3245,13 @@ fn managed_daemon_dispatch(
     }
 }
 
-/// The configured agent is missing or unusable, so the daemon cannot start.
+/// The default agent: the configured one, or OpenCode when none is configured.
+fn default_agent(config: &ConfigSnapshot) -> Result<graphit_hub::NativeBinding, AgentUnavailable> {
+    graphit_app::daemon_launcher::configured_agent(config)
+        .map_err(|error| AgentUnavailable(error.to_string()))
+}
+
+/// The configured agent is not a known agent, so the daemon cannot start.
 #[derive(Debug)]
 struct AgentUnavailable(String);
 
@@ -3287,12 +3293,9 @@ fn run_foreground_daemon(
         runtime.block_on(std::sync::Arc::new(worker).run(original.cancellation().clone()))?;
         return Ok(ExitCode::SUCCESS);
     }
-    let binding = match config.get::<&str>(&ConfigKey::new("agent")?)? {
-        Some(agent) => agent
-            .parse::<graphit_hub::NativeBinding>()
-            .map_err(|error| AgentUnavailable(format!("agent {agent:?}: {error}")))?,
-        None => return Err(AgentUnavailable("daemon requires configured agent".into()).into()),
-    };
+    // The default agent runs headless work (Ask, Live search, Dream, roles); none configured
+    // means OpenCode, so the daemon always starts.
+    let binding = default_agent(config)?;
     // A daemon with indexing.run_jobs and a service sign-in also runs jobs, in installations
     // isolated from its own.
     let jobs = jobs

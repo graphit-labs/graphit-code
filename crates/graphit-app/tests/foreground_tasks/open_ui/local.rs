@@ -124,11 +124,17 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
     let default: Value = serde_json::from_slice(&default.stdout).unwrap();
     assert_eq!(default["project"]["directory"], json!(f.project));
     assert_eq!(default["sync"]["status"], "ok");
-    assert_eq!(default["agent"], "codex");
+    assert_eq!(default["agent"], "opencode");
     assert!(default["sync"]["steps"]["native"]["roles_skills"]["roles"].is_array());
     // Agent integration is per project: nothing lands in an agent's home configuration.
     assert!(default["sync"]["steps"]["native_global"].is_null());
-    for home in [".codex", ".agents", ".claude"] {
+    for home in [
+        ".codex",
+        ".agents",
+        ".claude",
+        ".opencode",
+        ".config/opencode",
+    ] {
         assert!(!f.temp.path().join(home).exists(), "{home}");
     }
     f.output(&[
@@ -285,17 +291,17 @@ async fn compiled_fresh_init_opens_anonymous_local_ui_without_browser_configurat
         "disabled",
     ])
     .await;
-    let foreign_agent = f.project.join(".codex/agents/foreign.toml");
-    fs::write(&foreign_agent, "name = \"foreign\"\n").unwrap();
+    let foreign_agent = f.project.join(".opencode/agents/foreign.md");
+    fs::write(&foreign_agent, "foreign\n").unwrap();
     let identity = f.project.join(".graphit/project.json");
     f.output(&["init", "--agent", "kiro-v3"]).await;
     let kiro = f.project.join(".kiro/agents");
     assert!(fs::read_dir(&kiro).unwrap().next().is_some());
     let saved_identity = fs::read(&identity).unwrap();
-    f.output(&["remove", "--agent", "codex"]).await;
+    f.output(&["remove", "--agent", "opencode"]).await;
     assert_eq!(fs::read(&identity).unwrap(), saved_identity);
     assert!(foreign_agent.is_file() && kiro.is_dir());
-    assert!(!f.project.join(".codex/agents/graphit-scout.toml").exists());
+    assert!(!f.project.join(".opencode/agents/graphit-scout.md").exists());
     f.output(&["remove"]).await;
     assert!(!identity.exists());
     assert!(foreign_agent.is_file());

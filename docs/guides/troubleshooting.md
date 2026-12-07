@@ -26,7 +26,7 @@ into bug reports.
 | `graphit: command not found` | Add the install folder to `PATH`, also for the agent app, which may not read your shell profile. |
 | Missing `.so` / `.dylib` / `.dll` | The release was split up. Reinstall and keep `graphit`, `graphit-model-server` and `graphit-runtime` together. |
 | Daemon does not start | Read the error and your service manager's log. `~/.graphit` must belong to you. |
-| `the daemon requires a configured agent` (or the service log says `not started`) | No agent is configured, so the daemon is not started and the service is not restarted. Run `graphit init --agent <name>` in a project. |
+| `the daemon cannot start: agent "…"` (or the service log says `not started`) | The configured `agent` is not a known agent, so the daemon is not started and the service is not restarted. `graphit config --global set agent <name>` corrects it. |
 | A project is not indexed after its folder moved | The daemon skips checkouts it cannot find and logs `skipped unavailable checkout`. Run `graphit init` in the new folder. |
 | Two daemons fight | Do not run `daemon foreground` while the service runs; `graphit daemon stop` first. |
 | UI port changed | The default port is random. Use `graphit ui --no-open` or set `mcp.port`. |

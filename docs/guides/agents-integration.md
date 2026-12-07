@@ -175,9 +175,10 @@ reverse), check the MCP configuration and the agent's tool permissions; they are
 
 ## Headless runs: Live search, Ask, Dream and role runs
 
-Live search, *Ask the docs*, Dream and helper role runs start your **default agent** (the one
-`graphit init --agent` chose; `ai.cli` may name another executable for it) in its headless mode,
-locally and with a Broker account alike. Nothing switches to another agent: when the default agent
+Live search, *Ask the docs*, Dream and helper role runs start your **default agent** (the global
+`agent`, which the first `graphit init --agent` sets; OpenCode when none is configured; `ai.cli` may
+name another executable for it) in its headless mode, locally and with a Broker account alike. The
+daemon itself needs no agent configured. Nothing switches to another agent: when the default agent
 has no headless mode, or is not installed on the daemon's `PATH`, the UI and the CLI say so and
 name the agents that can.
 

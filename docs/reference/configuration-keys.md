@@ -15,7 +15,7 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 
 | Key | Default | Meaning |
 |---|---|---|
-| `agent` | `codex` on a fresh install | Default agent integration for `init`/`sync` |
+| `agent` | `opencode` | Your default agent: `init`/`sync` without `--agent` and the headless runs (Live search, Ask, Dream, roles) use it; `init` sets it globally when it is not set |
 | `ai.cli` | the default agent's executable | Another executable for the default agent, used by Live search, Ask and conversations (global only; restart the daemon) |
 | `mcp.host` | `127.0.0.1` | Daemon listener address (MCP and web UI) |
 | `mcp.port` | `0` (random free port) | Daemon listener port |

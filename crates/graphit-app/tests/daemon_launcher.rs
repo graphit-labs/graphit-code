@@ -274,10 +274,11 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
         cleanup: Duration::from_secs(3),
     };
     let executable = std::path::Path::new(env!("CARGO_BIN_EXE_graphit"));
-    // Without an agent the daemon would exit at once; the start is refused with the reason.
+    // An agent that is not one would stop the daemon at once; the start is refused instead.
     let store = ConfigStore::global(&installation)?;
-    store.unset(
+    store.set(
         ConfigKey::new("agent")?,
+        serde_json::json!("not-an-agent"),
         Duration::from_secs(5),
         &cancellation,
     )?;
@@ -285,13 +286,15 @@ async fn detached_launcher_authenticates_restarts_stops_and_cleans_failed_startu
     match daemon_launcher::execute(inputs(executable), &request, &ServiceCommand::Start).await {
         Err(Failure::Io(error))
             if error.kind() == io::ErrorKind::InvalidInput
-                && error.to_string().contains("graphit init") => {}
-        Err(error) => return Err(format!("start without an agent: {error}").into()),
-        Ok(outcome) => return Err(format!("start without an agent: {outcome:?}").into()),
+                && error
+                    .to_string()
+                    .contains("graphit config --global set agent") => {}
+        Err(error) => return Err(format!("start with an invalid agent: {error}").into()),
+        Ok(outcome) => return Err(format!("start with an invalid agent: {outcome:?}").into()),
     }
-    store.set(
+    // With no agent configured the daemon starts on OpenCode, its default.
+    store.unset(
         ConfigKey::new("agent")?,
-        serde_json::json!("codex"),
         Duration::from_secs(5),
         &cancellation,
     )?;
