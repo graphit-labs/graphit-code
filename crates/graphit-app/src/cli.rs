@@ -975,6 +975,24 @@ fn dispatch(
             let policy = HubResourcePolicy::resolve(&config)?;
             let cancel = cancellation()?;
             let original = policy.request_context(Instant::now(), &cancel)?;
+            if let graphit_app::foreground_project_control::client::Command::Forget {
+                project,
+                yes,
+            } = &arguments.command
+            {
+                let outcome = graphit_app::project_forget::forget(
+                    &installation,
+                    policy.content().max_input_bytes,
+                    &original,
+                    project,
+                    *yes,
+                )?;
+                let mut output = presentation::stdout();
+                serde_json::to_writer(&mut output, &outcome)?;
+                writeln!(output)?;
+                output.flush()?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
@@ -1711,42 +1729,60 @@ fn dispatch(
                 // A local quality command may run longer than an RPC. Native
                 // notifications get a fresh finite authenticated request.
                 let request = policy.request_context(Instant::now(), &cancellation)?;
-                if records {
-                    runtime.block_on(ensure_source(
-                        &installation,
-                        &variables,
-                        policy.content(),
-                        &request,
-                        None,
-                    ))?;
-                }
-                let mut empty = io::empty();
-                let reader: &mut dyn io::Read = match input.as_mut() {
-                    Some(file) => {
-                        file.rewind()?;
-                        file
+                let hook_event = match &arguments.command {
+                    graphit_app::git_records::Command::Hook { event, .. } => Some(event.clone()),
+                    _ => None,
+                };
+                let result = (|| -> Result<ExitCode, Box<dyn std::error::Error>> {
+                    if records {
+                        runtime.block_on(ensure_source(
+                            &installation,
+                            &variables,
+                            policy.content(),
+                            &request,
+                            None,
+                        ))?;
                     }
-                    None => &mut empty,
-                };
-                let mut stdout = presentation::stdout();
-                let mut stderr = io::stderr();
-                let output: &mut dyn io::Write = if hook.is_some() {
-                    &mut stderr
-                } else {
-                    &mut stdout
-                };
-                let status = runtime.block_on(graphit_app::git_records::run(
-                    arguments,
-                    &project,
-                    &installation,
-                    &policy,
-                    &request,
-                    &config,
-                    reader,
-                    output,
-                ))?;
-                if status != ExitCode::SUCCESS {
-                    return Ok(status);
+                    let mut empty = io::empty();
+                    let reader: &mut dyn io::Read = match input.as_mut() {
+                        Some(file) => {
+                            file.rewind()?;
+                            file
+                        }
+                        None => &mut empty,
+                    };
+                    let mut stdout = presentation::stdout();
+                    let mut stderr = io::stderr();
+                    let output: &mut dyn io::Write = if hook.is_some() {
+                        &mut stderr
+                    } else {
+                        &mut stdout
+                    };
+                    Ok(runtime.block_on(graphit_app::git_records::run(
+                        arguments,
+                        &project,
+                        &installation,
+                        &policy,
+                        &request,
+                        &config,
+                        reader,
+                        output,
+                    ))?)
+                })();
+                match (result, &hook_event) {
+                    (Ok(status), _) if status != ExitCode::SUCCESS => return Ok(status),
+                    (Ok(_), _) => {}
+                    // A record hook reports in one line and lets Git and the configured
+                    // commands go on: Git cannot undo what the hook reports on.
+                    (Err(error), Some(event)) => eprintln!(
+                        "{}",
+                        graphit_app::git_records::hook_failure(
+                            installation.brand().binary_name(),
+                            event,
+                            &error
+                        )
+                    ),
+                    (Err(error), None) => return Err(error),
                 }
             }
             match hook {

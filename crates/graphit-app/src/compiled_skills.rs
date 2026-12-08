@@ -601,6 +601,15 @@ struct SkillPublicationError {
 }
 impl std::fmt::Display for SkillPublicationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.cause.kind() == io::ErrorKind::AlreadyExists {
+            return write!(
+                formatter,
+                "skill {}: {} was edited or not written by Graphit, so it was left as is; move or \
+                 delete it and run the command again",
+                self.module,
+                self.relative.display(),
+            );
+        }
         write!(
             formatter,
             "skill {} publication at {} failed: {}",

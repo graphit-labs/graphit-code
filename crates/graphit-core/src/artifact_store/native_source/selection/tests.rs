@@ -488,3 +488,29 @@ fn dangling_optional_documents_and_unselected_links_do_not_block_real_documents(
         Some(b"guide".as_slice())
     );
 }
+#[test]
+fn linked_worktrees_are_skipped_but_submodules_stay() {
+    let (_temp, scope) = fixture();
+    let root = scope.owner_root();
+    for (directory, gitdir) in [
+        ("wt", "gitdir: /elsewhere/repo/.git/worktrees/wt\n"),
+        ("sub", "gitdir: ../.git/modules/sub\n"),
+    ] {
+        fs::create_dir(root.join(directory)).unwrap();
+        fs::write(root.join(directory).join(".git"), gitdir).unwrap();
+        fs::write(root.join(directory).join("a.md"), b"text").unwrap();
+    }
+    fs::write(root.join("a.md"), b"root").unwrap();
+    let ctx = request();
+    let r = reader(
+        &scope,
+        criteria(Some(Path::new(".")), &[], &[".md"]),
+        limits(),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        documents(&r),
+        vec![PathBuf::from("a.md"), PathBuf::from("sub/a.md")]
+    );
+}

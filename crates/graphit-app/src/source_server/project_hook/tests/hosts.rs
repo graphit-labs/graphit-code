@@ -104,6 +104,13 @@ async fn root_native_hosts_use_the_shared_codec_and_current_project_admission() 
             {
                 assert!(body.contains("note progress on the task and session"));
                 assert!(!body.contains("PROJECT Memory state:"));
+            } else if super::super::short_context(engine, event, false).is_some() {
+                // After a session start that carried the rules, later prompts get a reminder.
+                assert!(
+                    body.contains("rules from session start still apply"),
+                    "{engine}/{event:?}"
+                );
+                assert!(!body.contains("PROJECT Memory state:"));
             } else {
                 assert!(
                     body.contains("PROJECT Memory state: no_corpus."),

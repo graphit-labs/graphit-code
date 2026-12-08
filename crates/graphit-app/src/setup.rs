@@ -18,7 +18,7 @@ pub(crate) struct Arguments {
 
 #[derive(Args)]
 pub(crate) struct InitArguments {
-    /// Agent binding. Uses the configured agent or defaults to Codex.
+    /// Agent binding. Uses the configured agent or defaults to OpenCode.
     #[arg(long)]
     pub agent: Option<NativeBinding>,
     /// Project root to initialize. A dot discovers the current project.

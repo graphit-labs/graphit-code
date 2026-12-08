@@ -42,6 +42,12 @@ pub(super) fn router(
     let limits = tasks.browser_policy();
     let mcp = super::live_mcp::LiveMcpBroker::new();
     let ingress = mcp.router(limits.0, limits.2);
+    // Answer refinements by signed-in users read through the same ingress.
+    let _ = sessions.0.tools.set(super::live_mcp::ToolIngress {
+        mcp: mcp.clone(),
+        address,
+        executable: executable.clone(),
+    });
     Router::new()
         .route("/api/live/sessions", post(create))
         .route("/api/live/sessions/{id}/messages", post(send))

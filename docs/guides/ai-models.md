@@ -68,7 +68,7 @@ graphit ast search "retry on timeout" --mode hybrid
 graphit knowledge search "retry on timeout" --mode semantic
 ```
 
-Modes: `fts` (lexical, no model), `semantic`, `hybrid`. `ast search` defaults to `semantic`;
+Modes: `fts` (lexical, no model), `semantic`, `hybrid`. `ast search` defaults to `hybrid`;
 Knowledge, Memory and Task search default to `fts`. Turn vector work off with
 `graphit config --global set modules.embedding false`.
 

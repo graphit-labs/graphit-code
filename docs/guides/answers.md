@@ -46,8 +46,10 @@ may carry the revision you read: when someone changed the Answer since, the chan
 Select a passage of an Answer (or nothing, for the whole of it) and ask to **correct**,
 **clarify** or **expand** it, or **ask** a question about it. Graphit's default agent (the one
 Live search uses) works on it once, read-only: locally it may look the claims up in the code and
-docs through Graphit's tools, from the selected project's checkout; for signed-in web users it
-works from the Answer alone. It returns a reply and the passage's new text (or, without a
+docs through Graphit's tools, from the selected project's checkout. For a user signed in to the
+web UI through a Broker it reads with the same tools web Live search has (the selected project's
+Knowledge, that user's Answers and search), each call admitted again by the Broker as that user,
+and only while the refinement runs. It returns a reply and the passage's new text (or, without a
 selection, the whole new document); a question may leave the Answer as it is.
 
 The result becomes the Answer's next revision, and the request with its reply joins the Answer's

@@ -89,6 +89,14 @@ impl LiveMcpProxy {
         }
         let url = url::Url::parse(&uri).map_err(|_| invalid())?;
         let parts: Vec<_> = url.path_segments().ok_or_else(invalid)?.collect();
+        // A Live turn's route, or an Answer refinement's.
+        let route = match parts.as_slice() {
+            ["api", "live", "sessions", live, "turns", turn, "mcp"] => {
+                !live.is_empty() && !turn.is_empty()
+            }
+            ["api", "answers", "refine", turn, "mcp"] => !turn.is_empty(),
+            _ => false,
+        };
         if url.scheme() != "http"
             || !url.username().is_empty()
             || url.password().is_some()
@@ -103,12 +111,7 @@ impl LiveMcpProxy {
                         .ok()
                 })
                 .is_some_and(|ip| ip.is_loopback())
-            || parts.len() != 7
-            || parts[..3] != ["api", "live", "sessions"]
-            || parts[3].is_empty()
-            || parts[4] != "turns"
-            || parts[5].is_empty()
-            || parts[6] != "mcp"
+            || !route
         {
             return Err(invalid());
         }
@@ -417,6 +420,10 @@ mod tests {
             "http://127.0.0.1:1234/mcp",
             "http://127.0.0.1:1234/api/live/sessions/s/turns/t/mcp?secret=x",
             "http://127.0.0.1:1234/api/live/sessions/s/turns/t/mcp#private",
+            "http://127.0.0.1:1234/api/live/sessions//turns/t/mcp",
+            "http://127.0.0.1:1234/api/answers/refine//mcp",
+            "http://127.0.0.1:1234/api/answers/refine/t/other",
+            "http://192.0.2.1:1234/api/answers/refine/t/mcp",
         ] {
             let error = proxy(uri).err().expect("endpoint must be rejected");
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
@@ -427,6 +434,8 @@ mod tests {
         proxy("http://127.0.0.1/api/live/sessions/s/turns/t/mcp").unwrap();
         assert!(proxy("http://127.0.0.1:0/api/live/sessions/s/turns/t/mcp").is_err());
         proxy("http://[::1]:1234/api/live/sessions/s/turns/t/mcp").unwrap();
+        // An Answer refinement's route.
+        proxy("http://127.0.0.1:1234/api/answers/refine/t/mcp").unwrap();
     }
     #[tokio::test]
     async fn live_mcp_stdio_eof_drains_every_owner_even_after_an_owner_panics() {

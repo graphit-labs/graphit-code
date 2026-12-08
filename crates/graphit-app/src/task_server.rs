@@ -28,6 +28,8 @@ use std::{
 use tokio::{runtime::Handle, sync::oneshot, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 mod answers;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(crate) use answers::RefineTools;
 pub(crate) mod browser;
 mod git_records;
 pub(crate) mod native_records;

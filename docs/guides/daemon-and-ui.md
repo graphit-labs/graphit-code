@@ -41,6 +41,7 @@ graphit projects list [name]                 # known projects, versions and chec
 graphit projects label-set --project-id <id> --key team --value payments
 graphit projects retire-checkout --project-id <id>     # stop work for this checkout, keep its data
 graphit projects maintain-checkout --project-id <id>   # resume it
+graphit projects forget <name|id> --yes               # delete a project no checkout uses
 ```
 
 Labels group projects for filtering in the UI.

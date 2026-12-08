@@ -101,6 +101,10 @@ struct Shared {
     flows: Mutex<HashMap<String, oneshot::Sender<Callback>>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     jobs: Mutex<JoinSet<()>>,
+    /// The per-user read tools the Live execution router serves, once it is mounted; Answer
+    /// refinements reach them too.
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    tools: std::sync::OnceLock<live_mcp::ToolIngress>,
 }
 /// Trusted configured providers stay fixed until this owner drains and replaces the service.
 #[derive(Clone)]
@@ -162,6 +166,8 @@ impl BrowserAuth {
             flows: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             jobs: Mutex::new(JoinSet::new()),
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            tools: std::sync::OnceLock::new(),
         })))
     }
     /// Only authentication routes. This router never authorizes a PROJECT operation.

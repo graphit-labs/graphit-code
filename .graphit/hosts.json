@@ -1,0 +1,45 @@
+{
+  "records": {
+    ".claude/settings.json#entries:hooks:_session-hook": {
+      "path": ".claude/settings.json",
+      "kind": {
+        "kind": "entries",
+        "json": true,
+        "parent": [
+          "hooks"
+        ],
+        "marker": "_session-hook",
+        "defaults": []
+      },
+      "hash": "4b82380ddce63bcd1966f625a6896a72b11bca4973c4fa7c16f156dfa91010a6",
+      "owners": [
+        "claude"
+      ]
+    },
+    ".mcp.json#key:mcpServers\u001fgraphit": {
+      "path": ".mcp.json",
+      "kind": {
+        "kind": "key",
+        "json": true,
+        "path": [
+          "mcpServers",
+          "graphit"
+        ]
+      },
+      "hash": "60b4bca7e7c268f3264e7177ad1229ed5460d7af739f7132a31dab5e1526910a",
+      "owners": [
+        "claude"
+      ]
+    },
+    "AGENTS.md#block": {
+      "path": "AGENTS.md",
+      "kind": {
+        "kind": "block"
+      },
+      "hash": "016c2de00add1265e7842f1619c3c37720996cd343eac250562c82a3ff241f0c",
+      "owners": [
+        "claude"
+      ]
+    }
+  }
+}

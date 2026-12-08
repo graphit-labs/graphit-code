@@ -2,6 +2,7 @@
 mod ast;
 mod cpu;
 mod expiry;
+mod refine;
 use super::*;
 use crate::{
     browser_auth::live_mcp::{LiveMcpBroker, Registration, RunContext},
@@ -126,9 +127,11 @@ fn run_context<'a>(
         backend,
         original,
         access,
-        live,
-        session: run.0,
-        turn: run.1,
+        served: crate::browser_auth::live_mcp::Served::Live {
+            live,
+            session: run.0,
+            turn: run.1,
+        },
         selected,
         source: None,
         ast: &[],

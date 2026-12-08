@@ -450,9 +450,9 @@ fn transitions(
                         commit: new.clone(),
                     }
                 } else {
-                    GitRecordsTransition::Checkout {
+                    GitRecordsTransition::BranchSwitch {
                         commit: new.clone(),
-                        previous_commit: Some(old.clone()),
+                        previous_commit: old.clone(),
                     }
                 });
             }
@@ -565,7 +565,7 @@ mod transition_tests {
                 );
             } else {
                 assert!(
-                    matches!(mapped.as_slice(), [GitRecordsTransition::Checkout { commit, previous_commit: Some(previous) }] if commit == &head && previous == &old)
+                    matches!(mapped.as_slice(), [GitRecordsTransition::BranchSwitch { commit, previous_commit }] if commit == &head && previous_commit == &old)
                 );
             }
         }

@@ -122,14 +122,15 @@ async fn captured(
 
 pub(super) async fn read(
     context: &CallContext<'_>,
-    stored: &ReadContextsSnapshot,
+    stored: Option<&ReadContextsSnapshot>,
     name: &str,
     input: Value,
 ) -> Result<Value, Error> {
     let (wanted, command) = parse(name, input)?;
-    if !context.has_ast(stored)? || wanted.artifact_type != "ast" {
-        return Err(invalid("selected_context_unavailable"));
-    }
+    let stored = match stored {
+        Some(stored) if context.has_ast(Some(stored))? && wanted.artifact_type == "ast" => stored,
+        _ => return Err(invalid("selected_context_unavailable")),
+    };
     let mut prepared = context
         .ast
         .iter()

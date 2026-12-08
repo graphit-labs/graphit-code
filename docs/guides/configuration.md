@@ -107,9 +107,18 @@ hook file in `.graphit/hooks/` yourself and add the same command. Global command
 an installed hook stops running the global ones until you add them to `.graphit/project.json`.
 
 **Tasks and memory.** A commit records the current task, project memory and shared Answer state;
-checking out a commit or branch restores the matching state; a merge combines independent changes.
-User memory and private Answers are never versioned; a commit made before Answers were enabled
-leaves the shared Answers as they are. If a hook step fails, the commit still exists; retry with:
+checking out a commit restores the matching state; a merge combines independent changes. Each
+branch keeps its own records: switching to a branch brings back its records, including the ones it
+had not committed yet. User memory and private Answers are never versioned; a commit made before
+Answers were enabled leaves the shared Answers as they are.
+
+These hooks print nothing when the records followed Git and never fail the Git command: Git cannot
+undo a commit, checkout or merge from them. When the records could not follow, one line says why
+and what to run, for example:
+
+```text
+graphit: records did not follow this post-checkout: commit 4f2c0d9e1a7b has no record snapshot; `graphit git snapshot` binds the current records to HEAD
+```
 
 ```bash
 graphit git snapshot              # bind the current state to HEAD

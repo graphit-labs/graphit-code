@@ -382,7 +382,7 @@ async fn native_user_mandatory_context_is_current_complete_and_readonly_over_mcp
     let arguments = crate::session_hook_entry::Arguments {
         recipient: crate::session_hook_entry::Recipient::Coordinator,
         engine: graphit_hub::NativeBinding::KiroV3,
-        event: graphit_hub::agents::HookEvent::UserPromptSubmit,
+        event: graphit_hub::agents::HookEvent::SessionStart,
         project_dir: Some(paths.root().to_owned()),
         task_session: None,
         task_ids: Vec::new(),
@@ -425,9 +425,7 @@ async fn native_user_mandatory_context_is_current_complete_and_readonly_over_mcp
     let after = user_list(&source, &cache, &original).await;
     let again = text(
         connection
-            .call_tool(request(
-                json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
-            ))
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap(),
     );
@@ -988,7 +986,7 @@ async fn native_inflight_recipient_eof_preserves_pulse_and_join() {
     let pending = connection
         .send_cancellable_request(
             ClientRequest::CallToolRequest(CallToolRequest::new(request(
-                json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
+                json!({"engine":"kimi","event":"UserPromptSubmit"}),
             ))),
             Default::default(),
         )

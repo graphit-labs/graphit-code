@@ -58,8 +58,17 @@ fn session_patch(input: &SaveInput) -> Result<SessionPatch, TaskStoreError> {
 }
 fn new_task(input: SaveInput) -> Result<NewTask, TaskStoreError> {
     forbid(input.strategy.is_some(), "strategy applies to sessions")?;
-    forbid(input.status.is_some(), "a new task starts open")?;
-    forbid(input.flagged.is_some(), "a new task starts unflagged")?;
+    // Restating the starting state is accepted; another status comes after creation.
+    forbid(
+        input
+            .status
+            .is_some_and(|status| status != TaskStatus::Open),
+        "a new task starts open; save another status after creating it",
+    )?;
+    forbid(
+        input.flagged == Some(true),
+        "a new task starts unflagged; flag it after creating it",
+    )?;
     let set = |update| match update {
         FieldUpdate::Set(value) => value,
         FieldUpdate::Keep => None,
@@ -121,7 +130,12 @@ pub async fn execute_write(
             }
             (None, Some(RecordKind::Session)) => {
                 session_patch(&input)?;
-                forbid(input.status.is_some(), "a new session starts open")?;
+                forbid(
+                    input
+                        .status
+                        .is_some_and(|status| status != TaskStatus::Open),
+                    "a new session starts open; save another status after creating it",
+                )?;
                 let session = Box::pin(NativeTaskStore::create_session(
                     original,
                     admission,

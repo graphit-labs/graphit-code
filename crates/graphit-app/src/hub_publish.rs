@@ -494,21 +494,25 @@ pub(crate) struct PublicationDeliveryFailure {
 }
 impl std::fmt::Display for PublicationDeliveryFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // A failure that explains itself (an unknown provider) leads with its words.
-        if let Some(message) = self
-            .result
-            .structured_content
-            .as_ref()
-            .and_then(|body| body.get("message"))
-            .and_then(serde_json::Value::as_str)
-        {
-            write!(f, "{message}; ")?;
+        // The command already printed the outcome; the error names the cause in one line:
+        // the service's message and the innermost step failure it reported.
+        let body = self.result.structured_content.as_ref();
+        let message = body
+            .and_then(|body| {
+                body.get("message")
+                    .or_else(|| body.get("error")?.get("message"))
+            })
+            .and_then(serde_json::Value::as_str);
+        match (message, body.and_then(step_failure)) {
+            (Some(message), Some(failure)) => write!(f, "{message}: {failure}")?,
+            (Some(message), None) => f.write_str(message)?,
+            (None, Some(failure)) => f.write_str(failure)?,
+            (None, None) => write!(
+                f,
+                "Hub operation delivery failed: {}",
+                serde_json::to_string(&self.result).map_err(|_| std::fmt::Error)?
+            )?,
         }
-        write!(
-            f,
-            "Hub operation delivery failed: {}",
-            serde_json::to_string(&self.result).map_err(|_| std::fmt::Error)?
-        )?;
         if let Some(cause) = &self.guard {
             write!(f, "; request: {cause}")?;
         }
@@ -516,6 +520,17 @@ impl std::fmt::Display for PublicationDeliveryFailure {
             write!(f, "; connection cleanup: {cause}")?;
         }
         Ok(())
+    }
+}
+/// The first `failure` text a step reported, searched depth first through the outcome.
+fn step_failure(value: &serde_json::Value) -> Option<&str> {
+    match value {
+        serde_json::Value::Object(map) => map
+            .get("failure")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| map.values().find_map(step_failure)),
+        serde_json::Value::Array(items) => items.iter().find_map(step_failure),
+        _ => None,
     }
 }
 impl std::error::Error for PublicationDeliveryFailure {
@@ -535,6 +550,37 @@ mod tests {
     use super::*;
     use graphit_core::{brand::Brand, config::ConfigSnapshot, file_lock::Cancellation};
     use std::time::Instant;
+    #[test]
+    fn delivery_failure_names_the_step_cause_in_one_line() {
+        let failure = |body| PublicationDeliveryFailure {
+            lifecycle_failure: None,
+            result: crate::mcp_output::typed_error(body),
+            cleanup: None,
+            guard: None,
+        };
+        // The sync outcome nests the step failure; the error leads with it, not the outcome.
+        let nested = failure(serde_json::json!({"error":{
+            "code":"file_installation_failed","message":"file installation failed",
+            "outcome":{"status":"error","steps":{"native":{"roles_skills":{
+                "roles":[{"name":"graphit-scout"}],
+                "failure":".claude/agents/graphit-scout.md was edited or not written by Graphit"
+            }}}}
+        }}));
+        assert_eq!(
+            nested.to_string(),
+            "file installation failed: .claude/agents/graphit-scout.md was edited or not written \
+             by Graphit"
+        );
+        let message = failure(serde_json::json!({"message":"unknown provider"}));
+        assert_eq!(message.to_string(), "unknown provider");
+        // An outcome with nothing to name keeps the full result.
+        let opaque = failure(serde_json::json!({"status":"uncertain"}));
+        assert!(
+            opaque
+                .to_string()
+                .starts_with("Hub operation delivery failed: ")
+        );
+    }
     #[test]
     fn publication_preflight_keeps_literal_artifact_version_and_native_project_selection() {
         let brand = Brand::default();

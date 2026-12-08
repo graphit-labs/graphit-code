@@ -67,7 +67,7 @@ Graphit's own installation directory), never an agent's home configuration such 
 
 | Command | Does |
 |---|---|
-| `ast search <query> [--mode fts\|semantic\|hybrid\|vector] [--limit N]` | ranked search (default `semantic`) |
+| `ast search <query> [--mode fts\|semantic\|hybrid\|vector] [--limit N]` | ranked search (default `hybrid`) |
 | `ast query <cypher> [--param NAME=JSON] [--param-string NAME=TEXT]` | read-only Cypher |
 | `ast schema [--sample]` | labels and relationships, optionally with example rows |
 | `ast neighborhood <key> --label L [--relationship R] [--direction outgoing\|incoming] [--limit N] [--cursor C]` | an entity's neighbours |
@@ -179,6 +179,7 @@ artifacts the active Broker requires. A `--provider` that is not configured is r
 | `projects list [query]` | known projects, versions and checkouts |
 | `projects label-set\|label-unset --project-id ID --key K [--value V]` | label projects |
 | `projects maintain-checkout\|retire-checkout --project-id ID` | resume or stop work for a checkout |
+| `projects forget <id\|name> --yes` | delete a project no checkout uses: its list entry and its local Memory, Task, Answers and index |
 | `git install\|sync\|remove` | register Git hooks |
 | `git snapshot`, `git restore [<commit>]` | retry a task/memory/shared-Answer snapshot or restore |
 | `hook run <name>.<event>.md [args…]` | run a `.md` Git hook of this project (a file in `.graphit/hooks/`, by name) with the default agent, read-only; exits 0 only when the agent's `GRAPHIT_HOOK_RESULT` line says `pass` ([agent hooks](../guides/hub.md#agent-hooks-md)) |

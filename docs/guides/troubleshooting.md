@@ -97,7 +97,10 @@ are used.
 ## Git hooks
 
 - Hooks need Git 2.54 or newer.
-- A failing `post-commit` step does not undo the commit: fix it, then `graphit git snapshot`.
+- The record hooks stay silent when the records followed Git and never fail `git commit`,
+  `git checkout` or `git merge`; when they could not follow, one line on stderr names the cause and
+  the command to run.
+- After a failed `post-commit` step: `graphit git snapshot`.
 - After a failed checkout restore: `graphit git restore`.
 - New events in `githooks` need `graphit git sync`.
 

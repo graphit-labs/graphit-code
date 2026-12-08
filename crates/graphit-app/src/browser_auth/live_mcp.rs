@@ -1,10 +1,15 @@
 //! A per-run queue, not an authority cache. Auth/IO borrow the original run job.
+//!
+//! A run is a Live turn or an Answer refinement by a signed-in Web user: the agent reaches
+//! the read tools through `graphit mcp --live-user`, and each call is admitted again as the
+//! user who owns the run.
 use super::{BrowserAuth, Session};
 use crate::{
     knowledge_live::{
-        Access, LiveSessionService, ReadContexts, SendRequest, Session as LiveSession,
+        Access, LiveSessionService, ProjectSelection, ReadContexts, SendRequest,
+        Session as LiveSession,
     },
-    live_agent_tools::{self, CallContext, SelectedContext},
+    live_agent_tools::{self, CallContext, Run, SelectedContext},
     reference_explorer::Resources,
 };
 use axum::{
@@ -46,11 +51,37 @@ pub(crate) const BEARER_ENV: &str = "GRAPHIT_LIVE_MCP_BEARER";
 pub(crate) const SESSION_ENV: &str = "GRAPHIT_LIVE_WEB_SESSION";
 const SESSION_HEADER: &str = "x-graphit-live-web-session";
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum Kind {
+    Live,
+    Refine,
+}
+/// One run of one Web session: a Live session's turn, or a refinement's turn (`live` empty).
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct Key {
     web: String,
+    kind: Kind,
     live: String,
     turn: String,
+}
+/// What a route serves.
+enum Bound {
+    Live {
+        session: Box<LiveSession>,
+        read_contexts: ReadContexts,
+    },
+    /// The project whose Knowledge the refinement reads.
+    Refine { project: ProjectSelection },
+}
+/// The live services a running route reads with; the route itself holds what it serves.
+#[derive(Clone, Copy)]
+pub(crate) enum Served<'a> {
+    Live {
+        live: &'a LiveSessionService,
+        session: &'a LiveSession,
+        turn: &'a SendRequest,
+    },
+    Refine,
 }
 #[derive(Default)]
 struct Routing {
@@ -58,6 +89,14 @@ struct Routing {
 }
 #[derive(Clone, Default)]
 pub(crate) struct LiveMcpBroker(Arc<Routing>);
+/// Where a run's agent reaches its read tools: this broker, served at the daemon's loopback
+/// `address`, through `executable`'s `mcp --live-user`.
+#[derive(Clone)]
+pub(crate) struct ToolIngress {
+    pub mcp: LiveMcpBroker,
+    pub address: SocketAddr,
+    pub executable: std::path::PathBuf,
+}
 
 enum Operation {
     List,
@@ -72,8 +111,7 @@ struct Message {
 struct Route {
     key: Key,
     entry: Arc<Session>,
-    session: LiveSession,
-    read_contexts: ReadContexts,
+    bound: Bound,
     issuer: String,
     subject: String,
     provider_revision: u64,
@@ -107,14 +145,23 @@ pub(super) struct Registration<'a> {
     pub principal: &'a Principal,
     pub original: &'a RequestContext<'a>,
 }
+/// The browser parent's registration of one Answer refinement by its signed-in user.
+pub(super) struct RefineRegistration<'a> {
+    pub sessions: &'a BrowserAuth,
+    pub web_session: &'a str,
+    pub entry: Arc<Session>,
+    /// The refinement's turn id, unique per user.
+    pub turn: &'a str,
+    pub project: &'a ProjectSelection,
+    pub principal: &'a Principal,
+    pub original: &'a RequestContext<'a>,
+}
 pub(crate) struct RunContext<'a> {
     pub resources: &'a Resources<'a>,
     pub backend: &'a graphit_auth::broker::project_access::BrokerProjectAccess,
     pub original: &'a RequestContext<'a>,
     pub access: &'a Access<'a>,
-    pub live: &'a LiveSessionService,
-    pub session: &'a LiveSession,
-    pub turn: &'a SendRequest,
+    pub served: Served<'a>,
     pub selected: &'a [SelectedContext<'a>],
     pub source: Option<&'a crate::source_server::SourceServer>,
     pub ast: &'a [crate::live_agent_ast::AstSelection<'a>],
@@ -165,15 +212,38 @@ async fn current_entry(
     }
     entry_check(entry, original)
 }
+fn same_session(bound: &LiveSession, session: &LiveSession) -> bool {
+    bound.id == session.id
+        && bound.cursor.generation == session.cursor.generation
+        && bound.project == session.project
+        && bound.binding == session.binding
+        && bound.agent == session.agent
+        && bound.artifacts == session.artifacts
+        && bound.model == session.model
+}
 impl Route {
-    fn same_session(&self, session: &LiveSession) -> bool {
-        self.session.id == session.id
-            && self.session.cursor.generation == session.cursor.generation
-            && self.session.project == session.project
-            && self.session.binding == session.binding
-            && self.session.agent == session.agent
-            && self.session.artifacts == session.artifacts
-            && self.session.model == session.model
+    /// The tools' view of this run, when `served` is the run this route was registered for.
+    fn run<'a>(&'a self, served: Served<'a>) -> Option<Run<'a>> {
+        match (&self.bound, served) {
+            (
+                Bound::Live {
+                    session: bound,
+                    read_contexts,
+                },
+                Served::Live {
+                    live,
+                    session,
+                    turn,
+                },
+            ) if same_session(bound, session) && turn.turn_id == self.key.turn => Some(Run::Live {
+                live,
+                session,
+                read_contexts,
+                turn,
+            }),
+            (Bound::Refine { project }, Served::Refine) => Some(Run::Refine { project }),
+            _ => None,
+        }
     }
     /// A Live MCP call is served only for the Web user who owns the run.
     fn owner(&self, identity: &BrokerIdentity) -> io::Result<()> {
@@ -215,64 +285,117 @@ impl LiveMcpBroker {
     pub(super) async fn begin_run(&self, input: Registration<'_>) -> io::Result<OwnedRunRoute> {
         let key = Key {
             web: input.web_session.to_owned(),
+            kind: Kind::Live,
             live: input.session.id.clone(),
             turn: input.turn.turn_id.clone(),
         };
-        let limits = input.original.content_limits();
-        for value in [&key.web, &key.live, &key.turn] {
+        let bound = Bound::Live {
+            session: Box::new(input.session.clone()),
+            read_contexts: input.read_contexts.clone(),
+        };
+        self.begin(
+            key,
+            bound,
+            input.sessions,
+            input.entry,
+            input.principal,
+            input.original,
+        )
+        .await
+    }
+    /// Register an Answer refinement's route; its tools read `project`'s Knowledge and the
+    /// user's Answers.
+    pub(super) async fn begin_refine(
+        &self,
+        input: RefineRegistration<'_>,
+    ) -> io::Result<OwnedRunRoute> {
+        let key = Key {
+            web: input.web_session.to_owned(),
+            kind: Kind::Refine,
+            live: String::new(),
+            turn: input.turn.to_owned(),
+        };
+        let bound = Bound::Refine {
+            project: input.project.clone(),
+        };
+        self.begin(
+            key,
+            bound,
+            input.sessions,
+            input.entry,
+            input.principal,
+            input.original,
+        )
+        .await
+    }
+    async fn begin(
+        &self,
+        key: Key,
+        bound: Bound,
+        sessions: &BrowserAuth,
+        entry: Arc<Session>,
+        principal: &Principal,
+        original: &RequestContext<'_>,
+    ) -> io::Result<OwnedRunRoute> {
+        let limits = original.content_limits();
+        let live = (key.kind == Kind::Live).then_some(&key.live);
+        for value in [Some(&key.web), live, Some(&key.turn)]
+            .into_iter()
+            .flatten()
+        {
             if value.is_empty() || value.len() > limits.max_scalar_bytes || value.contains('\0') {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
         }
-        current_entry(
-            input.sessions,
-            &key,
-            &input.entry,
-            input.original.snapshot(),
-        )
-        .await?;
-        let owner = input.principal.identity().ok_or_else(denied)?;
+        current_entry(sessions, &key, &entry, original.snapshot()).await?;
+        let owner = principal.identity().ok_or_else(denied)?;
         let issuer = owner.issuer.clone();
         let subject = owner.subject.clone();
         let provider_revision = owner.provider_revision;
         let (send, receive) = mpsc::channel(1);
         let route = Arc::new(Route {
             key,
-            entry: input.entry,
-            session: input.session.clone(),
-            read_contexts: input.read_contexts.clone(),
+            entry,
+            bound,
             issuer,
             subject,
             provider_revision,
-            original: Arc::clone(input.original.snapshot()),
+            original: Arc::clone(original.snapshot()),
             send,
             stop: CancellationToken::new(),
             broker: Arc::downgrade(&self.0),
         });
         Ok(OwnedRunRoute {
             route,
-            sessions: input.sessions.clone(),
+            sessions: sessions.clone(),
             receive,
         })
     }
     pub(crate) fn router(&self, limits: ContentLimits, stop: CancellationToken) -> Router {
-        let factory = Forwarder {
-            broker: self.clone(),
-            limits,
+        let service = |kind| {
+            let factory = Forwarder {
+                broker: self.clone(),
+                limits,
+                kind,
+            };
+            let mut config = StreamableHttpServerConfig::default();
+            // The bridge owns no MCP session authority or replay cache.
+            config.legacy_session_mode = false;
+            config.json_response = true;
+            config.max_request_body_bytes = limits.max_input_bytes;
+            config.cancellation_token = stop.clone();
+            StreamableHttpService::new(
+                move || Ok(factory.clone()),
+                Arc::new(LocalSessionManager::default()),
+                config,
+            )
         };
-        let mut config = StreamableHttpServerConfig::default();
-        // The bridge owns no MCP session authority or replay cache.
-        config.legacy_session_mode = false;
-        config.json_response = true;
-        config.max_request_body_bytes = limits.max_input_bytes;
-        config.cancellation_token = stop;
-        let service = StreamableHttpService::new(
-            move || Ok(factory.clone()),
-            Arc::new(LocalSessionManager::default()),
-            config,
-        );
         Router::new()
-            .route_service("/api/live/sessions/{id}/turns/{turn}/mcp", service)
+            .route_service(
+                "/api/live/sessions/{id}/turns/{turn}/mcp",
+                service(Kind::Live),
+            )
+            .route_service("/api/answers/refine/{turn_id}/mcp", service(Kind::Refine))
             .layer(axum::middleware::map_response(
                 super::private_response_async,
             ))
@@ -321,17 +444,16 @@ impl OwnedRunRoute {
         }
         let mut url = url::Url::parse(&format!("http://{address}/"))
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let key = &self.route.key;
+        let path: &[&str] = match key.kind {
+            Kind::Live => &[
+                "api", "live", "sessions", &key.live, "turns", &key.turn, "mcp",
+            ],
+            Kind::Refine => &["api", "answers", "refine", &key.turn, "mcp"],
+        };
         url.path_segments_mut()
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?
-            .extend([
-                "api",
-                "live",
-                "sessions",
-                &self.route.key.live,
-                "turns",
-                &self.route.key.turn,
-                "mcp",
-            ]);
+            .extend(path);
         let private = Zeroizing::new(vec![
             url.to_string(),
             owner.bearer_for_broker().to_owned(),
@@ -356,20 +478,29 @@ impl OwnedRunRoute {
     }
     /// Poll this future independently alongside run_turn, then retain the native join.
     pub(crate) async fn serve(&mut self, input: RunContext<'_>) -> io::Result<()> {
-        if !self.route.same_session(input.session) || input.turn.turn_id != self.route.key.turn {
+        if self.route.run(input.served).is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let stored = input
-            .live
-            .read_contexts(
-                input.access,
-                &input.session.id,
-                &input.session.cursor.generation,
-            )
-            .map_err(|error| io::Error::from(error.kind()))?;
-        if !self.route.same_session(&stored.session) || stored.contexts != self.route.read_contexts
+        if let (
+            Served::Live {
+                live,
+                session,
+                turn,
+            },
+            Bound::Live { read_contexts, .. },
+        ) = (input.served, &self.route.bound)
         {
-            return Err(io::ErrorKind::InvalidInput.into());
+            let stored = live
+                .read_contexts(input.access, &session.id, &session.cursor.generation)
+                .map_err(|error| io::Error::from(error.kind()))?;
+            let current = Served::Live {
+                live,
+                session: &stored.session,
+                turn,
+            };
+            if self.route.run(current).is_none() || &stored.contexts != read_contexts {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
         }
         let deadline = input.original.snapshot().required_deadline()?;
         loop {
@@ -464,16 +595,17 @@ impl OwnedRunRoute {
         authorize(&principal, Permission::ReadUser).map_err(refused)?;
         authorize(&principal, Permission::Read(Module::Knowledge)).map_err(refused)?;
         let access = Access::user(&principal, input.original)?;
+        let run = self
+            .route
+            .run(input.served)
+            .ok_or(io::ErrorKind::InvalidInput)?;
         let context = CallContext {
             resources: input.resources,
             backend: input.backend,
             principal: &principal,
             original: input.original,
             access: &access,
-            live: input.live,
-            session: input.session,
-            read_contexts: &self.route.read_contexts,
-            turn: input.turn,
+            run,
             selected: input.selected,
             source: input.source,
             ast: input.ast,
@@ -574,16 +706,20 @@ impl LiveMcpLaunch<'_> {
 struct Forwarder {
     broker: LiveMcpBroker,
     limits: ContentLimits,
+    kind: Kind,
 }
 impl Forwarder {
     async fn forward(&self, operation: Operation, context: Incoming<RoleServer>) -> CallToolResult {
         let work=async {
             let mut parts=context.extensions.get::<Parts>().cloned().ok_or_else(denied)?;
             if parts.uri.query().is_some(){return Err(denied());}
-            let Path((live,turn))=Path::<(String,String)>::from_request_parts(&mut parts,&()).await.map_err(|_|denied())?;
+            let (live,turn)=match self.kind {
+                Kind::Live=>Path::<(String,String)>::from_request_parts(&mut parts,&()).await.map_err(|_|denied())?.0,
+                Kind::Refine=>(String::new(),Path::<String>::from_request_parts(&mut parts,&()).await.map_err(|_|denied())?.0),
+            };
             let web=parts.headers.get(SESSION_HEADER).and_then(|v|v.to_str().ok()).filter(|s|!s.is_empty()&&s.len()<=self.limits.max_scalar_bytes).ok_or_else(denied)?.to_owned();
             let bearer=Zeroizing::new(parts.headers.get(header::AUTHORIZATION).and_then(|v|v.to_str().ok()).and_then(|s|s.strip_prefix("Bearer ")).filter(|s|!s.is_empty()&&s.len()<=self.limits.max_input_bytes).ok_or_else(denied)?.to_owned());
-            let route=self.broker.0.runs.lock().map_err(|_|io::Error::other("Live MCP routing lock"))?.get(&Key {web,live,turn}).cloned().ok_or_else(denied)?;
+            let route=self.broker.0.runs.lock().map_err(|_|io::Error::other("Live MCP routing lock"))?.get(&Key {web,kind:self.kind,live,turn}).cloned().ok_or_else(denied)?;
             route.original.check()?;
             if route.stop.is_cancelled() {return Err(io::ErrorKind::BrokenPipe.into());}
             let deadline=route.original.required_deadline()?;

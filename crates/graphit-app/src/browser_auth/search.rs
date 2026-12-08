@@ -62,7 +62,7 @@ async fn search(
         return Failure::Invalid.into_response();
     };
     let work = async {
-        let (web, _) = super::answer::caller(
+        let (web, _, _) = super::answer::caller(
             &routes.sessions,
             &routes.tasks,
             jar,

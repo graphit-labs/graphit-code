@@ -4,6 +4,13 @@ use crate::foreground_answers::{self as answers, Admission, Env, Failure, Query,
 use graphit_auth::broker::project_access::BrokerProjectAccess;
 use graphit_records::answer_store::model::AnswerOrigin;
 
+/// Serves a signed-in Web user's read tools to an Answer refinement in the given project.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(crate) type RefineTools = Box<
+    dyn FnOnce(crate::knowledge_live::ProjectSelection) -> Box<dyn crate::answer_refine::ToolBridge>
+        + Send,
+>;
+
 /// The selected project instance, when the request names one or uses the current project.
 struct Selected {
     paths: ProjectPaths,
@@ -232,12 +239,15 @@ impl TaskServer {
     }
 
     /// Start, or rejoin, one Answer refinement by a signed-in Web user; the Broker decides
-    /// project access. The agent runs without tools on the Answer in its job text.
+    /// project access. With `tools`, the agent reads the selected project's Knowledge and the
+    /// user's Answers as that user; without them, or without a project, it works from the
+    /// Answer in its job text.
     pub(crate) async fn broker_refine(
         &self,
         arguments: Arguments,
         web: &Principal,
         backend: &BrokerProjectAccess,
+        tools: Option<RefineTools>,
         original: &RequestContext<'_>,
     ) -> Result<Arc<crate::answer_refine::Job>, Failure> {
         let request = crate::answer_refine::Request::parse(arguments.input)?;
@@ -245,6 +255,19 @@ impl TaskServer {
             self.answer_project(&arguments.selection, true)?
         } else {
             None
+        };
+        // A USER Answer is read with the project the request names, or the current one.
+        let read = match &selected {
+            Some(selected) => Some(crate::knowledge_live::ProjectSelection {
+                project_id: selected.id.to_string(),
+                project_version: selected.version.version().to_owned(),
+            }),
+            None => self
+                .answer_project(&arguments.selection, false)?
+                .map(|selected| crate::knowledge_live::ProjectSelection {
+                    project_id: selected.id.to_string(),
+                    project_version: selected.version.version().to_owned(),
+                }),
         };
         let project = selected
             .as_ref()
@@ -260,8 +283,11 @@ impl TaskServer {
             backend,
             project,
         };
-        let launch = crate::answer_refine::Launch::isolated()
-            .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
+        let launch = match tools.zip(read) {
+            Some((tools, project)) => crate::answer_refine::Launch::bridged(tools(project)),
+            None => crate::answer_refine::Launch::isolated(),
+        }
+        .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
         self.refine(request, &admission, selected, launch, original)
             .await
     }

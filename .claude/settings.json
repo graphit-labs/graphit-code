@@ -1,0 +1,52 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine claude --event SessionStart --project-dir .",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine claude --event UserPromptSubmit --project-dir .",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine claude --event Stop --project-dir .",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphit _session-hook --engine claude --event SessionEnd --project-dir .",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

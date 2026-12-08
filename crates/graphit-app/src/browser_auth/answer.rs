@@ -32,7 +32,8 @@ pub(super) fn router(
         })
 }
 
-/// The signed-in user of this request, under `readonly` origin rules.
+/// The signed-in user of this request, under `readonly` origin rules, with the Web session's
+/// id and entry.
 pub(super) async fn caller(
     sessions: &BrowserAuth,
     tasks: &TaskServer,
@@ -40,7 +41,7 @@ pub(super) async fn caller(
     headers: &HeaderMap,
     readonly: bool,
     original: &RequestContext<'_>,
-) -> Result<(graphit_auth::Principal, Arc<Session>), Box<Response>> {
+) -> Result<(graphit_auth::Principal, String, Arc<Session>), Box<Response>> {
     let shared = &sessions.0;
     super::live::origin(shared, headers, readonly)
         .map_err(|error| Box::new(error.into_response()))?;
@@ -55,7 +56,7 @@ pub(super) async fn caller(
         .principal(&entry, tasks.issuer(), original.snapshot())
         .await
     {
-        Ok(principal) => Ok((principal, entry)),
+        Ok(principal) => Ok((principal, id, entry)),
         Err(error) if session::invalidates(&error) => {
             shared.invalidate(&id, &entry).await;
             Err(Box::new((shared.clear(jar, false), error).into_response()))
@@ -100,7 +101,7 @@ async fn refine(
     };
     let stop = routes.tasks.browser_policy().2;
     let work = async {
-        let (web, _) = caller(
+        let (web, web_session, entry) = caller(
             &routes.sessions,
             &routes.tasks,
             jar,
@@ -109,9 +110,25 @@ async fn refine(
             &original,
         )
         .await?;
+        // With Web Live mounted, the agent reads through the user's own tools.
+        let tools = routes.sessions.0.tools.get().map(|ingress| {
+            let bridge = RefineTools {
+                ingress: ingress.clone(),
+                sessions: routes.sessions.clone(),
+                tasks: routes.tasks.clone(),
+                backend: Arc::clone(&routes.backend),
+                web_session,
+                entry,
+                principal: web.clone(),
+            };
+            Box::new(move |project| {
+                Box::new(RefinementTools { bridge, project })
+                    as Box<dyn crate::answer_refine::ToolBridge>
+            }) as crate::task_server::RefineTools
+        });
         let job = routes
             .tasks
-            .broker_refine(arguments, &web, &routes.backend, &original)
+            .broker_refine(arguments, &web, &routes.backend, tools, &original)
             .await
             .map_err(|error| Box::new(error.into_response()))?;
         Ok::<_, Box<Response>>(crate::answer_refine::accepted(&job))
@@ -142,7 +159,7 @@ async fn events(
         Ok(original) => original,
         Err(response) => return *response,
     };
-    let (web, entry) = match caller(
+    let (web, _, entry) = match caller(
         &routes.sessions,
         &routes.tasks,
         jar,
@@ -185,5 +202,109 @@ struct CancelOnDrop(Cancellation);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
+    }
+}
+
+/// What an Answer refinement needs to serve the signed-in user's read tools.
+struct RefineTools {
+    ingress: super::live_mcp::ToolIngress,
+    sessions: BrowserAuth,
+    tasks: TaskServer,
+    backend: Arc<BrokerProjectAccess>,
+    web_session: String,
+    entry: Arc<Session>,
+    principal: graphit_auth::Principal,
+}
+/// One refinement's tools: `project`'s Knowledge and the user's Answers.
+struct RefinementTools {
+    bridge: RefineTools,
+    project: crate::knowledge_live::ProjectSelection,
+}
+impl crate::answer_refine::ToolBridge for RefinementTools {
+    fn run<'a>(
+        self: Box<Self>,
+        turn: String,
+        cancel: Cancellation,
+        deadline: Instant,
+        agent: crate::answer_refine::AgentRun<'a>,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<graphit_ai::agent::Outcome, graphit_ai::agent::Error>,
+    > {
+        use super::live_mcp::{RefineRegistration, RunContext, Served};
+        use graphit_ai::agent::Error;
+        Box::pin(async move {
+            let Self { bridge, project } = *self;
+            let failed = |error: io::Error| Error::Spawn(error);
+            let (limits, ..) = bridge.tasks.browser_policy();
+            let original = RequestContext::new(limits, &cancel, deadline)
+                .map_err(|_| failed(io::ErrorKind::InvalidInput.into()))?;
+            let mut route = bridge
+                .ingress
+                .mcp
+                .begin_refine(RefineRegistration {
+                    sessions: &bridge.sessions,
+                    web_session: &bridge.web_session,
+                    entry: Arc::clone(&bridge.entry),
+                    turn: &turn,
+                    project: &project,
+                    principal: &bridge.principal,
+                    original: &original,
+                })
+                .await
+                .map_err(failed)?;
+            let (installation, _, _) = bridge
+                .tasks
+                .live_configuration(None, original.snapshot())
+                .map_err(failed)?;
+            let launch = route
+                .launch(
+                    &bridge.principal,
+                    &original,
+                    bridge.ingress.address,
+                    &installation,
+                    &bridge.ingress.executable,
+                )
+                .map_err(failed)?;
+            let (server, environment) = launch.prepare(original.snapshot(), &[]).map_err(failed)?;
+            let snapshot = bridge
+                .tasks
+                .record_snapshot()
+                .map_err(|_| failed(io::ErrorKind::NotFound.into()))?;
+            let resources = bridge.tasks.record_resources(&snapshot);
+            let access = crate::knowledge_live::Access::user(&bridge.principal, &original)
+                .map_err(failed)?;
+            let model = bridge.tasks.memory_model().ok().flatten();
+            let allowed = || true;
+            let finish = route.stop_handle();
+            let serving = route.serve(RunContext {
+                resources: &resources,
+                backend: &bridge.backend,
+                original: &original,
+                access: &access,
+                served: Served::Refine,
+                selected: &[],
+                source: None,
+                ast: &[],
+                model: model.as_ref(),
+                allowed: &allowed,
+            });
+            let running = agent(server, environment);
+            tokio::pin!(serving, running);
+            tokio::select! {
+                outcome = &mut running => {
+                    finish.stop();
+                    let _ = serving.await;
+                    outcome
+                }
+                served = &mut serving => {
+                    // The tools ended first (the session ended or the service stops).
+                    cancel.cancel();
+                    let outcome = running.await;
+                    served.map_err(failed)?;
+                    outcome
+                }
+            }
+        })
     }
 }

@@ -19,7 +19,7 @@ graphit ast search "payment retry" --mode fts
 graphit ast search "where do we validate tokens" --mode hybrid --limit 10
 ```
 
-Modes: `fts` (lexical, no model), `semantic` (default), `hybrid` and `vector`; all but `fts` need
+Modes: `fts` (lexical, no model), `semantic`, `hybrid` (default) and `vector`; all but `fts` need
 an [embedding model](ai-models.md). Results give each entity's key, label, name, file and line.
 
 ## Query the graph

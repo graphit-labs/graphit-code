@@ -23,9 +23,11 @@ pub(crate) struct Context<'a> {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mode {
     Fts,
-    #[default]
     Semantic,
     Vector,
+    /// Default: lexical and vector ranks fused, so an exact identifier ranks first while a
+    /// description still finds code by meaning.
+    #[default]
     Hybrid,
 }
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]

@@ -97,8 +97,13 @@ See [AI models](ai-models.md) and [Daemon and web UI](daemon-and-ui.md).
 ```bash
 graphit remove --agent codex   # withdraw one agent's integration
 graphit remove                 # remove the project integration and .graphit/project.json
+graphit projects forget NAME --yes  # delete a removed project's local records and index
 graphit uninstall              # stop the daemon, remove the installation and its local data
 ```
+
+`remove` keeps the project's Memory, Task, Answers and index, so `init` in the same directory picks
+them up again. `projects forget` deletes them for a project no checkout uses any more (as `projects
+list` shows, with no directory); records a Broker keeps are not touched.
 
 `uninstall` leaves your repositories alone. A binary installed by a package manager or built from
 source stays in place.

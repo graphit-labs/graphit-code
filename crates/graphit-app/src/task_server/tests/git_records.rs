@@ -873,17 +873,17 @@ async fn git_records_initial_worktree_hook_preserves_pending_main_and_detached_r
         format!("git:{commit}")
     );
     assert_rewrite_records(&server, &raw, &records, &[1]).await;
-    // An ordinary checkout still refuses to overwrite this version's work.
-    let blocked = event(
+    // A branch switch keeps the entered version's uncommitted records: they are its own work.
+    let kept = event(
         &http,
         &base,
         &worktree,
         &raw,
         json!({"kind":"checkout", "old":commit, "new":commit, "branch":true}),
-        reqwest::StatusCode::CONFLICT,
+        reqwest::StatusCode::OK,
     )
     .await;
-    assert_eq!(blocked["state"], "blocked");
+    assert_ne!(kept["state"], "blocked", "{kept}");
     assert_rewrite_records(&server, &raw, &records, &[1]).await;
     event(
         &http,

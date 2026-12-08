@@ -9,8 +9,8 @@ pub(crate) use ast::is_tool as is_ast_tool;
 use crate::{
     foreground_knowledge,
     knowledge_live::{
-        Access, ArtifactSelection, LiveError, LiveSessionService, ReadContexts,
-        ReadContextsSnapshot, Session, SessionState,
+        Access, ArtifactSelection, LiveError, LiveSessionService, ProjectSelection, ReadContexts,
+        ReadContextsSnapshot, SendRequest, Session, SessionState,
     },
     live_agent_read::{self, Command, Output, ReadContext},
     reference_explorer::{self, Resources, SourceKey},
@@ -37,6 +37,41 @@ pub(crate) struct SelectedContext<'a> {
     pub source: &'a SourceKey,
 }
 
+/// The agent run the tools serve.
+#[derive(Clone, Copy)]
+pub(crate) enum Run<'a> {
+    /// A Live turn: served while its session runs this turn with the same selections.
+    Live {
+        live: &'a LiveSessionService,
+        session: &'a Session,
+        read_contexts: &'a ReadContexts,
+        turn: &'a SendRequest,
+    },
+    /// An Answer refinement: the project's own Knowledge and the user's Answers, without
+    /// selected contexts; served while the refinement runs.
+    Refine { project: &'a ProjectSelection },
+}
+impl<'a> Run<'a> {
+    pub(crate) const fn project(&self) -> &'a ProjectSelection {
+        match self {
+            Self::Live { session, .. } => &session.project,
+            Self::Refine { project } => project,
+        }
+    }
+    pub(crate) fn artifacts(&self) -> &'a [ArtifactSelection] {
+        match self {
+            Self::Live { session, .. } => &session.artifacts,
+            Self::Refine { .. } => &[],
+        }
+    }
+    pub(crate) const fn live(&self) -> Option<&'a LiveSessionService> {
+        match self {
+            Self::Live { live, .. } => Some(live),
+            Self::Refine { .. } => None,
+        }
+    }
+}
+
 pub(crate) struct CallContext<'a> {
     pub resources: &'a Resources<'a>,
     pub backend: &'a graphit_auth::broker::project_access::BrokerProjectAccess,
@@ -44,10 +79,7 @@ pub(crate) struct CallContext<'a> {
     pub principal: &'a graphit_auth::Principal,
     pub original: &'a RequestContext<'a>,
     pub access: &'a Access<'a>,
-    pub live: &'a LiveSessionService,
-    pub session: &'a Session,
-    pub read_contexts: &'a ReadContexts,
-    pub turn: &'a crate::knowledge_live::SendRequest,
+    pub run: Run<'a>,
     pub selected: &'a [SelectedContext<'a>],
     pub source: Option<&'a crate::source_server::SourceServer>,
     pub ast: &'a [crate::live_agent_ast::AstSelection<'a>],
@@ -162,7 +194,7 @@ pub(crate) fn catalog_from_tools(tools: &[Tool]) -> Option<Vec<Tool>> {
 
 pub(crate) fn list(context: CallContext<'_>) -> Result<CallToolResult, Error> {
     let stored = context.check()?;
-    let tools = tools(context.has_ast(&stored)?);
+    let tools = tools(context.has_ast(stored.as_ref())?);
     let bytes = crate::task_server::browser::codec::encode_response(
         &json!({"tools":tools}),
         context.resources.policy.content.max_output_bytes,
@@ -196,35 +228,53 @@ impl CallContext<'_> {
         }
         Ok(())
     }
-    fn check(&self) -> Result<ReadContextsSnapshot, Error> {
+    /// The Live session's stored contexts, still those of this turn (`None` for a refinement).
+    fn check(&self) -> Result<Option<ReadContextsSnapshot>, Error> {
         self.check_io()?;
-        let stored = self
-            .live
-            .read_contexts(
-                self.access,
-                &self.session.id,
-                &self.session.cursor.generation,
-            )
+        let Run::Live {
+            live,
+            session,
+            read_contexts,
+            turn,
+        } = self.run
+        else {
+            return Ok(None);
+        };
+        let stored = live
+            .read_contexts(self.access, &session.id, &session.cursor.generation)
             .map_err(Error::Live)?;
         let actual = &stored.session;
-        if stored.last_prompt.as_deref() != Some(self.turn.turn_id.as_str())
-            || actual.cursor.generation != self.session.cursor.generation
+        if stored.last_prompt.as_deref() != Some(turn.turn_id.as_str())
+            || actual.cursor.generation != session.cursor.generation
             || actual.state != SessionState::Running
-            || actual.project != self.session.project
-            || actual.binding != self.session.binding
-            || actual.agent != self.session.agent
-            || actual.artifacts != self.session.artifacts
-            || actual.model != self.session.model
-            || &stored.contexts != self.read_contexts
+            || actual.project != session.project
+            || actual.binding != session.binding
+            || actual.agent != session.agent
+            || actual.artifacts != session.artifacts
+            || actual.model != session.model
+            || &stored.contexts != read_contexts
         {
             return Err(invalid("live_run_context_changed"));
         }
-        Ok(stored)
+        Ok(Some(stored))
     }
-    fn has_ast(&self, stored: &ReadContextsSnapshot) -> Result<bool, Error> {
+    /// Check again after a read: the run still holds and its contexts did not change.
+    fn recheck(&self, stored: Option<&ReadContextsSnapshot>) -> Result<(), Error> {
+        let current = self.check()?;
+        if current.as_ref().map(|current| &current.contexts)
+            != stored.map(|stored| &stored.contexts)
+        {
+            return Err(Error::ContextChanged);
+        }
+        Ok(())
+    }
+    fn has_ast(&self, stored: Option<&ReadContextsSnapshot>) -> Result<bool, Error> {
         if self.ast.is_empty() {
             return Ok(false);
         }
+        let Some(stored) = stored else {
+            return Err(invalid("selected_context_unavailable"));
+        };
         if self.source.is_none() {
             return Err(invalid("selected_context_unavailable"));
         }
@@ -232,7 +282,7 @@ impl CallContext<'_> {
         for entry in self.ast {
             let selection = entry.selection;
             if selection.artifact_type != "ast"
-                || !self.session.artifacts.contains(selection)
+                || !self.run.artifacts().contains(selection)
                 || seen.contains(&selection)
             {
                 return Err(invalid("selected_context_changed"));
@@ -249,8 +299,8 @@ impl CallContext<'_> {
             seen.push(selection);
         }
         if self
-            .session
-            .artifacts
+            .run
+            .artifacts()
             .iter()
             .filter(|v| v.artifact_type == "ast")
             .count()
@@ -262,7 +312,7 @@ impl CallContext<'_> {
     }
     /// Resolve `project` (`id` or `id@version`) to one selected context of `kind`.
     fn project(&self, project: &str, kind: &str) -> Result<ArtifactSelection, Error> {
-        let mut matches = self.session.artifacts.iter().filter(|selection| {
+        let mut matches = self.run.artifacts().iter().filter(|selection| {
             selection.artifact_type == kind
                 && (selection.id == project
                     || format!("{}@{}", selection.id, selection.version) == project)
@@ -276,7 +326,7 @@ impl CallContext<'_> {
         Ok(selected.clone())
     }
     fn selected_source(&self, wanted: &ArtifactSelection) -> Result<&SourceKey, Error> {
-        if !self.session.artifacts.contains(wanted) {
+        if !self.run.artifacts().contains(wanted) {
             return Err(invalid("context_not_selected"));
         }
         let mut matches = self
@@ -327,15 +377,15 @@ pub(crate) async fn call(
         .ok_or_else(|| invalid("unknown_live_tool"))?;
     entry.check(&args).map_err(invalid)?;
     if entry.name == crate::agent_catalog::SEARCH {
-        return Box::pin(search(&context, &stored, args)).await;
+        return Box::pin(search(&context, stored.as_ref(), args)).await;
     }
-    call_entry(&context, &stored, entry, args).await
+    call_entry(&context, stored.as_ref(), entry, args).await
 }
 
 /// One catalogue call other than `search`, with arguments the entry accepted.
 async fn call_entry(
     context: &CallContext<'_>,
-    stored: &ReadContextsSnapshot,
+    stored: Option<&ReadContextsSnapshot>,
     entry: &'static crate::agent_catalog::Entry,
     mut args: Args,
 ) -> Result<CallToolResult, Error> {
@@ -362,10 +412,7 @@ async fn call_entry(
         };
         let input = ast::legacy_input(&name, selection, args)?;
         let value = Box::pin(ast::read(context, stored, &name, input)).await?;
-        let current = context.check()?;
-        if current.contexts != stored.contexts {
-            return Err(Error::ContextChanged);
-        }
+        context.recheck(stored)?;
         let bytes = crate::task_server::browser::codec::encode_response(
             &value,
             context.resources.policy.content.max_output_bytes,
@@ -436,11 +483,11 @@ async fn call_entry(
         principal: context.principal,
         original: context.original,
         access: context.access,
-        live: context.live,
-        stored,
+        project: context.run.project(),
+        live: context.run.live().zip(stored),
         model: context.model,
     };
-    let default = crate::live_agent_contexts::project_selection(&context.session.project);
+    let default = crate::live_agent_contexts::project_selection(context.run.project());
     let bytes = if matches!(command, Command::Viewer) {
         let project = Box::pin(live_agent_read::read(&reader, &default, Command::Viewer)).await?;
         let Output::Bytes(project) = project else {
@@ -473,10 +520,7 @@ async fn call_entry(
         };
         bytes
     };
-    let current = context.check()?;
-    if current.contexts != stored.contexts {
-        return Err(Error::ContextChanged);
-    }
+    context.recheck(stored)?;
     let mut value = serde_json::from_slice::<Value>(&bytes)?;
     crate::agent_catalog::encode_cursors(&mut value);
     Ok(crate::mcp_output::typed(value))
@@ -486,7 +530,7 @@ async fn call_entry(
 /// shared ones (`scope: project`), each admitted by the Broker per call.
 async fn answer(
     context: &CallContext<'_>,
-    stored: &ReadContextsSnapshot,
+    stored: Option<&ReadContextsSnapshot>,
     name: &str,
     args: Args,
 ) -> Result<CallToolResult, Error> {
@@ -497,7 +541,7 @@ async fn answer(
     } else {
         crate::foreground_answers::Scope::User
     };
-    let project = &context.session.project;
+    let project = context.run.project();
     let selection = crate::task_server::request::Selection {
         project_dir: None,
         project_id: Some(
@@ -522,10 +566,7 @@ async fn answer(
     ))
     .await
     .map_err(Error::Answer)?;
-    let current = context.check()?;
-    if current.contexts != stored.contexts {
-        return Err(Error::ContextChanged);
-    }
+    context.recheck(stored)?;
     crate::task_server::browser::codec::check_response(
         &value,
         context.resources.policy.content.max_output_bytes,
@@ -539,14 +580,14 @@ async fn answer(
 /// legs are reported as skipped.
 async fn search(
     context: &CallContext<'_>,
-    stored: &ReadContextsSnapshot,
+    stored: Option<&ReadContextsSnapshot>,
     args: Args,
 ) -> Result<CallToolResult, Error> {
     use crate::unified_search::{self as unified, Caller, Leg};
     use futures_util::future::BoxFuture;
     struct LiveLegs<'a, 'b> {
         context: &'a CallContext<'b>,
-        stored: &'a ReadContextsSnapshot,
+        stored: Option<&'a ReadContextsSnapshot>,
         ast: bool,
     }
     impl Caller for LiveLegs<'_, '_> {
@@ -557,7 +598,7 @@ async fn search(
                 .then_some("unavailable")
         }
         fn version(&self) -> Option<String> {
-            Some(self.context.session.project.project_version.clone())
+            Some(self.context.run.project().project_version.clone())
         }
         fn call(
             &self,
@@ -590,10 +631,7 @@ async fn search(
         .required_deadline()
         .map_err(|_| invalid("deadline"))?;
     let value = unified::run(&legs, &request, deadline).await;
-    let current = context.check()?;
-    if current.contexts != stored.contexts {
-        return Err(Error::ContextChanged);
-    }
+    context.recheck(stored)?;
     let bytes = crate::task_server::browser::codec::encode_response(
         &value,
         context.resources.policy.content.max_output_bytes,

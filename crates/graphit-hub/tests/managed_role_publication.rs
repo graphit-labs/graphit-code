@@ -118,10 +118,17 @@ fn denied_original_and_foreign_file_are_preserved() {
     let file = paths.root().join(".codex/agents/graphit-scout.toml");
     fs::write(&file, "foreign").unwrap();
     let output = rendered("first", &mut req);
-    assert!(matches!(
-        publish_role(&store, paths.root(), output, &reference(), &req, || Ok(())),
-        Err(RolePublicationError::Physical(_))
-    ));
+    let conflict =
+        publish_role(&store, paths.root(), output, &reference(), &req, || Ok(())).unwrap_err();
+    // The error names the file and what to do, not only that publication failed.
+    assert!(
+        matches!(&conflict, RolePublicationError::Conflict(path) if path.as_path() == std::path::Path::new(".codex/agents/graphit-scout.toml"))
+    );
+    assert_eq!(
+        conflict.to_string(),
+        ".codex/agents/graphit-scout.toml was edited or not written by Graphit, so it was left \
+         as is; move or delete it and run the command again"
+    );
     assert_eq!(fs::read_to_string(&file).unwrap(), "foreign");
     cancel.cancel();
     let output = graphit_hub::native::RenderedContent {

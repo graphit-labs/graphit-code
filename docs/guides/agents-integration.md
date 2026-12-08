@@ -43,10 +43,13 @@ also what `init` and `sync` use when `--agent` is omitted.
 
 ## Context injection, best channel first
 
-1. A native hook that returns context at session start and on each prompt.
+1. A native hook that returns the full context at session start and a short reminder on each
+   later prompt (the rules stay in the session, and the MCP server instructions carry them too).
+   Agents that fire the session-start hook again after a compaction, clear or resume get the full
+   context again then.
 2. A plugin lifecycle hook (OpenCode, Kilo, Amp, Pi).
 3. An event the agent does support: Copilot (session and subagent start), Cursor (session start,
-   then once per prompt after the first tool call), Auggie and Grok (after the first tool call of
+   then a short reminder once per prompt after the first tool call), Auggie and Grok (after the first tool call of
    a session), Antigravity (session start, before and after each invocation, sent only when it
    changed, because Antigravity keeps injected steps in history).
 4. The AGENTS.md block, which tells the agent to recall memory and the task session at the start

@@ -43,6 +43,8 @@ pub enum PolicyPrompt {
     WorkerDelegatedContract,
     UserDreamConsolidation,
     ProjectHookContext,
+    /// The short context a later prompt gets once the session-start hook gave the bootstrap.
+    PromptReminder,
 }
 
 /// Immutable defaults, including their reusable compiled include sources.
@@ -149,6 +151,11 @@ pub fn policy_prompt(prompt: PolicyPrompt) -> PolicyTemplateSet {
         PolicyPrompt::UserDreamConsolidation => {
             policy_set!("policy/prompts/user-dream-consolidation.md", None)
         }
+        PolicyPrompt::PromptReminder => policy_set!(
+            "policy/hooks/prompt-reminder.md",
+            None,
+            "policy/hooks/project-version-notice.md"
+        ),
         PolicyPrompt::ProjectHookContext => policy_set!(
             "policy/hooks/project-hook-context.md",
             None,

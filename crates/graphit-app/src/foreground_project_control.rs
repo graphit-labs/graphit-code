@@ -277,6 +277,15 @@ pub mod client {
             #[arg(long)]
             project_dir: Option<PathBuf>,
         },
+        /// Forget a project that no checkout uses any more: drop it from the list and delete
+        /// its local Memory, Task, Answers, Knowledge and code index.
+        Forget {
+            /// The project's id or name, as `projects list` shows it.
+            project: String,
+            /// Confirm the deletion; it cannot be undone.
+            #[arg(long)]
+            yes: bool,
+        },
     }
     #[derive(clap::Args)]
     pub struct LabelTarget {
@@ -315,6 +324,9 @@ pub mod client {
                 Self::RetireCheckout { .. } => {
                     Err("--project-version cannot be used with projects retire-checkout")
                 }
+                Self::Forget { .. } => Err(
+                    "--project-version cannot be used with projects forget: it forgets every version",
+                ),
             }
         }
     }
@@ -409,6 +421,12 @@ pub mod client {
             NativePath::new(project.root().to_owned())
         };
         Ok(match arguments.command {
+            Command::Forget { .. } => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "projects forget runs without the daemon",
+                ));
+            }
             Command::List(_) | Command::LabelSet { .. } | Command::LabelUnset { .. } => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

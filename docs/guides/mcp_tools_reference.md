@@ -48,7 +48,7 @@ time, a date or a span back from now (`7d`, `2w`) and leave out undated code hit
 
 | Tool | Does | Key arguments |
 |---|---|---|
-| `graphit_ast_search` | rank code entities by text or meaning | `query`, `mode?` (`fts`, `semantic` default, `hybrid`, `vector`), `limit?` |
+| `graphit_ast_search` | rank code entities by text or meaning | `query`, `mode?` (`fts`, `semantic`, `hybrid` default, `vector`), `limit?` |
 | `graphit_ast_query` | run read-only Cypher on the code graph | `cypher`, `params?` |
 | `graphit_ast_schema` | labels and relationships of the graph | `sample?` (add example rows) |
 | `graphit_ast_source` | read source by file or entity | `path?` or `entity?`, `lines? {start,end}`, `pattern?` |

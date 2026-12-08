@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     io,
     num::NonZeroU64,
     path::PathBuf,
@@ -151,11 +152,34 @@ impl Request {
     }
 }
 
+/// Runs the agent once it has its tools: their MCP server and the agent's environment.
+pub(crate) type AgentRun<'a> = Box<
+    dyn FnOnce(
+            McpServer,
+            Vec<(OsString, OsString)>,
+        ) -> BoxFuture<'a, Result<agent::Outcome, agent::Error>>
+        + Send
+        + 'a,
+>;
+/// Serves a signed-in Web user's read tools to the refining agent, as that user.
+pub(crate) trait ToolBridge: Send + Sync {
+    /// Publish the tools of the refinement `turn`, run `agent` with them and serve its calls
+    /// until it ends, within `deadline` and `cancel`.
+    fn run<'a>(
+        self: Box<Self>,
+        turn: String,
+        cancel: Cancellation,
+        deadline: Instant,
+        agent: AgentRun<'a>,
+    ) -> BoxFuture<'a, Result<agent::Outcome, agent::Error>>;
+}
+
 /// Where and with which tools the agent runs.
 pub(crate) struct Launch {
     cwd: PathBuf,
     mcp: Option<McpServer>,
     tools: Option<Vec<String>>,
+    bridge: Option<Box<dyn ToolBridge>>,
     /// An empty working directory, removed with the launch.
     _scratch: Option<tempfile::TempDir>,
 }
@@ -174,22 +198,42 @@ impl Launch {
             cwd,
             mcp,
             tools: Some(crate::agent_service::read_only_tools()),
+            bridge: None,
             _scratch: scratch,
         })
     }
+    /// The launch of Web Live, in an empty directory: the read tools Web Live has (the
+    /// project's Knowledge, the user's Answers and search), each call admitted as the signed-in
+    /// user through `bridge`.
+    pub(crate) fn bridged(bridge: Box<dyn ToolBridge>) -> io::Result<Self> {
+        let scratch = tempfile::tempdir()?;
+        Ok(Self {
+            cwd: scratch.path().to_owned(),
+            mcp: None,
+            tools: Some(
+                crate::live_agent_tools::catalog()
+                    .into_iter()
+                    .map(|tool| tool.name.to_string())
+                    .collect(),
+            ),
+            bridge: Some(bridge),
+            _scratch: Some(scratch),
+        })
+    }
     /// No tools, in an empty directory: the agent works from the Answer in its job text. Web
-    /// users refine this way; Live's MCP bridge serves only a running Live session.
+    /// users refine this way when the daemon serves no Web Live tools.
     pub(crate) fn isolated() -> io::Result<Self> {
         let scratch = tempfile::tempdir()?;
         Ok(Self {
             cwd: scratch.path().to_owned(),
             mcp: None,
             tools: Some(Vec::new()),
+            bridge: None,
             _scratch: Some(scratch),
         })
     }
     fn tools(&self) -> bool {
-        self.mcp.is_some()
+        self.mcp.is_some() || self.bridge.is_some()
     }
 }
 
@@ -707,14 +751,15 @@ struct Work {
     instructions: String,
 }
 
-async fn run(job: Arc<Job>, work: Work) {
+async fn run(job: Arc<Job>, mut work: Work) {
     job.push(EventData::State {
         state: SessionState::Running,
     });
     job.push(EventData::Prompt {
         text: work.instruction.clone(),
     });
-    let outcome = refine(&job, &work).await;
+    let bridge = work.launch.bridge.take();
+    let outcome = refine(&job, &work, bridge).await;
     match &outcome {
         Ok(refined) => {
             job.push(EventData::Refined {
@@ -782,15 +827,17 @@ fn agent_failure(error: agent::Error) -> Failure {
     }
 }
 
-async fn refine(job: &Arc<Job>, work: &Work) -> Result<Refined, Failure> {
+async fn refine(
+    job: &Arc<Job>,
+    work: &Work,
+    bridge: Option<Box<dyn ToolBridge>>,
+) -> Result<Refined, Failure> {
     let service = work
         .agent
         .service()
         .ok_or_else(|| Failure::new(StatusCode::SERVICE_UNAVAILABLE, "live_agent_unavailable"))?;
-    let original = Arc::new(SnapshotContext::new(
-        Instant::now() + TURN_TIMEOUT,
-        job.cancel.clone(),
-    ));
+    let deadline = Instant::now() + TURN_TIMEOUT;
+    let original = Arc::new(SnapshotContext::new(deadline, job.cancel.clone()));
     let mut run = crate::agent_service::Run::read_only(&work.launch.cwd);
     run.instructions = Some(work.instructions.clone());
     run.mcp = work.launch.mcp.clone();
@@ -798,16 +845,31 @@ async fn refine(job: &Arc<Job>, work: &Work) -> Result<Refined, Failure> {
     let mut sink = Progress {
         job: Arc::clone(job),
     };
-    let outcome = service
-        .run(run, &work.instruction, &original, &mut sink)
-        .await
-        .map_err(|error| {
-            if job.cancel.is_cancelled() {
-                Failure::new(StatusCode::SERVICE_UNAVAILABLE, "cancelled")
-            } else {
-                agent_failure(error)
-            }
-        })?;
+    let outcome = match bridge {
+        None => {
+            service
+                .run(run, &work.instruction, &original, &mut sink)
+                .await
+        }
+        Some(bridge) => {
+            let (instruction, original, sink) = (&work.instruction, &original, &mut sink);
+            let agent: AgentRun<'_> = Box::new(move |server, environment| {
+                run.mcp = Some(server);
+                run.environment = environment;
+                Box::pin(service.run(run, instruction, original, sink))
+            });
+            bridge
+                .run(work.turn_id.clone(), job.cancel.clone(), deadline, agent)
+                .await
+        }
+    };
+    let outcome = outcome.map_err(|error| {
+        if job.cancel.is_cancelled() {
+            Failure::new(StatusCode::SERVICE_UNAVAILABLE, "cancelled")
+        } else {
+            agent_failure(error)
+        }
+    })?;
     let parsed = parse(&outcome.answer, work.quote.is_some(), work.intent).ok_or_else(|| {
         Failure::new(StatusCode::BAD_GATEWAY, "invalid_output").with(
             "the agent did not return its reply and change in the requested blocks; the Answer is unchanged",

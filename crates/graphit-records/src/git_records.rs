@@ -16,9 +16,16 @@ pub enum GitRecordsTransition {
     Commit {
         commit: String,
     },
+    /// Restore the records of `commit`; records edited since `previous_commit` block it.
     Checkout {
         commit: String,
         previous_commit: Option<String>,
+    },
+    /// A Git branch switch: like `Checkout`, except that the entered branch's uncommitted
+    /// records are its own work, so they are kept instead of blocking the switch.
+    BranchSwitch {
+        commit: String,
+        previous_commit: String,
     },
     Merge {
         base: String,
@@ -317,6 +324,10 @@ pub async fn apply(
         } => std::iter::once(commit)
             .chain(previous_commit.iter())
             .collect(),
+        GitRecordsTransition::BranchSwitch {
+            commit,
+            previous_commit,
+        } => vec![commit, previous_commit],
         GitRecordsTransition::Merge { base, theirs } => vec![base, theirs],
     } {
         oid(value)?;
@@ -599,7 +610,8 @@ fn report(
         commit,
     }
 }
-fn blocked_plan(module: GitRecordModule, pin: Option<BranchSnapshot>) -> Prepared {
+/// Leave the module's records as they are (a blocked transition or kept working records).
+fn noop_plan(module: GitRecordModule, pin: Option<BranchSnapshot>) -> Prepared {
     Prepared {
         module,
         expected: pin.clone(),
@@ -668,7 +680,8 @@ async fn prepare(
             }),
             _ => {
                 let commits: Vec<&String> = match transition {
-                    GitRecordsTransition::Checkout { commit, .. } => vec![commit],
+                    GitRecordsTransition::Checkout { commit, .. }
+                    | GitRecordsTransition::BranchSwitch { commit, .. } => vec![commit],
                     GitRecordsTransition::Merge { base, theirs } => vec![base, theirs],
                     GitRecordsTransition::Commit { .. }
                     | GitRecordsTransition::Initialize { .. } => unreachable!(),
@@ -677,7 +690,7 @@ async fn prepare(
                     module,
                     commit: commit.clone(),
                 }));
-                Ok(blocked_plan(module, None))
+                Ok(noop_plan(module, None))
             }
         };
     };
@@ -729,16 +742,24 @@ async fn prepare(
                 },
             })
         }
-        GitRecordsTransition::Checkout {
-            commit,
-            previous_commit,
-        } => {
+        GitRecordsTransition::Checkout { .. } | GitRecordsTransition::BranchSwitch { .. } => {
+            let (commit, previous_commit, keep_dirty) = match transition {
+                GitRecordsTransition::Checkout {
+                    commit,
+                    previous_commit,
+                } => (commit, previous_commit.as_ref(), false),
+                GitRecordsTransition::BranchSwitch {
+                    commit,
+                    previous_commit,
+                } => (commit, Some(previous_commit), true),
+                _ => unreachable!(),
+            };
             let Some(target) = tagged(original, &capture, commit).await? else {
                 missing.push(GitMissingSnapshot {
                     module,
                     commit: commit.clone(),
                 });
-                return Ok(blocked_plan(module, expected));
+                return Ok(noop_plan(module, expected));
             };
             if let Some(branch) = capture.pin.inherited_target() {
                 return branch_plan(
@@ -773,22 +794,28 @@ async fn prepare(
                             .await?
                             .public
                 } else {
-                    missing.push(GitMissingSnapshot {
-                        module,
-                        commit: previous.clone(),
-                    });
+                    if !keep_dirty {
+                        missing.push(GitMissingSnapshot {
+                            module,
+                            commit: previous.clone(),
+                        });
+                    }
                     false
                 }
             } else {
                 false
             };
+            if !clean && keep_dirty {
+                // The entered branch's own uncommitted records: nothing to restore or report.
+                return Ok(noop_plan(module, expected));
+            }
             if !clean {
                 conflicts.extend(changed_ids.into_iter().map(|record_id| GitRecordConflict {
                     module,
                     record_id,
                     reason: "dirty_records",
                 }));
-                return Ok(blocked_plan(module, expected));
+                return Ok(noop_plan(module, expected));
             }
             make_delta(
                 original,
@@ -820,7 +847,7 @@ async fn prepare(
                 });
             }
             let (Some(base_pin), Some(theirs_pin)) = (base_pin, theirs_pin) else {
-                return Ok(blocked_plan(module, expected));
+                return Ok(noop_plan(module, expected));
             };
             let ours = index(original, admission, module, &capture, batch_rows).await?;
             let base_index = index(original, admission, module, &base_pin, batch_rows).await?;

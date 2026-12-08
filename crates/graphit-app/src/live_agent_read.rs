@@ -4,7 +4,10 @@
 mod reference;
 use crate::{
     foreground_knowledge,
-    knowledge_live::{Access, ArtifactSelection, LiveSessionService, ReadContextsSnapshot},
+    knowledge_live::{
+        Access, ArtifactSelection, LiveSessionService, ProjectSelection as LiveProject,
+        ReadContextsSnapshot,
+    },
     live_agent_contexts::{self as contexts, CapturedKnowledgeContext, EvidenceDocument},
     live_agent_tools::Error,
     reference_explorer::{self, Resources, SourceKey},
@@ -39,8 +42,10 @@ pub(crate) struct ReadContext<'a> {
     pub(crate) principal: &'a Principal,
     pub(crate) original: &'a RequestContext<'a>,
     pub(crate) access: &'a Access<'a>,
-    pub(crate) live: &'a LiveSessionService,
-    pub(crate) stored: &'a ReadContextsSnapshot,
+    /// The project whose own Knowledge the run reads.
+    pub(crate) project: &'a LiveProject,
+    /// A Live run's session and its stored contexts; an Answer refinement has none.
+    pub(crate) live: Option<(&'a LiveSessionService, &'a ReadContextsSnapshot)>,
     pub(crate) model: Option<&'a Arc<crate::foreground_memory_jobs::MemoryJobResources>>,
 }
 impl ReadContext<'_> {
@@ -51,29 +56,33 @@ impl ReadContext<'_> {
     }
     pub(crate) fn check_current(&self) -> Result<(), Error> {
         self.check()?;
-        let current = self
-            .live
+        let Some((live, stored)) = self.live else {
+            return Ok(());
+        };
+        let current = live
             .read_contexts(
                 self.access,
-                &self.stored.session.id,
-                &self.stored.session.cursor.generation,
+                &stored.session.id,
+                &stored.session.cursor.generation,
             )
             .map_err(Error::Live)?;
-        if current.session.project != self.stored.session.project
-            || current.session.artifacts != self.stored.session.artifacts
-            || current.contexts != self.stored.contexts
+        if current.session.project != stored.session.project
+            || current.session.artifacts != stored.session.artifacts
+            || current.contexts != stored.contexts
         {
             return Err(Error::ContextChanged);
         }
         Ok(())
     }
     fn require_selection(&self, selection: &ArtifactSelection) -> Result<(), Error> {
-        if selection == &contexts::project_selection(&self.stored.session.project) {
+        if selection == &contexts::project_selection(self.project) {
             return Ok(());
         }
-        if !self.stored.session.artifacts.contains(selection)
-            || self
-                .stored
+        let Some((_, stored)) = self.live else {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        };
+        if !stored.session.artifacts.contains(selection)
+            || stored
                 .contexts
                 .selected
                 .iter()
@@ -441,8 +450,8 @@ pub(crate) async fn page<'a>(
         principal,
         original,
         access: &access,
-        live,
-        stored: &stored,
+        project: &stored.session.project,
+        live: Some((live, &stored)),
         model: None,
     };
     let default = contexts::project_selection(&stored.session.project);

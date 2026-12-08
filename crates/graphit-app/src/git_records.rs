@@ -203,6 +203,80 @@ pub fn reconcile_hooks(
     Ok(())
 }
 
+/// A record hook never fails its Git command; explicit commands report failure.
+fn hook_status(hook: &Option<String>) -> ExitCode {
+    if hook.is_some() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// One line for the person running Git, or nothing when the records followed it.
+pub fn hook_warning(
+    binary: &str,
+    event: &str,
+    success: bool,
+    value: &serde_json::Value,
+) -> Option<String> {
+    let state = value.get("state").and_then(serde_json::Value::as_str);
+    if success
+        && matches!(
+            state,
+            Some(
+                "applied" | "ignored" | "pending_snapshot" | "non_git" | "unborn" | "head_changed"
+            )
+        )
+    {
+        return None;
+    }
+    let short = |commit: &str| commit.get(..12).unwrap_or(commit).to_owned();
+    let detail = &value["detail"];
+    let advice = if let Some(commit) = detail["missing"]
+        .as_array()
+        .and_then(|missing| missing.first())
+        .and_then(|missing| missing["commit"].as_str())
+    {
+        format!(
+            "commit {} has no record snapshot; `{binary} git snapshot` binds the current records to HEAD",
+            short(commit)
+        )
+    } else if let Some(conflicts) = detail["conflicts"].as_array().filter(|c| !c.is_empty()) {
+        format!(
+            "{} uncommitted record change(s) would be lost; commit them, then run `{binary} git restore`",
+            conflicts.len()
+        )
+    } else {
+        let code = value["code"]
+            .as_str()
+            .or_else(|| value["error"]["code"].as_str())
+            .unwrap_or("git_records_failed");
+        format!(
+            "the update failed ({code}); run `{binary} git {}` to retry",
+            retry(event)
+        )
+    };
+    Some(format!(
+        "{binary}: records did not follow this {event}: {advice}"
+    ))
+}
+
+fn retry(event: &str) -> &'static str {
+    if matches!(event, "post-commit" | "post-applypatch") {
+        "snapshot"
+    } else {
+        "restore"
+    }
+}
+
+/// Report a record hook that could not reach the daemon in one line, without failing Git.
+pub fn hook_failure(binary: &str, event: &str, error: &dyn std::fmt::Display) -> String {
+    format!(
+        "{binary}: records did not follow this {event} ({error}); run `{binary} git {}` to retry",
+        retry(event)
+    )
+}
+
 fn event(
     name: &str,
     arguments: &[String],
@@ -365,6 +439,12 @@ pub async fn run(
         return Ok(ExitCode::SUCCESS);
     }
     let install = matches!(arguments.command, Command::Install);
+    // Git ignores what a post-* hook decides, except that post-checkout's status becomes the
+    // checkout's: a hook reports a record problem in one line and never fails the Git command.
+    let hook_name = match &arguments.command {
+        Command::Hook { event, .. } => Some(event.clone()),
+        _ => None,
+    };
     let (event, restore_previous, restore) = match arguments.command {
         Command::Install | Command::Snapshot => (None, None, false),
         Command::Restore { previous_commit } => {
@@ -432,10 +512,21 @@ pub async fn run(
             bytes.extend_from_slice(&chunk);
         }
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-        serde_json::to_writer(&mut *output, &value)?;
-        writeln!(output)?;
+        if let Some(name) = &hook_name {
+            if let Some(line) = hook_warning(
+                project.brand().binary_name(),
+                name,
+                status.is_success(),
+                &value,
+            ) {
+                writeln!(output, "{line}")?;
+            }
+        } else {
+            serde_json::to_writer(&mut *output, &value)?;
+            writeln!(output)?;
+        }
         if !status.is_success() {
-            return Ok(ExitCode::FAILURE);
+            return Ok(hook_status(&hook_name));
         }
         if install {
             reconcile_hooks(project, config, false, original.cancellation(), timeout()?)?;
@@ -462,12 +553,22 @@ pub async fn run(
             )
             .await?;
             if !status.is_success() {
-                serde_json::to_writer(
-                    &mut *output,
-                    &serde_json::json!({"state":"records_applied_selection_refresh_failed", "detail":result}),
-                )?;
-                writeln!(output)?;
-                return Ok(ExitCode::FAILURE);
+                if let Some(name) = &hook_name {
+                    writeln!(
+                        output,
+                        "{}: records followed the {name}, but the daemon did not switch to the \
+                         checked-out version; run `{} projects maintain-checkout`",
+                        project.brand().binary_name(),
+                        project.brand().binary_name()
+                    )?;
+                } else {
+                    serde_json::to_writer(
+                        &mut *output,
+                        &serde_json::json!({"state":"records_applied_selection_refresh_failed", "detail":result}),
+                    )?;
+                    writeln!(output)?;
+                }
+                return Ok(hook_status(&hook_name));
             }
         }
         Ok(ExitCode::SUCCESS)

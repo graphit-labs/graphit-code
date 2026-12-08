@@ -267,6 +267,8 @@ async fn admission_classes_and_invalid_saves_are_rejected() {
         json!({"kind":"task","title":"Missing session"}),
         json!({"kind":"task","session_id":session["id"],"title":"T","status":"completed"}),
         json!({"kind":"task","session_id":session["id"],"title":"T","priority":9}),
+        json!({"kind":"task","session_id":session["id"],"title":"T","flagged":true}),
+        json!({"kind":"session","title":"S","status":"in_progress"}),
         json!({"kind":"session","title":"S","acceptance":["x"]}),
         json!({"id":session["id"],"kind":"session","priority":1}),
     ] {
@@ -280,6 +282,25 @@ async fn admission_classes_and_invalid_saves_are_rejected() {
             .is_err()
         );
     }
+    // Agents often restate the starting state; it is accepted.
+    let open = write!(
+        json!({"operation":"save","input":{"kind":"session","title":"Open","status":"open"}}),
+        ctx,
+        authority,
+        grant
+    )
+    .unwrap();
+    assert_eq!(open["status"], "open");
+    let open_task = write!(
+        json!({"operation":"save","input":{
+            "kind":"task","session_id":open["id"],"title":"T","status":"open","flagged":false
+        }}),
+        ctx,
+        authority,
+        grant
+    )
+    .unwrap();
+    assert_eq!(open_task["status"], "open");
     // A note is allowed with the narrow own-task permission; a save is not.
     let task = write!(
         json!({"operation":"save","input":{"kind":"task","session_id":session["id"],"title":"T"}}),

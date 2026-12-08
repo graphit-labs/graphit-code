@@ -1,0 +1,2 @@
+{% include "policy/hooks/project-version-notice.md" %}
+The {{ brand_display }} rules from session start still apply: recall with `{{ mcp_tool_search }}` and the open Task session before new work, use the {{ brand_display }} MCP tools for every {{ brand_display }} operation, note progress, keep code and Knowledge consistent and save decisions in Memory. If those rules are no longer in context, the {{ brand_display }} MCP server instructions carry them.

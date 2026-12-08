@@ -97,7 +97,12 @@ impl HookPolicy {
         // dispatch. These names do not attest that a tool is available on /mcp.
         // Every module's mandate is scanned: a project attached after this capture may
         // enable any of them, and its mandate renders with these names.
-        let sets = std::iter::once(policy_prompt(PolicyPrompt::ProjectHookContext)).chain(
+        let sets = [
+            policy_prompt(PolicyPrompt::ProjectHookContext),
+            policy_prompt(PolicyPrompt::PromptReminder),
+        ]
+        .into_iter()
+        .chain(
             [
                 Module::Task,
                 Module::Memory,
@@ -284,6 +289,52 @@ pub(super) async fn call(
 }
 
 #[allow(clippy::too_many_arguments)] // Separate retained selection, credential and Original controls.
+/// The short text a later hook of the same host session gets instead of the full bootstrap.
+///
+/// A host whose session-start hook injects the bootstrap (again after a compaction, clear or
+/// resume where the host fires it) gets one reminder on each prompt or tool turn; the full
+/// rules also stay in the MCP server instructions. Antigravity keeps injected steps in its
+/// history and gets the full context only when it changed, plus a short delivery reminder
+/// after each invocation. Hosts without a session-start hook get the full context each time.
+fn short_context(
+    binding: graphit_hub::NativeBinding,
+    event: graphit_runtime::HookEvent,
+    task_selected: bool,
+) -> Option<PolicyPrompt> {
+    use graphit_runtime::HookEvent as E;
+    if task_selected {
+        return None;
+    }
+    if binding == graphit_hub::NativeBinding::Antigravity {
+        return (event == E::PostInvocation)
+            .then_some(PolicyPrompt::DocumentationConsistencyReminder);
+    }
+    let later_turn = matches!(
+        event,
+        E::UserPromptSubmit | E::PostToolUse | E::PreInvocation | E::PostInvocation
+    );
+    (later_turn && E::SessionStart.accepts_context(binding).unwrap_or(false))
+        .then_some(PolicyPrompt::PromptReminder)
+}
+
+fn hook_variables<'a>(
+    policy: &'a HookPolicy,
+    version: &'a graphit_core::version_context::VersionContext,
+) -> Vec<InstructionVariable<'a>> {
+    policy
+        .variables
+        .iter()
+        .map(|(name, value)| InstructionVariable {
+            name,
+            value: InstructionValue::Text(value),
+        })
+        .chain(std::iter::once(InstructionVariable {
+            name: "project_version",
+            value: InstructionValue::Text(version.version()),
+        }))
+        .collect()
+}
+
 async fn execute(
     state: &State,
     selection: &(
@@ -359,12 +410,7 @@ async fn execute(
     {
         record_human_activity(state, paths, *id, version, &original, cancel)?;
     }
-    // PostInvocation can carry a short delivery reminder into the next call.
-    // Keep the full context route for explicitly selected Task records.
-    if binding == graphit_hub::NativeBinding::Antigravity
-        && event == graphit_runtime::HookEvent::PostInvocation
-        && input.task_context.is_none()
-    {
+    if let Some(prompt) = short_context(binding, event, input.task_context.is_some()) {
         let output = graphit_runtime::OutputContext::new(policy.output, original.snapshot())
             .map_err(|_| "Session hook output context invalid")?;
         let reminder;
@@ -376,12 +422,13 @@ async fn execute(
                 &original,
             )
             .map_err(|_| "Broker instruction layer unavailable")?;
-            let prompt = policy_prompt(PolicyPrompt::DocumentationConsistencyReminder);
+            let variables = hook_variables(policy, version);
+            let prompt = policy_prompt(prompt);
             reminder = sources
                 .render(
                     prompt.entry(),
                     prompt.candidates(),
-                    &[],
+                    &variables,
                     policy.instructions,
                     &original,
                 )
@@ -456,18 +503,7 @@ async fn execute(
     } else {
         None
     };
-    let variables: Vec<_> = policy
-        .variables
-        .iter()
-        .map(|(name, value)| InstructionVariable {
-            name,
-            value: InstructionValue::Text(value),
-        })
-        .chain(std::iter::once(InstructionVariable {
-            name: "project_version",
-            value: InstructionValue::Text(version.version()),
-        }))
-        .collect();
+    let variables = hook_variables(policy, version);
     let sources = crate::instruction_overrides::InstructionSources::capture(
         state.auth.issuer(),
         &state.policy,
@@ -788,11 +824,13 @@ mod tests {
         )
         .await
         .unwrap();
+        // Kiro's SessionStart gave the bootstrap: a prompt gets only the short reminder.
+        let text = String::from_utf8(cli_bytes).unwrap();
         assert!(
-            String::from_utf8(cli_bytes)
-                .unwrap()
-                .contains("PROJECT Memory state: disabled.")
+            text.contains("rules from session start still apply"),
+            "{text}"
         );
+        assert!(!text.contains("PROJECT Memory state"), "{text}");
         let accepted = *receiver.borrow();
         assert!(accepted > from_mcp);
         for value in [
@@ -869,15 +907,22 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn root_user_prompt_activity_survives_later_bootstrap_denial() {
+    async fn root_user_prompt_activity_is_recorded_without_the_memory_bootstrap() {
         let mut fixture = configured(&[], json!({}));
         let (_, receiver) = attach_activity(&mut fixture);
         let (connection, serving) = client(&fixture).await;
         let before = *receiver.borrow();
+        // A later prompt gets the short reminder, which reads no Memory.
         let result = connection
             .call_tool(request(
                 json!({"engine":"kiro-v3","event":"UserPromptSubmit"}),
             ))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(false));
+        assert!(*receiver.borrow() > before);
+        let result = connection
+            .call_tool(request(json!({"engine":"kiro-v3","event":"SessionStart"})))
             .await
             .unwrap();
         assert_eq!(result.is_error, Some(true));
@@ -888,7 +933,6 @@ mod tests {
                 .text
                 .contains("Memory permission denied")
         );
-        assert!(*receiver.borrow() > before);
         connection.cancel().await.unwrap();
         fixture.server.shutdown().await.unwrap();
         serving.await.unwrap().unwrap();
@@ -1085,15 +1129,16 @@ mod tests {
                 "{}",
                 result.content[0].as_text().unwrap().text
             );
-            let text = &result.content[0].as_text().unwrap().text;
-            assert!(text.contains("PROJECT Memory state: no_corpus."));
-            assert!(text.contains("graphit_task_find"));
-            assert!(text.contains("graphit-memory"));
-            assert!(text.contains("USER Memory was not loaded"));
-            outputs.push(text.clone());
+            outputs.push(result.content[0].as_text().unwrap().text.clone());
         }
-        assert_eq!(outputs[0], outputs[1]);
-        assert_eq!(outputs[0], outputs[1]);
+        let (start, prompt) = (&outputs[0], &outputs[1]);
+        assert!(start.contains("PROJECT Memory state: no_corpus."));
+        assert!(start.contains("graphit_task_find"));
+        assert!(start.contains("graphit-memory"));
+        assert!(start.contains("USER Memory was not loaded"));
+        assert!(prompt.contains("rules from session start still apply"));
+        assert!(prompt.contains("graphit_search"));
+        assert!(!prompt.contains("PROJECT Memory state"));
         for value in [
             json!({"engine":"kiro-v3","event":"SessionStart","v3":true}),
             json!({"engine":"kiro-v3","event":"SubagentStart"}),
@@ -1381,6 +1426,56 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn only_hosts_with_a_session_start_hook_get_the_short_prompt_context() {
+        use graphit_hub::NativeBinding as B;
+        use graphit_runtime::HookEvent as E;
+        let reminder = Some(PolicyPrompt::PromptReminder);
+        for binding in [
+            B::Claude,
+            B::Codex,
+            B::Qwen,
+            B::Droid,
+            B::Devin,
+            B::KiroV3,
+            B::Cline,
+            B::Vibe,
+        ] {
+            assert_eq!(
+                super::short_context(binding, E::UserPromptSubmit, false),
+                reminder
+            );
+            assert_eq!(super::short_context(binding, E::SessionStart, false), None);
+            assert_eq!(
+                super::short_context(binding, E::UserPromptSubmit, true),
+                None
+            );
+        }
+        // Cursor's once-per-prompt tool hook follows its sessionStart.
+        assert_eq!(
+            super::short_context(B::Cursor, E::PostToolUse, false),
+            reminder
+        );
+        // No session-start hook: every injection carries the full context.
+        assert_eq!(
+            super::short_context(B::Kimi, E::UserPromptSubmit, false),
+            None
+        );
+        assert_eq!(super::short_context(B::Grok, E::PostToolUse, false), None);
+        assert_eq!(
+            super::short_context(B::Copilot, E::SubagentStart, false),
+            None
+        );
+        assert_eq!(
+            super::short_context(B::Antigravity, E::PostInvocation, false),
+            Some(PolicyPrompt::DocumentationConsistencyReminder)
+        );
+        assert_eq!(
+            super::short_context(B::Antigravity, E::PreInvocation, false),
+            None
+        );
+    }
+
     /// The daemon captures the hook policy before any project is attached; every module
     /// mandate must still render for the projects attached later.
     #[test]

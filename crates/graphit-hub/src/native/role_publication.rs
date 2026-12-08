@@ -15,6 +15,8 @@ use std::{
 #[derive(Debug)]
 pub enum RolePublicationError {
     Input(io::Error),
+    /// The role's path holds content Graphit did not write there (a foreign or edited file).
+    Conflict(PathBuf),
     Physical(ArtifactError),
     /// The native file was published; a later guard or cleanup failed.
     AfterPublication {
@@ -24,12 +26,24 @@ pub enum RolePublicationError {
 }
 impl fmt::Display for RolePublicationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("managed role publication failed")
+        match self {
+            Self::Conflict(path) => write!(
+                f,
+                "{} was edited or not written by Graphit, so it was left as is; move or delete it \
+                 and run the command again",
+                path.display()
+            ),
+            Self::Input(cause) | Self::AfterPublication { cause, .. } => {
+                write!(f, "managed role publication failed: {cause}")
+            }
+            Self::Physical(cause) => write!(f, "managed role publication failed: {cause}"),
+        }
     }
 }
 impl std::error::Error for RolePublicationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(match self {
+            Self::Conflict(_) => return None,
             Self::Input(e) | Self::AfterPublication { cause: e, .. } => e,
             Self::Physical(e) => e,
         })
@@ -117,6 +131,9 @@ pub fn publish_role(
                 && writer.matches_unowned_generated(&key, &plan, &destination)? =>
         {
             ArtifactChange::Unchanged
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(RolePublicationError::Conflict(relative.to_owned()));
         }
         result => result?,
     };

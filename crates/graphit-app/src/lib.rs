@@ -85,6 +85,7 @@ pub mod memory_index_entry;
 pub mod model_provision;
 pub mod models;
 pub mod project_coordinator_install;
+pub mod project_forget;
 pub(crate) mod project_graph;
 pub mod project_hook_context;
 pub mod project_hook_install;
