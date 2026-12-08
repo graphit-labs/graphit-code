@@ -200,7 +200,8 @@ impl AgentService {
     pub fn binding(&self) -> NativeBinding {
         self.binding
     }
-    #[cfg(test)]
+    // Only the Linux source-server test reads it.
+    #[cfg(all(test, target_os = "linux"))]
     pub fn program(&self) -> &Path {
         &self.program
     }
