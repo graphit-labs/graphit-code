@@ -58,10 +58,7 @@ fn a_moved_passage_is_found_nearest_where_it_was() {
 
 // The agent runs use a shell script as the agent, so they run where scripts execute directly.
 #[cfg(unix)]
-pub(crate) use with_agent::{CORRECTED, agent};
-
-#[cfg(unix)]
-mod with_agent {
+pub(crate) mod with_agent {
     use super::*;
     use crate::task_server::{TaskServer, request::Arguments};
     use graphit_auth::Permission;

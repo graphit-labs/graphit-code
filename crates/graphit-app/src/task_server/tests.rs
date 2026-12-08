@@ -333,6 +333,8 @@ pub(crate) fn fixture_with_reference_permissions(
 }
 
 /// The runtime caller of a fixture and the record service's Memory (and Answer) read limits.
+/// Only the Unix agent-run tests (Live, refine) read with it.
+#[cfg(unix)]
 pub(crate) fn runtime_reader(
     server: &TaskServer,
     raw: &str,

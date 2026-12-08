@@ -218,10 +218,10 @@ async fn web_users_refine_their_answers_and_follow_the_progress() {
     );
     let agent = tempfile::tempdir().unwrap();
     tasks
-        .attach_agent(Some(crate::answer_refine::tests::agent(
+        .attach_agent(Some(crate::answer_refine::tests::with_agent::agent(
             agent.path(),
             0,
-            crate::answer_refine::tests::CORRECTED,
+            crate::answer_refine::tests::with_agent::CORRECTED,
         )))
         .unwrap();
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
