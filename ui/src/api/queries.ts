@@ -553,3 +553,171 @@ export function useLiveActions() {
     }),
   }
 }
+
+// ── Answers ─────────────────────────────────────────────────────────────────
+
+export type AnswerScope = s.AnswerScopeName
+
+function answerBase(scope: AnswerScope) {
+  return scope === 'user' ? '/api/user-answers' : '/api/answers'
+}
+
+/**
+ * Personal Answers belong to the user, not a project; shared ones to the selected project
+ * version. Share, unshare and the share listing touch both, so they always send the selection.
+ */
+function useAnswerBody(scope: AnswerScope) {
+  const selection = useSelection()
+  const enabled = useFeature('answers')
+  return {
+    ready: enabled && (scope === 'user' || !!selection),
+    body: (input: unknown, both = false) => (scope === 'user' && !both ? { input } : { selection, input }),
+    key: scope === 'user' ? 'user' : selection,
+    selection,
+  }
+}
+
+/** What the Answers list shows of an Answer, from a list page or a search hit. */
+export type AnswerItem = Pick<s.AnswerSummary, 'id' | 'revision' | 'title' | 'question' | 'shared_from' | 'updated_by' | 'updated_at'> & {
+  turn_count?: number
+  origin?: s.AnswerOrigin
+  snippet?: string
+}
+
+/** One page of Answers, newest first, or the best matches for `text`. */
+export function useAnswers(scope: AnswerScope, text: string, enabled = true) {
+  const { ready, body, key } = useAnswerBody(scope)
+  const trimmed = text.trim()
+  const semantic = useFeature('semantic_search')
+  return useQuery({
+    queryKey: ['answers', scope, key, 'list', trimmed],
+    queryFn: async ({ signal }): Promise<{ items: AnswerItem[]; total: number }> => {
+      if (!trimmed) {
+        const list = await post(`${answerBase(scope)}/list`, body({ limit: 100 }), s.answerList, signal)
+        return { items: list.answers, total: list.total }
+      }
+      const found = await post(`${answerBase(scope)}/search`, body({ text: trimmed, mode: semantic ? 'hybrid' : 'fts', limit: 50 }), s.answerSearch, signal)
+      return { items: found.hits, total: found.total }
+    },
+    enabled: ready && enabled,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** One Answer with its thread: the question, every refinement, edit, share and unshare. */
+export function useAnswer(scope: AnswerScope, id: string | undefined) {
+  const { ready, body, key } = useAnswerBody(scope)
+  return useQuery({
+    queryKey: ['answers', scope, key, 'get', id],
+    queryFn: ({ signal }) => post(`${answerBase(scope)}/get`, body({ id, thread: true }), s.answerDetail, signal),
+    enabled: ready && !!id,
+  })
+}
+
+/** Every revision with its author and document, including a deleted (or shared away) Answer's. */
+export function useAnswerHistory(scope: AnswerScope, id: string | undefined, enabled = true) {
+  const { ready, body, key } = useAnswerBody(scope)
+  return useQuery({
+    queryKey: ['answers', scope, key, 'history', id],
+    queryFn: ({ signal }) => post(`${answerBase(scope)}/history`, body({ id }), s.answerHistory, signal),
+    enabled: ready && !!id && enabled,
+  })
+}
+
+/**
+ * The ids of the caller's Answers that are shared into a project: only their sharer may unshare
+ * them. Paged by the server; read until every shared one is known.
+ */
+export function useSharedByMe(enabled = true) {
+  const { ready, body, key } = useAnswerBody('user')
+  return useQuery({
+    queryKey: ['answers', 'user', key, 'shared-by-me'],
+    queryFn: async ({ signal }) => {
+      const ids = new Set<string>()
+      for (let offset = 0, page = 0; page < 10; page++) {
+        const shares = await post('/api/user-answers/shares', body({ state: 'shared', limit: 100, offset }, true), s.answerShares, signal)
+        shares.mine.forEach((item) => ids.add(item.answer.id))
+        offset += shares.mine.length
+        if (shares.mine.length === 0 || offset >= shares.mine_total) break
+      }
+      return ids
+    },
+    enabled: ready && enabled,
+  })
+}
+
+/** Share (personal → project), unshare (project → its sharer) and delete. */
+export function useAnswerActions(scope: AnswerScope) {
+  const { body } = useAnswerBody(scope)
+  const client = useQueryClient()
+  const invalidate = () => client.invalidateQueries({ queryKey: ['answers'] })
+  const base = answerBase(scope)
+  const change = (operation: string, both = false) => (input: { id: string; revision: number }) =>
+    post(`${base}/${operation}`, body({ id: input.id, revision: input.revision }, both), s.answerWritten)
+  return {
+    share: useMutation({ mutationFn: change('share', true), onSettled: invalidate }),
+    unshare: useMutation({ mutationFn: change('unshare', true), onSettled: invalidate }),
+    remove: useMutation({ mutationFn: change('delete'), onSettled: invalidate }),
+  }
+}
+
+export type RefineRequest = {
+  id: string
+  scope: AnswerScope
+  revision: number
+  intent: s.RefineIntent
+  instruction: string
+  quote?: s.AnswerQuote
+}
+
+/** Start a refinement; its progress streams from `/api/answers/refine/{turn_id}/events`. */
+export function useRefine() {
+  const selection = useSelection()
+  return useMutation({
+    mutationFn: (request: RefineRequest) =>
+      post('/api/answers/refine', { selection, input: { ...request, turn_id: crypto.randomUUID() } }, s.refineStatus),
+  })
+}
+
+// ── Unified search ──────────────────────────────────────────────────────────
+
+export type UnifiedSearchInput = {
+  text: string
+  mode: 'fts' | 'semantic' | 'hybrid'
+  kinds: s.SearchKind[]
+  scope: 'all' | 'project' | 'user'
+  since?: string
+  until?: string
+  sort: 'relevance' | 'recent' | 'timeline'
+  period?: s.SearchPeriod
+}
+
+/** Every module at once: tasks, sessions, memories, Answers, docs and code (POST /api/search). */
+export function useUnifiedSearch(input: UnifiedSearchInput) {
+  const selection = useSelection()
+  const text = input.text.trim()
+  const project = selection?.project_dir ?? selection?.project_id
+  return useQuery({
+    queryKey: ['search', project, { ...input, text }],
+    queryFn: ({ signal }) =>
+      post(
+        '/api/search',
+        {
+          text,
+          mode: input.mode,
+          ...(input.kinds.length ? { kinds: input.kinds } : {}),
+          scope: input.scope,
+          ...(input.since ? { since: input.since } : {}),
+          ...(input.until ? { until: input.until } : {}),
+          sort: input.sort,
+          ...(input.sort === 'timeline' && input.period ? { period: input.period } : {}),
+          limit: 50,
+          ...(project ? { project } : {}),
+        },
+        s.unifiedSearch,
+        signal,
+      ),
+    enabled: !!selection && text.length > 0,
+    placeholderData: keepPreviousData,
+  })
+}

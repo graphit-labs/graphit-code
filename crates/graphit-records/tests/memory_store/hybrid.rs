@@ -192,6 +192,8 @@ async fn hybrid_channels_keep_different_archive_revisions_deleted_history_and_un
         &write,
         first.id,
         UpdateMemory {
+            annotation: Default::default(),
+            extension: Default::default(),
             title: None,
             body: Some("new unmatched".into()),
             classification: None,
@@ -536,6 +538,8 @@ async fn hybrid_named_inherited_query_keeps_one_observed_generation_and_isolatio
         &feature_write,
         memory.id,
         UpdateMemory {
+            annotation: Default::default(),
+            extension: Default::default(),
             title: None,
             body: Some("needle changed".into()),
             classification: None,

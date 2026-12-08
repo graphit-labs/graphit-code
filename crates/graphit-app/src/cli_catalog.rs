@@ -1,8 +1,8 @@
 //! CLI commands over the agent catalogue. Each command serializes to one catalogue input and
 //! is called on `/mcp` with JSON delivery; CLI-only operations use `/admin/mcp`.
 use crate::agent_catalog::input::{
-    AstMode, Classification, Direction, ListView, NoteKind, RecordKind, ReferenceKind, Scope,
-    Status, TextMode,
+    AstMode, Classification, Direction, ListView, NoteKind, Period, RecordKind, ReferenceKind,
+    Scope, SearchKind, SearchScope, SearchSort, ShareState, Status, TextMode,
 };
 use clap::{Args, Subcommand, builder::TypedValueParser};
 use graphit_core::project_paths::InstallationPaths;
@@ -478,6 +478,334 @@ fn read_body(path: &std::path::Path, maximum: usize) -> io::Result<String> {
     }
     String::from_utf8(bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "body must be UTF-8"))
+}
+
+// ---------------------------------------------------------------- answer
+
+#[derive(Subcommand)]
+pub enum AnswerCommand {
+    /// List Answers, most recently updated first.
+    List(AnswerList),
+    /// Read one Answer.
+    Get(AnswerGet),
+    /// Search Answers by text.
+    Search(AnswerSearch),
+    /// Create (no --id) or change an Answer.
+    Save(AnswerSave),
+    /// Delete an Answer; its history is kept.
+    Delete(AnswerChange),
+    /// Copy one of your Answers into the project.
+    Share(AnswerShareId),
+    /// Move a project Answer you shared back to your own Answers.
+    Unshare(AnswerShareId),
+    /// List your Answers with their share state in the project.
+    Shares(AnswerShares),
+    /// Ask the default agent to correct, clarify or expand an Answer (or a passage of it),
+    /// or to answer a question about it; waits for its reply and the new revision.
+    Refine(AnswerRefine),
+}
+#[derive(Args, Serialize, Default)]
+pub struct AnswerScope {
+    /// Your personal Answers (default) or the project's.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<Scope>,
+}
+impl AnswerScope {
+    fn project(&self) -> bool {
+        matches!(self.scope, Some(Scope::Project))
+    }
+}
+#[derive(Args, Serialize)]
+pub struct AnswerList {
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub scope: AnswerScope,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct AnswerGet {
+    pub id: String,
+    /// Include every revision.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
+    /// Include the question and refinement thread.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub thread: bool,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub scope: AnswerScope,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct AnswerSearch {
+    pub text: String,
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<TextMode>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub scope: AnswerScope,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct AnswerSave {
+    /// Answer to change; omitted creates one (--question and a document required).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// Markdown; on change it replaces the whole document.
+    #[arg(long, conflicts_with_all = ["document_file", "replace"])]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    /// Read the document from a UTF-8 file, or `-` for standard input.
+    #[arg(long, value_name = "FILE", conflicts_with = "replace")]
+    #[serde(skip)]
+    pub document_file: Option<PathBuf>,
+    /// Omitted: derived from the question.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Replace this passage of the current document; it must occur exactly once.
+    #[arg(long, value_name = "QUOTE", requires = "with")]
+    #[serde(skip)]
+    pub replace: Option<String>,
+    /// The Markdown that replaces the --replace passage.
+    #[arg(long, value_name = "TEXT", requires = "replace")]
+    #[serde(skip)]
+    pub with: Option<String>,
+    /// The revision you read; omitted: the current one.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// Why the Answer changed.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Reference; repeat for each. Replaces the Answer's references.
+    #[arg(long = "reference", value_name = "TYPE:ID:RELATION", value_parser = reference)]
+    #[serde(rename = "references", skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Value>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub scope: AnswerScope,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct AnswerChange {
+    pub id: String,
+    /// The revision you read; omitted: the current one.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub scope: AnswerScope,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct AnswerShareId {
+    pub id: String,
+    /// The revision you read; omitted: the current one.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args)]
+pub struct AnswerRefine {
+    pub id: String,
+    /// What to change, or the question about the Answer.
+    pub instruction: String,
+    /// correct, clarify or expand rewrite the Answer; ask only replies (or adds to it).
+    #[arg(long, value_enum)]
+    intent: RefineIntent,
+    /// The passage the request concerns; it must occur in the Answer.
+    #[arg(long, value_name = "QUOTE")]
+    pub quote: Option<String>,
+    /// The revision you read; omitted: the current one.
+    #[arg(long)]
+    pub revision: Option<u64>,
+    #[command(flatten)]
+    pub scope: AnswerScope,
+    #[command(flatten)]
+    pub project: Project,
+}
+#[derive(Clone, Copy, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
+enum RefineIntent {
+    Correct,
+    Clarify,
+    Expand,
+    Ask,
+}
+impl AnswerRefine {
+    /// The `answer_refine` admin call; its turn id lets the CLI rejoin the refinement while
+    /// it waits.
+    fn call(&self) -> Call {
+        let mut input = json!({
+            "id": self.id,
+            "intent": self.intent,
+            "instruction": self.instruction,
+            "turn_id": ulid::Ulid::generate().to_string(),
+        });
+        if let Some(quote) = &self.quote {
+            input["quote"] = json!({"text": quote});
+        }
+        if let Some(revision) = self.revision {
+            input["revision"] = json!(revision);
+        }
+        let mut args = Map::new();
+        args.insert("input".into(), input);
+        if let Some(scope) = self.scope.scope {
+            args.insert("scope".into(), json!(scope));
+        }
+        if let Some(project) = &self.project.project {
+            args.insert("project".into(), json!(project));
+        }
+        Call {
+            mount: Mount::Admin,
+            tool: "answer_refine",
+            args,
+            scoped: true,
+        }
+    }
+}
+#[derive(Args, Serialize)]
+pub struct AnswerShares {
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<ShareState>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+impl AnswerCommand {
+    pub fn call(&mut self, max_input_bytes: usize) -> io::Result<Call> {
+        let (call, scoped) = match self {
+            Self::List(input) => (
+                Call::catalog("answer_search", &*input)?,
+                input.scope.project(),
+            ),
+            Self::Get(input) => (Call::catalog("answer_get", &*input)?, input.scope.project()),
+            Self::Search(input) => (
+                Call::catalog("answer_search", &*input)?,
+                input.scope.project(),
+            ),
+            Self::Save(input) => {
+                if let Some(path) = input.document_file.take() {
+                    input.document = Some(read_body(&path, max_input_bytes)?);
+                }
+                let mut call = Call::catalog("answer_save", &*input)?;
+                if let (Some(quote), Some(text)) = (input.replace.take(), input.with.take()) {
+                    call = call.with("replacement", json!({"quote":{"text":quote},"text":text}));
+                }
+                (call, input.scope.project())
+            }
+            Self::Delete(input) => (
+                Call::catalog("answer_delete", &*input)?,
+                input.scope.project(),
+            ),
+            Self::Share(input) => (
+                Call::catalog("answer_share", &*input)?.with("operation", "share"),
+                true,
+            ),
+            Self::Unshare(input) => (
+                Call::catalog("answer_share", &*input)?.with("operation", "unshare"),
+                true,
+            ),
+            Self::Shares(input) => (
+                Call::catalog("answer_share", &*input)?.with("operation", "list"),
+                true,
+            ),
+            Self::Refine(input) => (input.call(), true),
+        };
+        Ok(Call { scoped, ..call })
+    }
+}
+
+// ---------------------------------------------------------------- search
+
+/// One ranked search over tasks, sessions, Memory, Answers, Knowledge and code.
+#[derive(Args, Serialize)]
+pub struct Search {
+    pub text: String,
+    /// Default hybrid; without an embedding model each source falls back to fts.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<TextMode>,
+    /// Only these kinds (repeat or comma-separate); omitted: every kind.
+    #[arg(long = "kind", value_enum, value_delimiter = ',')]
+    #[serde(rename = "kinds", skip_serializing_if = "Vec::is_empty")]
+    kinds: Vec<SearchKind>,
+    /// project, user (your personal Memory and Answers) or all (default).
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<SearchScope>,
+    /// Updated at or after: RFC 3339, YYYY-MM-DD, or a span back from now (7d, 2w).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// Updated at or before (a date includes the whole day).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// relevance (default), recent (newest first) or timeline (oldest first, bucketed).
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sort: Option<SearchSort>,
+    /// Timeline bucket size; omitted: chosen from the hits' span.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    period: Option<Period>,
+    /// At most 100 (default 20).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+impl Search {
+    pub fn call(&self) -> io::Result<Call> {
+        let call = Call::catalog("search", self)?;
+        // Only the caller's own records: no project to resolve.
+        let scoped = self.scope != Some(SearchScope::User);
+        Ok(Call { scoped, ..call })
+    }
 }
 
 // ---------------------------------------------------------------- references
@@ -1076,6 +1404,9 @@ mod tests {
         Ast(AstCommand),
         #[command(subcommand)]
         Knowledge(KnowledgeCommand),
+        #[command(subcommand)]
+        Answer(AnswerCommand),
+        Search(Search),
     }
     fn call(args: &[&str]) -> Call {
         match Cli::try_parse_from(std::iter::once("graphit").chain(args.iter().copied())).unwrap() {
@@ -1083,6 +1414,8 @@ mod tests {
             Cli::Memory(mut command) => command.call(1 << 20),
             Cli::Ast(command) => command.call(),
             Cli::Knowledge(command) => command.call(),
+            Cli::Answer(mut command) => command.call(1 << 20),
+            Cli::Search(command) => command.call(),
         }
         .unwrap()
     }
@@ -1183,6 +1516,88 @@ mod tests {
                 "knowledge_get",
                 json!({"slug":"intro"}),
             ),
+            (
+                &["answer", "list", "--limit", "5", "--cursor", "10"],
+                "answer_search",
+                json!({"limit":5,"cursor":"10"}),
+            ),
+            (
+                &["answer", "search", "why", "--scope", "project"],
+                "answer_search",
+                json!({"text":"why","scope":"project"}),
+            ),
+            (
+                &["answer", "get", "A", "--thread"],
+                "answer_get",
+                json!({"id":"A","thread":true}),
+            ),
+            (
+                &["answer", "save", "--question", "Q", "--document", "D"],
+                "answer_save",
+                json!({"question":"Q","document":"D"}),
+            ),
+            (
+                &[
+                    "answer",
+                    "save",
+                    "--id",
+                    "A",
+                    "--replace",
+                    "old",
+                    "--with",
+                    "new",
+                    "--revision",
+                    "2",
+                    "--note",
+                    "fix",
+                ],
+                "answer_save",
+                json!({"id":"A","revision":2,"note":"fix",
+                    "replacement":{"quote":{"text":"old"},"text":"new"}}),
+            ),
+            (
+                &["answer", "delete", "A", "--revision", "3"],
+                "answer_delete",
+                json!({"id":"A","revision":3}),
+            ),
+            (
+                &["answer", "share", "A"],
+                "answer_share",
+                json!({"id":"A","operation":"share"}),
+            ),
+            (
+                &["answer", "unshare", "P", "--project", "p"],
+                "answer_share",
+                json!({"id":"P","project":"p","operation":"unshare"}),
+            ),
+            (
+                &["answer", "shares", "--state", "private"],
+                "answer_share",
+                json!({"state":"private","operation":"list"}),
+            ),
+            (
+                &[
+                    "search",
+                    "retry policy",
+                    "--kind",
+                    "memory,answer",
+                    "--kind",
+                    "task",
+                    "--since",
+                    "7d",
+                    "--sort",
+                    "timeline",
+                    "--period",
+                    "week",
+                    "--mode",
+                    "fts",
+                    "--limit",
+                    "5",
+                ],
+                "search",
+                json!({"text":"retry policy","kinds":["memory","answer","task"],"since":"7d",
+                    "sort":"timeline","period":"week","mode":"fts","limit":5}),
+            ),
         ];
         for (args, tool, expected) in cases {
             let call = call(args);
@@ -1199,6 +1614,50 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{tool}: {e}"));
         }
         assert!(!call(&["memory", "get", "M", "--scope", "user"]).scoped);
+        assert!(!call(&["answer", "get", "A"]).scoped);
+        assert!(call(&["answer", "get", "A", "--scope", "project"]).scoped);
+        assert!(call(&["answer", "shares"]).scoped);
+        assert!(call(&["search", "x"]).scoped);
+        assert!(!call(&["search", "x", "--scope", "user"]).scoped);
+        assert!(
+            Cli::try_parse_from(["graphit", "answer", "save", "--id", "A", "--replace", "x"])
+                .is_err()
+        );
+        let mut refine = call(&[
+            "answer",
+            "refine",
+            "A",
+            "Fix the port",
+            "--intent",
+            "correct",
+            "--quote",
+            "port 80",
+            "--revision",
+            "2",
+            "--scope",
+            "project",
+            "--project",
+            "p",
+        ]);
+        assert_eq!(
+            (refine.mount, refine.tool, refine.scoped),
+            (Mount::Admin, "answer_refine", true)
+        );
+        let turn = refine.args["input"]
+            .as_object_mut()
+            .unwrap()
+            .remove("turn_id")
+            .unwrap();
+        assert!(
+            turn.as_str()
+                .is_some_and(|turn| turn.parse::<ulid::Ulid>().is_ok())
+        );
+        assert_eq!(
+            Value::Object(refine.args),
+            json!({"input":{"id":"A","intent":"correct","instruction":"Fix the port",
+                "quote":{"text":"port 80"},"revision":2},"scope":"project","project":"p"})
+        );
+        assert!(Cli::try_parse_from(["graphit", "answer", "refine", "A", "x"]).is_err());
         assert!(Cli::try_parse_from(["graphit", "task", "save", "--reference", "bad"]).is_err());
         assert!(Cli::try_parse_from(["graphit", "ast", "source"]).is_err());
     }

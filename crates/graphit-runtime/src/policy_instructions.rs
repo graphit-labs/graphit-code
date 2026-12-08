@@ -129,7 +129,8 @@ pub fn module_mandate(
         | Module::Hooks
         | Module::Agent
         | Module::Dream
-        | Module::DaemonUi => return Err(UnsupportedPolicyModule { module }),
+        | Module::DaemonUi
+        | Module::Answer => return Err(UnsupportedPolicyModule { module }),
     })
 }
 
@@ -168,14 +169,17 @@ pub fn policy_prompt(prompt: PolicyPrompt) -> PolicyTemplateSet {
 pub enum FeatureJob {
     LiveSearch,
     Dream,
+    /// Refine a saved Answer: correct, clarify, expand or answer a question about it.
+    AnswerRefine,
 }
 impl FeatureJob {
-    pub const ALL: [Self; 2] = [Self::LiveSearch, Self::Dream];
+    pub const ALL: [Self; 3] = [Self::LiveSearch, Self::Dream, Self::AnswerRefine];
     /// The job's template name and MCP prompt name.
     pub const fn name(self) -> &'static str {
         match self {
             Self::LiveSearch => "live-search",
             Self::Dream => "dream",
+            Self::AnswerRefine => "answer-refine",
         }
     }
 }
@@ -194,13 +198,15 @@ pub fn feature_prompt(transport: FeatureTransport) -> PolicyTemplateSet {
             "features/cli.md",
             None,
             "features/live-search.md",
-            "features/dream.md"
+            "features/dream.md",
+            "features/answer-refine.md"
         ),
         FeatureTransport::Mcp => policy_set!(
             "features/mcp.md",
             None,
             "features/live-search.md",
-            "features/dream.md"
+            "features/dream.md",
+            "features/answer-refine.md"
         ),
     }
 }

@@ -1,7 +1,9 @@
 use super::{MemoryEmbeddingCause, MemoryEmbeddingModel};
 use crate::model_service::{EmbedInput, EmbedOperation, RpcLimits};
-use graphit_auth::{Permission, Principal, authorize};
+use graphit_auth::{Principal, authorize};
 use graphit_records::{
+    answer_store::NativeUserAnswerStore,
+    corpus::Corpus,
     memory_store::{
         MemoryEmbeddingAttachment, MemoryHybridQuery, MemoryHybridSearchOptions,
         MemorySemanticSearchOptions, MemoryStoreError, MemoryStoreReadLimits,
@@ -72,7 +74,7 @@ impl MemoryEmbeddingModel<'_> {
         self.original.check().map_err(MemoryStoreError::Request)
     }
 
-    /// Each chunk commits separately.
+    /// Each chunk commits separately. Indexes the USER corpus the identity's recipe names.
     pub async fn index_user<E, F, Fut>(
         &self,
         principal: &Principal,
@@ -86,16 +88,30 @@ impl MemoryEmbeddingModel<'_> {
         Fut: Future<Output = Result<Vec<Vec<f32>>, E>>,
     {
         self.check()?;
-        authorize(principal, Permission::WriteMemory).map_err(MemoryStoreError::Auth)?;
-        let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeUserMemoryStore::capture_embeddings(
-                self.original,
-                principal,
-                self.identity.clone(),
-                read_limits,
-            )
-            .await?
-        else {
+        // The identity's recipe names the USER corpus (Memory or Answers) this indexes.
+        let records = self.identity.corpus();
+        authorize(principal, records.ordinary_write()).map_err(MemoryStoreError::Auth)?;
+        let captured = match records {
+            Corpus::Memory => {
+                NativeUserMemoryStore::capture_embeddings(
+                    self.original,
+                    principal,
+                    self.identity.clone(),
+                    read_limits,
+                )
+                .await?
+            }
+            Corpus::Answer => {
+                NativeUserAnswerStore::capture_embeddings(
+                    self.original,
+                    principal,
+                    self.identity.clone(),
+                    read_limits,
+                )
+                .await?
+            }
+        };
+        let UserMemoryEmbeddingCorpusRead::Published(mut corpus) = captured else {
             self.check()?;
             return Ok(UserMemoryEmbeddingIndexRead::NoCorpus);
         };

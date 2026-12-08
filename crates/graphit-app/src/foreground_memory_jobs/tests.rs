@@ -114,7 +114,12 @@ async fn foreground_memory_jobs_no_corpus_cancel_and_foreign_checkout_fail_close
         };
         assert!(matches!(
             resources
-                .index(paths, &context, &cancellation)
+                .index(
+                    paths,
+                    &context,
+                    graphit_records::corpus::Corpus::Memory,
+                    &cancellation
+                )
                 .await
                 .unwrap(),
             MemoryEmbeddingIndexRead::NoCorpus
@@ -128,14 +133,24 @@ async fn foreground_memory_jobs_no_corpus_cancel_and_foreign_checkout_fail_close
         let cancelled = Cancellation::default();
         cancelled.cancel();
         let error = resources
-            .index(&projects[1].0, &foreign, &cancelled)
+            .index(
+                &projects[1].0,
+                &foreign,
+                graphit_records::corpus::Corpus::Memory,
+                &cancelled,
+            )
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
     }
     assert_eq!(
         resources
-            .index(&projects[0].0, &foreign, &cancellation)
+            .index(
+                &projects[0].0,
+                &foreign,
+                graphit_records::corpus::Corpus::Memory,
+                &cancellation
+            )
             .await
             .unwrap_err()
             .kind(),
@@ -145,7 +160,12 @@ async fn foreground_memory_jobs_no_corpus_cancel_and_foreign_checkout_fail_close
     stopped.cancel();
     assert_eq!(
         resources
-            .index(&projects[1].0, &foreign, &stopped)
+            .index(
+                &projects[1].0,
+                &foreign,
+                graphit_records::corpus::Corpus::Memory,
+                &stopped
+            )
             .await
             .unwrap_err()
             .kind(),
@@ -154,7 +174,12 @@ async fn foreground_memory_jobs_no_corpus_cancel_and_foreign_checkout_fail_close
     fixture.remove_provider(Some(&foreground.auth));
     assert!(
         resources
-            .index(&projects[1].0, &foreign, &cancellation)
+            .index(
+                &projects[1].0,
+                &foreign,
+                graphit_records::corpus::Corpus::Memory,
+                &cancellation
+            )
             .await
             .is_err()
     );
@@ -596,6 +621,7 @@ async fn assert_indexed(foreground: &ForegroundSource, index: usize, memory: &Me
         request.snapshot(),
         crate::foreground_memory_jobs::MemoryJobResources::memory_identity(
             &crate::embedding_service::EmbeddingMetadata::local(&expected).unwrap(),
+            graphit_records::corpus::Corpus::Memory,
         )
         .unwrap(),
         std::time::Duration::from_secs(120),
@@ -1172,7 +1198,12 @@ async fn browser_search_fixture_with_services(
                 version: version.clone(),
             };
             resources
-                .index(paths, &selected, &cancellation)
+                .index(
+                    paths,
+                    &selected,
+                    graphit_records::corpus::Corpus::Memory,
+                    &cancellation,
+                )
                 .await
                 .unwrap();
         }

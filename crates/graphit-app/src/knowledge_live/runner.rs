@@ -42,6 +42,7 @@ impl LiveSessionService {
         service: &AgentService,
         allowed: &(dyn Fn() -> bool + Sync),
         launch: Option<&crate::live_agent_tools::LiveMcpLaunch<'_>>,
+        answers: Option<&crate::live_answers::LiveAnswers>,
     ) -> Result<TurnReceipt, LiveError> {
         access.write()?;
         if self.stop.is_cancelled() {
@@ -59,7 +60,7 @@ impl LiveSessionService {
             slot: Arc::clone(&slot),
             finished: true,
         };
-        let (workspace, model, agent, native_session) = {
+        let (workspace, model, agent, native_session, project, artifacts) = {
             let mut state = slot
                 .lock()
                 .map_err(|_| io::Error::other("Live custody lock"))?;
@@ -123,6 +124,8 @@ impl LiveSessionService {
                         stored.session.model.clone(),
                         agent,
                         stored.native_session.clone(),
+                        stored.session.project.clone(),
+                        stored.session.artifacts.clone(),
                     );
                     append(
                         stored,
@@ -159,7 +162,7 @@ impl LiveSessionService {
             state.abandoned = false;
             custody.finished = false;
             state.changed.send_replace(());
-            (workspace, values.0, values.1, values.2)
+            (workspace, values.0, values.1, values.2, values.3, values.4)
         };
         let cwd = workspace
             .lock()
@@ -195,6 +198,7 @@ impl LiveSessionService {
                         joined: true,
                         clean: true,
                         persisted: false,
+                        answer: None,
                     };
                     return self.finish_turn(access, id, &slot, &mut custody, terminal, None);
                 }
@@ -222,6 +226,30 @@ impl LiveSessionService {
             Err(agent::Error::Agent(_)) => Some(FailureCode::Native),
         };
         let cancelled = access.original().cancellation().is_cancelled();
+        // A completed turn is kept as the asker's USER Answer; a failed save leaves the turn
+        // successful and says so.
+        let answer = match (&result, answers) {
+            (Ok(outcome), Some(answers)) if error.is_none() && !cancelled => Some(
+                answers
+                    .capture(
+                        access.original().snapshot(),
+                        access.principal(),
+                        crate::live_answers::LiveTurn {
+                            session_id: id,
+                            turn_id: &input.turn_id,
+                            question: &input.text,
+                            answer: &outcome.answer,
+                            project_id: &project.project_id,
+                            project_version: &project.project_version,
+                            binding: service.binding().as_str(),
+                            model: &model,
+                            artifacts: &artifacts,
+                        },
+                    )
+                    .await,
+            ),
+            _ => None,
+        };
         let terminal = KnownTerminal {
             turn_id: input.turn_id.clone(),
             outcome: if cancelled {
@@ -235,6 +263,7 @@ impl LiveSessionService {
             joined: true,
             clean: true,
             persisted: false,
+            answer,
         };
         self.finish_turn(access, id, &slot, &mut custody, terminal, native)
     }
@@ -306,6 +335,9 @@ impl LiveSessionService {
                 if !exists {
                     if let Some(code) = terminal.error {
                         append(stored, Some(&terminal.turn_id), EventData::Error { code })?;
+                    }
+                    if let Some(answer) = &terminal.answer {
+                        append(stored, Some(&terminal.turn_id), answer.clone().into())?;
                     }
                     append(
                         stored,

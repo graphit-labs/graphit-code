@@ -76,9 +76,10 @@ pub(crate) async fn project_storage<E: StoreFault>(
     Ok(storage)
 }
 
-/// The remote USER Memory corpus of the principal's USER namespace.
+/// The remote `module` corpus (`"memory"` or `"answer"`) of the principal's USER namespace.
 pub(crate) async fn user_storage<E: StoreFault>(
     principal: &Principal,
+    module: &'static str,
 ) -> Result<Option<RemoteRecordStorage>, E> {
     let StoreOwner::User {
         installation_id, ..
@@ -89,6 +90,7 @@ pub(crate) async fn user_storage<E: StoreFault>(
     let storage = principal
         .record_storage(RecordStorageScope::User {
             installation_id: installation_id.clone(),
+            module,
         })
         .await?;
     if let Some(storage) = &storage {

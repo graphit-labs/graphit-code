@@ -165,6 +165,7 @@ fn read_failure(error: crate::live_agent_tools::Error) -> Response {
         E::Read(error) => error.response(),
         E::Live(error) => crate::task_server::browser::live::response(&error),
         E::Knowledge(_) => (StatusCode::CONFLICT, "knowledge_read_failed"),
+        E::Answer(failure) => (failure.status, failure.code),
     };
     (status, Json(serde_json::json!({"error":{"code":code}}))).into_response()
 }

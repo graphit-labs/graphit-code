@@ -167,6 +167,7 @@ fn owner_and_generation_decoders_are_closed_and_reject_normalized_installations(
 
 fn memory() -> Memory {
     Memory {
+        extension: Default::default(),
         id: MemoryId::new(NonZeroU128::new(1).unwrap()),
         revision: 1,
         title: "Literal title".into(),
@@ -214,6 +215,8 @@ fn audit_and_history_serialize_shared_canonical_domain_without_project_fields() 
             idempotency_key: "update".into(),
             reason: "Literal reason".into(),
             change: UpdateMemory {
+                annotation: Default::default(),
+                extension: Default::default(),
                 title: None,
                 body: Some(after.body.clone()),
                 classification: None,

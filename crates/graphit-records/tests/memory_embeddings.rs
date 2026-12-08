@@ -77,6 +77,8 @@ fn hits(value: MemorySemanticSearchRead) -> (usize, Vec<MemorySemanticHit>) {
 }
 fn update(_memory: &Memory, _key: &str, body: &str) -> UpdateMemory {
     UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: None,
         body: Some(body.into()),
         classification: None,

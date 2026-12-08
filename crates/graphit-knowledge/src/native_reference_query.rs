@@ -35,6 +35,7 @@ pub(crate) fn target(input: KnowledgeLogicalTarget<'_>) -> data::KnowledgeRefere
             ReferenceTargetKind::Session => KnowledgeReferenceTargetKind::Session,
             ReferenceTargetKind::Memory => KnowledgeReferenceTargetKind::Memory,
             ReferenceTargetKind::Knowledge => KnowledgeReferenceTargetKind::Knowledge,
+            ReferenceTargetKind::Answer => KnowledgeReferenceTargetKind::Answer,
         },
         namespace: KnowledgeReferenceNamespace {
             scope: match input.scope {

@@ -15,7 +15,9 @@ describe('Memory', () => {
     await user.click(item)
     await waitFor(() => expect(router.state.location.pathname).toMatch(/^\/memory\/project\//))
     expect(await screen.findByRole('heading', { level: 1, name: 'One cargo build at a time' })).toBeInTheDocument()
-    expect(screen.getByText('CARGO_BUILD_JOBS=8')).toBeInTheDocument()
+    // The list's line shows the body too; the opened memory is the other match.
+    const body = screen.getAllByText('CARGO_BUILD_JOBS=8').filter((el) => !list.contains(el))
+    expect(body).toHaveLength(1)
   })
 
   it('creates a personal memory', async () => {

@@ -205,6 +205,17 @@ pub(in crate::source_server) fn apply_selected(
         }
         _ => None,
     };
+    // Remove takes a server MCP's folder and the entries its install wrote; forget leaves
+    // both to the user.
+    let server_name = match (&selected.backend, operation) {
+        (InstalledBackend::Native, Operation::Remove) if kind == ArtifactType::Mcp => Some(
+            selected
+                .alias
+                .clone()
+                .unwrap_or_else(|| id.basename().to_owned()),
+        ),
+        _ => None,
+    };
     current()?;
     let result = match operation {
         Operation::Remove => writer.remove(&key),
@@ -218,6 +229,11 @@ pub(in crate::source_server) fn apply_selected(
     drop(writer);
     if let Some(file) = hook_file {
         super::unregister_hook(state, paths, &file, request)?;
+    }
+    if let Some(name) = server_name
+        && graphit_hub::mcp_server::validate_name(&name).is_ok()
+    {
+        super::mcp_server::remove(state, paths, &name, outcome)?;
     }
     if let Some(power) = power {
         current()?;

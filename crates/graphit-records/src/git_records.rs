@@ -1,4 +1,4 @@
-//! Git transitions over authorized Task and Memory Lance snapshots.
+//! Git transitions over authorized Task, Memory and shared Answer Lance snapshots.
 use crate::{memory_store, task_store};
 use arrow_array::{Array, RecordBatch, StringArray};
 use graphit_auth::{Permission, Principal};
@@ -30,6 +30,17 @@ pub enum GitRecordsTransition {
 pub enum GitRecordModule {
     Memory,
     Task,
+    Answer,
+}
+impl GitRecordModule {
+    /// The record corpus a Memory-layout module snapshots; Task has its own layout.
+    fn corpus(self) -> Option<crate::corpus::Corpus> {
+        match self {
+            Self::Memory => Some(crate::corpus::Corpus::Memory),
+            Self::Answer => Some(crate::corpus::Corpus::Answer),
+            Self::Task => None,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +78,9 @@ pub enum GitRecordsOutcome {
     Applied {
         memory: GitModuleReport,
         task: GitModuleReport,
+        /// Present when the transition covered shared Answers.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        answer: Option<GitModuleReport>,
     },
     Blocked {
         conflicts: Vec<GitRecordConflict>,
@@ -200,7 +214,9 @@ pub(crate) enum ReadLimits {
 }
 fn invalid_auth(module: GitRecordModule, error: graphit_auth::AuthError) -> GitRecordsError {
     match module {
-        GitRecordModule::Memory => memory_store::MemoryStoreError::Auth(error).into(),
+        GitRecordModule::Memory | GitRecordModule::Answer => {
+            memory_store::MemoryStoreError::Auth(error).into()
+        }
         GitRecordModule::Task => task_store::TaskStoreError::Auth(error).into(),
     }
 }
@@ -243,7 +259,8 @@ fn check_principal(
 }
 
 /// Probe the two authorized datasets, including remote tags created by another
-/// instance. Native tags are the authoritative Git snapshot association.
+/// instance. Native tags are the authoritative Git snapshot association. Shared
+/// Answers never decide it: commits from before Answers existed have none.
 pub async fn has_git_commit(
     original: &Arc<SnapshotContext>,
     principal: &Principal,
@@ -253,7 +270,13 @@ pub async fn has_git_commit(
 ) -> Result<bool, GitRecordsError> {
     check_principal(original, principal)?;
     oid(commit)?;
-    let memory_capture = memory_store::git::capture(original, principal, memory_limits).await?;
+    let memory_capture = memory_store::git::capture(
+        crate::corpus::Corpus::Memory,
+        original,
+        principal,
+        memory_limits,
+    )
+    .await?;
     let memory_tag = if let Some(capture) = memory_capture {
         tagged(original, &capture, commit).await?
     } else {
@@ -271,12 +294,17 @@ pub async fn has_git_commit(
     Ok(task_tag.is_some())
 }
 
+/// Apply `transition` to Memory and Task and, with `answer_limits` and a principal holding
+/// `MutateModule(Answer)`, to the project's shared Answers. A commit without an Answer
+/// snapshot (made before Answers existed) leaves the working Answers as they are; Answer
+/// conflicts block the transition like Memory and Task conflicts.
 pub async fn apply(
     original: &Arc<SnapshotContext>,
     principal: &Principal,
     transition: GitRecordsTransition,
     memory_limits: memory_store::MemoryStoreWriteLimits,
     task_limits: task_store::TaskStoreWriteLimits,
+    answer_limits: Option<memory_store::MemoryStoreWriteLimits>,
 ) -> Result<GitRecordsOutcome, GitRecordsError> {
     check_principal(original, principal)?;
     for value in match &transition {
@@ -299,7 +327,13 @@ pub async fn apply(
         original,
         principal,
         GitRecordModule::Memory,
-        memory_store::git::capture(original, principal, memory_limits).await?,
+        memory_store::git::capture(
+            crate::corpus::Corpus::Memory,
+            original,
+            principal,
+            memory_limits,
+        )
+        .await?,
         &transition,
         &mut conflicts,
         &mut missing,
@@ -317,11 +351,47 @@ pub async fn apply(
         ReadLimits::Task(task_limits.read),
     )
     .await?;
+    let answer_limits = answer_limits.filter(|_| {
+        principal.has(Permission::MutateModule(
+            graphit_core::module_settings::Module::Answer,
+        ))
+    });
+    let answer_plan = match answer_limits {
+        Some(limits) => {
+            // Missing Answer snapshots never block: the plan stays a no-op.
+            let mut absent = Vec::new();
+            let plan = prepare(
+                original,
+                principal,
+                GitRecordModule::Answer,
+                memory_store::git::capture(
+                    crate::corpus::Corpus::Answer,
+                    original,
+                    principal,
+                    limits,
+                )
+                .await?,
+                &transition,
+                &mut conflicts,
+                &mut absent,
+                ReadLimits::Memory(limits.read),
+            )
+            .await?;
+            Some((limits, plan))
+        }
+        None => None,
+    };
     if !conflicts.is_empty() || !missing.is_empty() {
         return Ok(GitRecordsOutcome::Blocked { conflicts, missing });
     }
-    let memory_report =
-        memory_store::git::execute(original, principal, memory_limits, memory_plan).await?;
+    let memory_report = memory_store::git::execute(
+        crate::corpus::Corpus::Memory,
+        original,
+        principal,
+        memory_limits,
+        memory_plan,
+    )
+    .await?;
     let task_report = task_store::git::execute(original, principal, task_limits, task_plan)
         .await
         .map_err(|mut error| {
@@ -330,9 +400,31 @@ pub async fn apply(
             }
             error
         })?;
+    let answer_report = match answer_plan {
+        Some((limits, plan)) => Some(
+            memory_store::git::execute(
+                crate::corpus::Corpus::Answer,
+                original,
+                principal,
+                limits,
+                plan,
+            )
+            .await
+            .map_err(|mut error| {
+                let done = [&memory_report, &task_report]
+                    .into_iter()
+                    .filter(|report| report.effect != GitRecordEffect::Unchanged)
+                    .cloned();
+                error.partial.splice(0..0, done);
+                error
+            })?,
+        ),
+        None => None,
+    };
     Ok(GitRecordsOutcome::Applied {
         memory: memory_report,
         task: task_report,
+        answer: answer_report,
     })
 }
 
@@ -398,11 +490,11 @@ async fn index(
                 return Err(invalid("duplicate or unordered Git record row"));
             }
             prior = Some(key.into());
-            let (family, vector) = match module {
-                GitRecordModule::Memory => {
-                    memory_store::git::validate_row(original, project, &batch, row)?
+            let (family, vector) = match module.corpus() {
+                Some(corpus) => {
+                    memory_store::git::validate_row(corpus, original, project, &batch, row)?
                 }
-                GitRecordModule::Task => task_store::git::validate_row(original, &batch, row)?,
+                None => task_store::git::validate_row(original, &batch, row)?,
             };
             result
                 .keys
@@ -813,11 +905,11 @@ async fn vector_metadata(
         let Some(batch) = next else { break };
         for row in 0..batch.num_rows() {
             original.check()?;
-            let (_, vector) = match capture.module {
-                GitRecordModule::Memory => {
-                    memory_store::git::validate_row(original, project, &batch, row)?
+            let (_, vector) = match capture.module.corpus() {
+                Some(corpus) => {
+                    memory_store::git::validate_row(corpus, original, project, &batch, row)?
                 }
-                GitRecordModule::Task => task_store::git::validate_row(original, &batch, row)?,
+                None => task_store::git::validate_row(original, &batch, row)?,
             };
             let key = text(&batch, "row_key", row)?.to_owned();
             if vectors
@@ -841,9 +933,10 @@ async fn compatible(
         .map(|(key, vector)| (key.clone(), vector))
         .collect();
     original.check()?;
-    let result = match capture.module {
-        GitRecordModule::Memory => {
+    let result = match capture.module.corpus() {
+        Some(corpus) => {
             memory_store::git::compatible_vectors(
+                corpus,
                 original,
                 &target.pin,
                 &candidates,
@@ -851,7 +944,7 @@ async fn compatible(
             )
             .await
         }
-        GitRecordModule::Task => {
+        None => {
             task_store::git::compatible_vectors(original, &target.pin, &candidates, capture.limits)
                 .await
         }
@@ -937,9 +1030,10 @@ async fn make_delta(
         .filter(|(key, _)| !ours.vectors.contains_key(*key) && !source_keys.contains(*key))
         .map(|(key, value)| (key.clone(), value))
         .collect();
-    let other_compatible = match module {
-        GitRecordModule::Memory => {
+    let other_compatible = match module.corpus() {
+        Some(corpus) => {
             memory_store::git::compatible_vectors(
+                corpus,
                 original,
                 &capture.pin,
                 &other_candidates,
@@ -947,7 +1041,7 @@ async fn make_delta(
             )
             .await?
         }
-        GitRecordModule::Task => {
+        None => {
             task_store::git::compatible_vectors(
                 original,
                 &capture.pin,
@@ -958,9 +1052,10 @@ async fn make_delta(
         }
     };
     source_keys.extend(other_compatible);
-    let keep_keys = match module {
-        GitRecordModule::Memory => {
+    let keep_keys = match module.corpus() {
+        Some(corpus) => {
             memory_store::git::compatible_vectors(
+                corpus,
                 original,
                 &target.pin,
                 &candidates,
@@ -968,7 +1063,7 @@ async fn make_delta(
             )
             .await?
         }
-        GitRecordModule::Task => {
+        None => {
             task_store::git::compatible_vectors(original, &target.pin, &candidates, capture.limits)
                 .await?
         }
@@ -1346,7 +1441,11 @@ mod tests {
             Instant::now() + Duration::from_secs(30),
             Cancellation::default(),
         ));
-        for module in [GitRecordModule::Memory, GitRecordModule::Task] {
+        for module in [
+            GitRecordModule::Memory,
+            GitRecordModule::Task,
+            GitRecordModule::Answer,
+        ] {
             let temp = tempfile::tempdir().unwrap();
             let path = temp.path().join("records.lance");
             let uri = path.to_str().unwrap();

@@ -349,8 +349,6 @@ services:
     response_body_bytes: 1048576
     dimensions: 768
     max_input_bytes: 1048576
-    vector_json_bytes: 1048576
-    metadata_bytes: 65536
     upstream:
       protocol: gguf-embeddinggemma2
       model: embeddinggemma2
@@ -375,10 +373,9 @@ services:
     response_body_bytes: 4194304
     dimensions: 768
     max_input_bytes: 1048576
-    vector_json_bytes: 1048576
-    metadata_bytes: 65536
+    max_input_tokens: 2048
     upstream:
-      protocol: OpenAI-compatible
+      protocol: openai-compatible
       model: gt-fake
       model_revision: gt-fake-r1
       recipe: retrieval-v1

@@ -7,6 +7,7 @@ pub(super) const LIST: &str = "graphit_knowledge_list";
 pub(super) const TASK_REFERENCES: &str = "graphit_task_references";
 pub(super) const KNOWLEDGE_REFERENCES: &str = "graphit_knowledge_references";
 pub(super) const LINT: &str = "graphit_knowledge_lint";
+pub(super) const ANSWER_REFINE: &str = "graphit_answer_refine";
 pub(super) async fn call(
     server: &SourceServer,
     call: CallToolRequestParams,
@@ -19,6 +20,7 @@ pub(super) async fn call(
         LINT => "knowledge_lint",
         TASK_REFERENCES => "task_references",
         KNOWLEDGE_REFERENCES => "knowledge_references",
+        ANSWER_REFINE => "answer_refine",
         _ => return failure("unknown record tool"),
     };
     let mut arguments = call.arguments.unwrap_or_default();
@@ -49,6 +51,17 @@ impl SourceServer {
         let Some(parts) = context.extensions.get::<Parts>() else {
             return failure("native credentials required");
         };
+        self.forward_with(operation, body, &parts.headers, &context.ct)
+            .await
+    }
+    /// [`Self::forward`] with the request's headers and cancellation.
+    pub(super) async fn forward_with(
+        &self,
+        operation: &str,
+        body: Value,
+        headers: &axum::http::HeaderMap,
+        cancelled: &CancellationToken,
+    ) -> CallToolResult {
         let tasks = match self.task_server() {
             Ok(value) => value,
             Err(_) => return failure("record service unavailable"),
@@ -61,8 +74,8 @@ impl SourceServer {
             return failure("input limit");
         }
         let response = tokio::select! {
-            response=crate::task_server::native_records::http(AxumState(tasks),Path(operation.to_owned()),parts.headers.clone(),bytes.into())=>response,
-            ()=context.ct.cancelled()=>return failure("request cancelled"),
+            response=crate::task_server::native_records::http(AxumState(tasks),Path(operation.to_owned()),headers.clone(),bytes.into())=>response,
+            ()=cancelled.cancelled()=>return failure("request cancelled"),
             ()=self.0.stop.cancelled()=>return failure("service stopped"),
         };
         let status = response.status();
@@ -110,6 +123,10 @@ mod tests {
                 Permission::WriteOwnTask,
                 Permission::CoordinateTask,
                 Permission::WriteMemory,
+                Permission::ReadUser,
+                Permission::MutateUser,
+                Permission::Read(Module::Answer),
+                Permission::MutateModule(Module::Answer),
                 Permission::Configure,
             ],
             Brand::default(),
@@ -229,6 +246,80 @@ mod tests {
             let result = call(&client, name, input).await;
             assert_ne!(result.is_error, Some(true), "{name}: {result:?}");
         }
+        // Answers: the caller's own by default, shared into the project and back.
+        let field = |result: &CallToolResult, key: &str| {
+            text(result)
+                .lines()
+                .find_map(|line| {
+                    line.trim()
+                        .strip_prefix(&format!("{key}: "))
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| panic!("{key} in {}", text(result)))
+        };
+        let saved = call(
+            &client,
+            "graphit_answer_save",
+            json!({"question":"Why does the fixture exist?","document":"It checks real dispatch."}),
+        )
+        .await;
+        assert_ne!(saved.is_error, Some(true), "{saved:?}");
+        let answer = field(&saved, "id");
+        assert_eq!(field(&saved, "scope"), "user");
+        let edited = call(
+            &client,
+            "graphit_answer_save",
+            json!({"id":answer,"replacement":{"quote":{"text":"real"},"text":"actual"},"note":"wording"}),
+        )
+        .await;
+        assert_eq!(field(&edited, "revision"), "2", "{edited:?}");
+        let ambiguous = call(
+            &client,
+            "graphit_answer_save",
+            json!({"id":answer,"replacement":{"quote":{"text":"t"},"text":"x"}}),
+        )
+        .await;
+        assert!(
+            text(&ambiguous).contains("quote_ambiguous"),
+            "{}",
+            text(&ambiguous)
+        );
+        let read = call(
+            &client,
+            "graphit_answer_get",
+            json!({"id":answer,"thread":true}),
+        )
+        .await;
+        assert!(
+            text(&read).contains("It checks actual dispatch."),
+            "{}",
+            text(&read)
+        );
+        let found = call(&client, "graphit_answer_search", json!({"text":"dispatch"})).await;
+        assert!(text(&found).contains(&answer), "{}", text(&found));
+        let shared = call(
+            &client,
+            "graphit_answer_share",
+            json!({"operation":"share","id":answer}),
+        )
+        .await;
+        assert_eq!(field(&shared, "scope"), "project", "{shared:?}");
+        let copy = field(&shared, "id");
+        let shares = call(&client, "graphit_answer_share", json!({"operation":"list"})).await;
+        assert!(text(&shares).contains(&copy), "{}", text(&shares));
+        let project = call(&client, "graphit_answer_search", json!({"scope":"project"})).await;
+        assert!(text(&project).contains(&copy), "{}", text(&project));
+        let unshared = call(
+            &client,
+            "graphit_answer_share",
+            json!({"operation":"unshare","id":copy}),
+        )
+        .await;
+        assert_eq!(field(&unshared, "scope"), "user", "{unshared:?}");
+        let deleted = call(&client, "graphit_answer_delete", json!({"id":answer})).await;
+        assert_ne!(deleted.is_error, Some(true), "{deleted:?}");
+        let gone = call(&client, "graphit_answer_get", json!({"id":answer})).await;
+        assert!(text(&gone).contains("answer_not_found"), "{}", text(&gone));
         let denied = call(&client, "graphit_task_get", json!({"id":"not-an-id"})).await;
         assert_eq!(denied.is_error, Some(true));
         assert!(text(&denied).contains("error:"), "{}", text(&denied));

@@ -116,7 +116,15 @@ async fn direct_memory_index_and_query_use_the_real_dispatcher_without_local_res
         id: *id,
         version: version.clone(),
     };
-    let indexed = resources.index(project, &context, &cancel).await.unwrap();
+    let indexed = resources
+        .index(
+            project,
+            &context,
+            graphit_records::corpus::Corpus::Memory,
+            &cancel,
+        )
+        .await
+        .unwrap();
     let MemoryEmbeddingIndexRead::Complete {
         generation,
         last_attachment,
@@ -130,7 +138,15 @@ async fn direct_memory_index_and_query_use_the_real_dispatcher_without_local_res
         last_attachment.as_deref(),
         Some(MemoryEmbeddingAttachOutcome::Published(_))
     ));
-    let repeated = resources.index(project, &context, &cancel).await.unwrap();
+    let repeated = resources
+        .index(
+            project,
+            &context,
+            graphit_records::corpus::Corpus::Memory,
+            &cancel,
+        )
+        .await
+        .unwrap();
     assert!(matches!(
         repeated,
         MemoryEmbeddingIndexRead::Complete {
@@ -150,8 +166,11 @@ async fn direct_memory_index_and_query_use_the_real_dispatcher_without_local_res
         })
         .unwrap();
     let read = principal.clone();
-    let identity =
-        crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata).unwrap();
+    let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(
+        &metadata,
+        graphit_records::corpus::Corpus::Memory,
+    )
+    .unwrap();
     let expected_document = prepare_memory_embedding_document(&memories[0], &identity)
         .unwrap()
         .into_text();

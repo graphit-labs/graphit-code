@@ -1,6 +1,6 @@
-//! The `live-search` and `dream` MCP prompts: the jobs Graphit's Live search and Dream give an
-//! agent CLI, offered to an agent already connected over MCP so it does the job itself with
-//! Graphit's tools. Each prompt renders the same job template the CLI driver
+//! The `live-search`, `dream` and `answer-refine` MCP prompts: the jobs Graphit's Live search,
+//! Dream and Answer refinement give an agent CLI, offered to an agent already connected over MCP
+//! so it does the job itself with Graphit's tools. Each prompt renders the same job template the CLI driver
 //! uses (`templates/agent-instructions/features/`), with the MCP transport part.
 use graphit_core::brand::Brand;
 use graphit_runtime::{
@@ -18,7 +18,7 @@ struct Spec {
     /// Name, description, required.
     arguments: &'static [(&'static str, &'static str, bool)],
 }
-const PROMPTS: [Spec; 2] = [
+const PROMPTS: [Spec; 3] = [
     Spec {
         job: FeatureJob::LiveSearch,
         description: "Live search: answer a question about one or more projects by combining code, docs, memories and tasks, citing each source.",
@@ -35,6 +35,29 @@ const PROMPTS: [Spec; 2] = [
         job: FeatureJob::Dream,
         description: "Dream: consolidate a project's memories (fold duplicates, delete redundant records) and apply it with graphit_dream_apply.",
         arguments: &[("project", "The project id.", true)],
+    },
+    Spec {
+        job: FeatureJob::AnswerRefine,
+        description: "Refine an Answer: correct, clarify or expand a saved Answer (or a passage of it), or answer a question about it, and save the change with graphit_answer_save.",
+        arguments: &[
+            ("answer", "The Answer id.", true),
+            (
+                "instruction",
+                "What to change, or the question about it.",
+                true,
+            ),
+            (
+                "intent",
+                "correct, clarify, expand or ask (default ask).",
+                false,
+            ),
+            ("scope", "user (default) or project.", false),
+            (
+                "quote",
+                "The selected passage, when the request concerns one.",
+                false,
+            ),
+        ],
     },
 ];
 
@@ -98,6 +121,24 @@ pub(crate) fn get(request: &GetPromptRequestParams) -> Result<GetPromptResult, E
     let projects = list("projects");
     let project = argument("project").unwrap_or_default();
     let question = argument("question").unwrap_or_default();
+    let intent = match argument("intent").unwrap_or("ask") {
+        intent @ ("correct" | "clarify" | "expand" | "ask") => intent,
+        _ => {
+            return Err(ErrorData::invalid_params(
+                "`intent` is correct, clarify, expand or ask",
+                None,
+            ));
+        }
+    };
+    let scope = match argument("scope").unwrap_or("user") {
+        scope @ ("user" | "project") => scope,
+        _ => {
+            return Err(ErrorData::invalid_params(
+                "`scope` is user or project",
+                None,
+            ));
+        }
+    };
     let text = crate::agent_service::feature_text(
         FeatureTransport::Mcp,
         spec.job,
@@ -123,6 +164,30 @@ pub(crate) fn get(request: &GetPromptRequestParams) -> Result<GetPromptResult, E
                 name: "project_version",
                 value: InstructionValue::Text("the selected version"),
             },
+            InstructionVariable {
+                name: "answer_id",
+                value: InstructionValue::Text(argument("answer").unwrap_or_default()),
+            },
+            InstructionVariable {
+                name: "answer_scope",
+                value: InstructionValue::Text(scope),
+            },
+            InstructionVariable {
+                name: "intent",
+                value: InstructionValue::Text(intent),
+            },
+            InstructionVariable {
+                name: "instruction",
+                value: InstructionValue::Text(argument("instruction").unwrap_or_default()),
+            },
+            InstructionVariable {
+                name: "quote",
+                value: InstructionValue::Text(argument("quote").unwrap_or_default()),
+            },
+            InstructionVariable {
+                name: "thread",
+                value: InstructionValue::TextList(&[]),
+            },
         ],
     )
     .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
@@ -136,12 +201,14 @@ pub(crate) fn get(request: &GetPromptRequestParams) -> Result<GetPromptResult, E
 pub(crate) fn summary(brand: &Brand) -> String {
     let tool = |parts: &[&str]| brand.mcp_tool_name(parts).unwrap_or_default();
     format!(
-        "\n\n## Feature prompts\n\nThis server offers the prompts `live-search` and `dream`: the jobs Graphit's Live search and Dream give an agent, for you to do yourself. Clients without prompt support can follow them directly:\n- Live search: answer questions about one or more projects by combining `{ast}`, `{knowledge}`, `{memory}` and `{task}`; cite each source as a `graphit:` link (symbol, file, doc, memory, task or session).\n- Dream: list the project's memories with `{memory}`, then call `{dream}` once with the folds and deletions; Graphit validates every revision and applies the proposal.",
+        "\n\n## Feature prompts\n\nThis server offers the prompts `live-search`, `dream` and `answer-refine`: the jobs Graphit's Live search, Dream and Answer refinement give an agent, for you to do yourself. Clients without prompt support can follow them directly:\n- Live search: answer questions about one or more projects by combining `{ast}`, `{knowledge}`, `{memory}` and `{task}`; cite each source as a `graphit:` link (symbol, file, doc, memory, task or session).\n- Dream: list the project's memories with `{memory}`, then call `{dream}` once with the folds and deletions; Graphit validates every revision and applies the proposal.\n- Answer refinement: read the Answer with `{answer_get}`, check it against the code and docs, then save the corrected passage or document with `{answer_save}`.",
         ast = tool(&["ast", "search"]),
         knowledge = tool(&["knowledge", "search"]),
         memory = tool(&["memory", "search"]),
         task = tool(&["task", "find"]),
         dream = tool(&["dream", "apply"]),
+        answer_get = tool(&["answer", "get"]),
+        answer_save = tool(&["answer", "save"]),
     )
 }
 
@@ -164,7 +231,7 @@ mod tests {
     #[test]
     fn prompts_render_the_shared_job_text_with_the_mcp_part() {
         let names: Vec<_> = list().into_iter().map(|p| p.name).collect();
-        assert_eq!(names, ["live-search", "dream"]);
+        assert_eq!(names, ["live-search", "dream", "answer-refine"]);
         let live = text(
             &get(
                 "live-search",
@@ -181,6 +248,29 @@ mod tests {
             "{dream}"
         );
         assert!(!dream.contains("{{"), "{dream}");
+        let refine = text(
+            &get(
+                "answer-refine",
+                serde_json::json!({"answer": "A1", "instruction": "Fix the port", "intent": "correct", "quote": "port 80"}),
+            )
+            .unwrap(),
+        );
+        assert!(
+            refine.contains("graphit_answer_get")
+                && refine.contains("id: \"A1\"")
+                && refine.contains("Fix the port")
+                && refine.contains("port 80")
+                && refine.contains("replacement"),
+            "{refine}"
+        );
+        assert!(get("answer-refine", serde_json::json!({"answer": "A1"})).is_err());
+        assert!(
+            get(
+                "answer-refine",
+                serde_json::json!({"answer": "A1", "instruction": "x", "intent": "edit"})
+            )
+            .is_err()
+        );
         assert!(get("dream", serde_json::json!({})).is_err());
         assert!(get("nope", serde_json::json!({})).is_err());
     }

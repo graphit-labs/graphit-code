@@ -12,6 +12,7 @@ Find or open the session for this demand ([references/session.md](references/ses
 
 | Need | Tool |
 | --- | --- |
+| Recall past work across every module (tasks, sessions, memory, Answers, docs, code) | `{{ mcp_tool_search }}` |
 | List or search tasks or sessions | `{{ mcp_tool_task_find }}` |
 | Read one task or session (a session includes its tasks) | `{{ mcp_tool_task_get }}` |
 | Create or update a task or session, change its status | `{{ mcp_tool_task_save }}` |
@@ -30,7 +31,7 @@ Saves return `{id, status}` and keep absent fields; the last write wins. `{{ mcp
 
 ## Finding work
 
-`{{ mcp_tool_task_find }}` lists tasks by default. Filter with `kind: "session"`, `status`, `session_id`, `blocked` or `flagged`; `text` switches to ranked search (`mode`: fts, semantic or hybrid). Continue a page with the returned `cursor`. Recall earlier decisions whenever a new doubt comes up, not only at the start.
+`{{ mcp_tool_task_find }}` lists tasks by default. Filter with `kind: "session"`, `status`, `session_id`, `blocked` or `flagged`; `text` switches to ranked search (`mode`: fts, semantic or hybrid). Continue a page with the returned `cursor`. Recall earlier decisions whenever a new doubt comes up, not only at the start: `{{ mcp_tool_search }}` with `kinds: ["task", "session"]` and `sort: "timeline"` shows what was worked on when.
 
 ## References and commits
 

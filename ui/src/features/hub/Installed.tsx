@@ -20,7 +20,7 @@ import { useIsMobile } from '@/lib/use-media'
 import { ContextReader } from './ContextReader'
 import { FileView } from './FileView'
 import { AskLive, KindBadge, KindIcon } from './kinds'
-import { mainFile } from './lib'
+import { MCP_SERVER_FILE, previewFile } from './lib'
 
 type Where = 'project' | 'machine'
 const fileKey = (f: InstalledFile) => JSON.stringify([f.artifact_type, f.id, f.version, f.producer, f.target])
@@ -301,9 +301,12 @@ function PowerMembers({ power, entries }: { power: InstalledFile; entries: Insta
 }
 
 function InstalledPreview({ file, scope }: { file: InstalledFile; scope: Scope }) {
-  const [path, setPath] = useState(mainFile(file.artifact_type, file.id))
+  const [chosen, setPath] = useState<string>()
+  // An MCP server artifact opens its program; the same read serves the preview once it is open.
+  const server = useInstalledFile(file.artifact_type === 'mcp' ? file : undefined, scope, MCP_SERVER_FILE)
+  const path = chosen ?? previewFile(file.artifact_type, file.id, server) ?? MCP_SERVER_FILE
   const read = useInstalledFile(file, scope, path)
-  return <FileView path={path} onPath={setPath} read={read} />
+  return <FileView key={path} path={path} onPath={setPath} read={read} />
 }
 
 function Libraries() {

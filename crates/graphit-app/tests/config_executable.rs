@@ -597,3 +597,38 @@ fn concurrent(commands: [Command; 2]) -> std::io::Result<[Output; 2]> {
         Ok([first?, second?])
     })
 }
+
+#[test]
+fn main_config_agent_settings_are_installation_wide_without_global() {
+    let f = Fixture::new();
+    let project_before = fs::read(f.project_file()).unwrap();
+    // The daemon reads the default agent and its executable only from the installation, so a
+    // project write would be silently ignored: both land in the global store. The fixture has
+    // no daemon home, so the restart probe may only warn; the write still succeeds.
+    let saved = |output: Output| {
+        assert!(
+            output.status.success(),
+            "CLI failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            json!({"changed": true})
+        );
+    };
+    saved(f.call(&["config", "set", "agent", "claude"]));
+    saved(
+        f.command(&f.outside, &["config", "set", "ai.cli", "/opt/claude"])
+            .finite_output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(f.project_file()).unwrap(), project_before);
+    for (key, value) in [("agent", "claude"), ("ai.cli", "/opt/claude")] {
+        let captured = f.json(&["config", "get", key]);
+        assert_eq!(captured["source"], "global");
+        assert_eq!(captured["value"]["value"], value);
+    }
+    saved(f.call(&["config", "unset", "agent"]));
+    denied(f.call(&["config", "get", "agent"]));
+    assert_eq!(fs::read(f.project_file()).unwrap(), project_before);
+}

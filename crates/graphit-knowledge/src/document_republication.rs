@@ -163,6 +163,7 @@ pub async fn republish_native_documents(
                             ReferenceTargetKind::Knowledge => {
                                 KnowledgeReferenceTargetKind::Knowledge
                             }
+                            ReferenceTargetKind::Answer => KnowledgeReferenceTargetKind::Answer,
                         },
                         scope: match r.scope {
                             LogicalScope::Project(id) => KnowledgeReferenceScope::Project(id),

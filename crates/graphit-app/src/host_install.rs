@@ -153,9 +153,9 @@ pub(crate) fn mcp_instructions(brand: &Brand) -> io::Result<String> {
     let name = brand.key();
     let tool = |parts: &[&str]| brand.mcp_tool_name(parts);
     let header = format!(
-        "# {name}\n\n{name} gives you the project's code graph (AST), documentation (Knowledge), durable memory, task sessions and Hub artifacts through these tools. No hooks, skills or instruction files are needed.\n\nFirst, in every session and before other work: call `{projects}` to see the selected project, then `{memory}` to recall project memory and `{task}` to find the open task session. Call `{skill}` to read a module's full guide when a task needs it.\n",
+        "# {name}\n\n{name} gives you the project's code graph (AST), documentation (Knowledge), durable memory, task sessions and Hub artifacts through these tools. No hooks, skills or instruction files are needed.\n\nFirst, in every session and before other work: call `{projects}` to see the selected project, then `{search}` with the request's subject to recall tasks, sessions, memory, Answers, docs and code in one ranked list, and `{task}` to find the open task session. Call `{skill}` to read a module's full guide when a task needs it.\n",
         projects = tool(&["projects"])?,
-        memory = tool(&["memory", "search"])?,
+        search = tool(&["search"])?,
         task = tool(&["task", "find"])?,
         skill = tool(&["module", "skill"])?,
     );
@@ -217,7 +217,7 @@ mod tests {
         // ChatGPT shows the first 512 characters as the summary: the first step must fit.
         let head: String = text.chars().take(512).collect();
         assert!(head.contains("First, in every session"), "{head}");
-        assert!(head.contains(&brand.mcp_tool_name(&["memory", "search"]).unwrap()));
+        assert!(head.contains(&brand.mcp_tool_name(&["search"]).unwrap()));
         assert!(text.contains("Use the connected MCP tools for every Graphit operation"));
         for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
             assert!(text.contains(&format!("<{tag}>")), "{tag}");

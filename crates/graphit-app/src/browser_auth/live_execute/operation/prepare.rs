@@ -558,6 +558,18 @@ pub(super) async fn execute<'a>(
             value: InstructionValue::TextList(&knowledge_tools),
         },
         InstructionVariable {
+            name: "live_search_tool",
+            value: InstructionValue::Text(crate::live_agent_tools::SEARCH_ALL),
+        },
+        InstructionVariable {
+            name: "mcp_tool_search",
+            value: InstructionValue::Text(crate::live_agent_tools::SEARCH_ALL),
+        },
+        InstructionVariable {
+            name: "live_answer_tools",
+            value: InstructionValue::TextList(&crate::live_agent_tools::ANSWERS),
+        },
+        InstructionVariable {
             name: "live_ast_tools",
             value: InstructionValue::TextList(ast_tools),
         },
@@ -777,7 +789,24 @@ pub(super) async fn execute<'a>(
         model: model.as_ref(),
         allowed: &allowed,
     });
-    let running = live.run_turn(access, &session.id, &turn, service, &allowed, Some(&launch));
+    let answers =
+        routes
+            .tasks
+            .answer_write_limits()
+            .ok()
+            .map(|limits| crate::live_answers::LiveAnswers {
+                limits,
+                embeddings: Some(routes.tasks.clone()),
+            });
+    let running = live.run_turn(
+        access,
+        &session.id,
+        &turn,
+        service,
+        &allowed,
+        Some(&launch),
+        answers.as_ref(),
+    );
     tokio::pin!(serving, running);
     let receipt = tokio::select! {
         result = &mut running => {

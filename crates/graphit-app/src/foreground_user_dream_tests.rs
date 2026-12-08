@@ -741,6 +741,8 @@ async fn update_user(f: &Fixture, owner: &ForegroundSource, memory: &Memory) -> 
         &write,
         memory.id,
         graphit_records::memory_store::UpdateMemory {
+            annotation: Default::default(),
+            extension: Default::default(),
             title: None,
             body: Some("fresh USER retained by CAS".into()),
             classification: None,

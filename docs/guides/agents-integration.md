@@ -187,7 +187,7 @@ reverse), check the MCP configuration and the agent's tool permissions; they are
 
 ## Headless runs: Live search, Dream and role runs
 
-Live search, Dream and helper role runs start your **default agent** (the global
+Live search, Dream, [Answer refinement](answers.md#refining-an-answer) and helper role runs start your **default agent** (the global
 `agent`, which the first `graphit init --agent` sets; OpenCode when none is configured; `ai.cli` may
 name another executable for it) in its headless mode, locally and with a Broker account alike. The
 daemon itself needs no agent configured. Nothing switches to another agent: when the default agent
@@ -235,15 +235,16 @@ Graphit does not pin agent versions; ACP agents must speak protocol version 1.
 ## Feature prompts for connected agents
 
 An agent already connected over MCP can do the same jobs itself, with no CLI started. The server
-offers two MCP prompts, rendered from the same job texts the headless runs use
+offers three MCP prompts, rendered from the same job texts the headless runs use
 (`templates/agent-instructions/features/`):
 
 | Prompt | Arguments | What the agent does |
 |---|---|---|
 | `live-search` | `question`, `projects` | combines code, docs, memories and tasks of one or more projects and cites each source as a `graphit:` link |
 | `dream` | `project` (required) | reads the project's memories and sends folds and deletions to `graphit_dream_apply`, which validates every revision and applies the proposal |
+| `answer-refine` | `answer`, `instruction` (required), `intent` (`correct`, `clarify`, `expand`, `ask`), `scope` (`user`, `project`), `quote` | reads the Answer with `graphit_answer_get`, checks it against the code and docs, and saves the changed passage or document with `graphit_answer_save` |
 
-Clients without prompt support get a summary of the two jobs in the server instructions.
+Clients without prompt support get a summary of the three jobs in the server instructions.
 
 ## Any MCP client, local or web
 

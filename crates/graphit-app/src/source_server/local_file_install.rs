@@ -182,6 +182,7 @@ fn install(
         Some(graphit_hub::registry::Owner::Direct),
         request,
         &current,
+        outcome,
     );
     match result {
         Ok(publication) => {

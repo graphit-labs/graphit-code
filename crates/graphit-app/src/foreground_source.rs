@@ -1063,8 +1063,13 @@ impl ForegroundSource {
                                             graphit_core::module_settings::ModuleSettings::resolve(
                                                 &fresh,
                                             )?;
-                                        Ok::<_, io::Error>(modules.enabled(Module::Embedding)
-                                            && modules.enabled(Module::Memory))
+                                        // Memory and shared Answers, each when its module is on.
+                                        Ok::<_, io::Error>(graphit_records::corpus::Corpus::ALL
+                                            .into_iter()
+                                            .filter(|corpus| modules.enabled(Module::Embedding)
+                                                && modules.enabled(Module::Memory)
+                                                && modules.enabled(corpus.module()))
+                                            .collect::<Vec<_>>())
                                     }).await.map_err(io::Error::other)?;
                                     match configured {
                                         Ok(enabled) => enabled,
@@ -1074,19 +1079,35 @@ impl ForegroundSource {
                                         }
                                     }
                                 } else {
-                                    false
+                                    Vec::new()
                                 };
-                                if memory && !background_cancellation.is_cancelled()
+                                if !memory.is_empty() && !background_cancellation.is_cancelled()
                                     && let Some(resources) = resources.as_ref()
                                 {
-                                    match resources.index(project.as_ref(), &selected, &background_cancellation).await {
-                                        // No embeddings service (a Broker without it): no vectors.
-                                        Ok(_) => memory_pending.store(false, std::sync::atomic::Ordering::Relaxed),
-                                        Err(error) if crate::embedding_service::unavailable(&error) => memory_pending.store(false, std::sync::atomic::Ordering::Relaxed),
-                                        Err(error) if error.kind() == io::ErrorKind::Interrupted
-                                            && background_cancellation.is_cancelled()
-                                            && !cancellation.is_cancelled() => (),
-                                        Err(error) => log_project_job_error("Memory", &selected, error),
+                                    let mut done = true;
+                                    for corpus in memory {
+                                        let label = match corpus {
+                                            graphit_records::corpus::Corpus::Memory => "Memory",
+                                            graphit_records::corpus::Corpus::Answer => "Answer",
+                                        };
+                                        match resources.index(project.as_ref(), &selected, corpus, &background_cancellation).await {
+                                            Ok(_) => (),
+                                            // No embeddings service (a Broker without it): no vectors.
+                                            Err(error) if crate::embedding_service::unavailable(&error) => (),
+                                            Err(error) if error.kind() == io::ErrorKind::Interrupted
+                                                && background_cancellation.is_cancelled()
+                                                && !cancellation.is_cancelled() => {
+                                                done = false;
+                                                break;
+                                            }
+                                            Err(error) => {
+                                                done = false;
+                                                log_project_job_error(label, &selected, error);
+                                            }
+                                        }
+                                    }
+                                    if done {
+                                        memory_pending.store(false, std::sync::atomic::Ordering::Relaxed);
                                     }
                                 }
                                     Ok::<(), io::Error>(())
@@ -1724,12 +1745,14 @@ impl ForegroundSource {
                 }
             }
         }
-        let mut local_permissions = if remote_inference {
+        // Local keys only read, but reading records kept in S3 (Broker or standalone bucket)
+        // or searching with a remote model is a remote request.
+        let mut local_permissions = if remote_services_enabled || remote_inference {
             remote_permissions.to_vec()
         } else {
             permissions.to_vec()
         };
-        local_permissions.push(Permission::ReadUser);
+        local_permissions.extend([Permission::ReadUser, Permission::Read(Module::Answer)]);
         let mut runtime_permissions = if remote_services_enabled || remote_inference {
             remote_permissions.to_vec()
         } else {
@@ -1739,6 +1762,11 @@ impl ForegroundSource {
         // The handler checks the effective selected module before any write.
         runtime_permissions.push(Permission::Read(Module::Hub));
         runtime_permissions.push(Permission::WriteMemory);
+        // Saved Answers: read, and save, refine, delete and share them.
+        runtime_permissions.extend([
+            Permission::Read(Module::Answer),
+            Permission::MutateModule(Module::Answer),
+        ]);
         // USER operations also require admission to the local or verified Native owner.
         runtime_permissions.extend([Permission::ReadUser, Permission::MutateUser]);
         runtime_permissions.extend([
@@ -1764,14 +1792,17 @@ impl ForegroundSource {
             runtime_permissions.push(Permission::WriteFencedMemory);
         }
         let web = WebPolicy {
-            // Live search reads the project's Knowledge and keeps the user's Live history.
+            // Live search reads the project's Knowledge, keeps the user's Live history and
+            // saves its answers as Answers.
             user: if task_config.live_search() {
                 vec![
                     Permission::ReadUser,
                     Permission::Read(Module::Memory),
                     Permission::Read(Module::Knowledge),
+                    Permission::Read(Module::Answer),
                     Permission::MutateUser,
                     Permission::MutateModule(Module::Knowledge),
+                    Permission::MutateModule(Module::Answer),
                     Permission::WriteMemory,
                     Permission::WriteFencedMemory,
                 ]

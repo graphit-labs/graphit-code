@@ -1,5 +1,6 @@
 //! Derived JSON index initialization and explicit ordinary maintenance.
 use super::{history, native, read, write, *};
+use crate::corpus::Corpus;
 use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use graphit_data::lance_branch_store::{
@@ -9,7 +10,6 @@ use graphit_data::lance_branch_store::{
 use std::{collections::HashMap, sync::Arc};
 
 const COLUMN: &str = "payload";
-const INDEX_NAME: &str = "memory-json-content-v1";
 
 /// Initialize derived state using the writer's actual ordinary or fenced policy.
 pub(super) async fn initialize(
@@ -31,10 +31,18 @@ pub(super) async fn initialize(
     }
     let project = admission.project()?;
     let project_id = native::project_id(project.scope)?;
-    validate_corpus(&capture.pin, original, project_id, limits.read, &before).await?;
+    validate_corpus(
+        capture.corpus,
+        &capture.pin,
+        original,
+        project_id,
+        limits.read,
+        &before,
+    )
+    .await?;
     let prepared = capture
         .pin
-        .prepare_json_fts_index(COLUMN, INDEX_NAME, JsonFtsIndexMode::Create)
+        .prepare_json_fts_index(COLUMN, capture.corpus.fts_index(), JsonFtsIndexMode::Create)
         .await?;
     let (pin, publication) =
         commit_index(prepared, project_id, project.version.version(), before).await?;
@@ -43,13 +51,15 @@ pub(super) async fn initialize(
 }
 
 async fn validate_corpus(
+    corpus: Corpus,
     pin: &graphit_data::lance_branch_store::BranchSnapshot,
     original: &Arc<SnapshotContext>,
     project_id: graphit_core::project_identity::ProjectId,
     limits: MemoryStoreReadLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<(), MemoryStoreError> {
-    let found = read::exact_rows(pin, "true", original, project_id, limits, &before).await?;
+    let found =
+        read::exact_rows(corpus, pin, "true", original, project_id, limits, &before).await?;
     let mut groups = HashMap::new();
     for row in found {
         original.check()?;
@@ -118,8 +128,18 @@ impl NativeMemoryStore {
         operation: MemoryLexicalIndexOperation,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryLexicalIndexOutcome, MemoryStoreError> {
-        let Some(mut capture) = write::acquire(original, admission, false).await? else {
-            native::check_write(original, admission)?;
+        Self::maintain_lexical_index_in(Corpus::Memory, original, admission, operation, limits)
+            .await
+    }
+    pub(crate) async fn maintain_lexical_index_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        operation: MemoryLexicalIndexOperation,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<MemoryLexicalIndexOutcome, MemoryStoreError> {
+        let Some(mut capture) = write::acquire(corpus, original, admission, false).await? else {
+            native::check_write(corpus, original, admission)?;
             return Ok(MemoryLexicalIndexOutcome::NoCorpus);
         };
         let project = admission.project()?;
@@ -144,14 +164,22 @@ impl NativeMemoryStore {
             }
             (_, state) => return Err(MemoryStoreError::LexicalIndexUnavailable(state)),
         };
-        validate_corpus(&capture.pin, original, project_id, limits.read, &before).await?;
+        validate_corpus(
+            corpus,
+            &capture.pin,
+            original,
+            project_id,
+            limits.read,
+            &before,
+        )
+        .await?;
         before()?;
         capture.pin = capture.pin.clone().materialize().await?;
         let before = || capture.check(original, admission);
         before()?;
         let prepared = capture
             .pin
-            .prepare_json_fts_index(COLUMN, INDEX_NAME, mode)
+            .prepare_json_fts_index(COLUMN, corpus.fts_index(), mode)
             .await?;
         let (_, publication) =
             commit_index(prepared, project_id, project.version.version(), before).await?;
@@ -165,23 +193,33 @@ impl NativeMemoryStore {
         admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
-        native::check_write(original, admission)?;
+        Self::resolve_lexical_index_in(Corpus::Memory, original, admission, key).await
+    }
+    pub(crate) async fn resolve_lexical_index_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        key: &DeltaRecoveryKey,
+    ) -> Result<DeltaResolution, MemoryStoreError> {
+        native::check_write(corpus, original, admission)?;
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
         let selected = native::selection(
-            crate::memory_store::native::storage(admission).await?,
+            corpus,
+            native::storage(corpus, admission).await?,
             project.scope,
         )?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }
-        let Some(capture) = write::acquire_selected(original, admission, selected).await? else {
-            native::check_write(original, admission)?;
+        let Some(capture) = write::acquire_selected(corpus, original, admission, selected).await?
+        else {
+            native::check_write(corpus, original, admission)?;
             return Ok(DeltaResolution::Unresolved);
         };
         let before = || {
-            native::check_write(original, admission)?;
+            native::check_write(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         before()?;
@@ -218,7 +256,7 @@ mod tests {
             .join("index.lance")
             .to_string_lossy()
             .into_owned();
-        let schema = super::super::rows::schema();
+        let schema = super::super::rows::schema(Corpus::Memory);
         LanceModuleStore::create(
             &uri,
             Arc::clone(&schema),
@@ -293,7 +331,7 @@ mod tests {
         let (_temp, pin) = pin().await;
         let project = "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap();
         let prepared = pin
-            .prepare_json_fts_index(COLUMN, INDEX_NAME, JsonFtsIndexMode::Create)
+            .prepare_json_fts_index(COLUMN, Corpus::Memory.fts_index(), JsonFtsIndexMode::Create)
             .await
             .unwrap();
         let key = prepared.recovery_key().clone();

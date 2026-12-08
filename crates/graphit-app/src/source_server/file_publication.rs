@@ -65,6 +65,15 @@ pub(super) async fn execute(
         policy.projection(),
     )
     .map_err(io::Error::other)?;
+    // An MCP server that an agent runs with `mcp run` publishes from its server folder,
+    // described by its module docstring.
+    let mcp_server = crate::mcp_server::publication_reader(
+        paths,
+        source.artifact_type(),
+        source.id(),
+        policy,
+        request,
+    )?;
     // A hook may also be a file written in the project's hooks folder.
     let project_hook = crate::project_hooks::publication_reader(
         paths,
@@ -74,9 +83,14 @@ pub(super) async fn execute(
         policy,
         request,
     )?;
-    let (_project_hook, reader) = match project_hook {
-        Some((owner, reader)) => (Some(owner), reader),
-        None => {
+    let mut publication = input.publication.clone();
+    let (_owned_source, reader) = match (mcp_server, project_hook) {
+        (Some((owner, reader, description)), _) => {
+            publication.description = Some(description);
+            (Some(owner), reader)
+        }
+        (None, Some((owner, reader))) => (Some(owner), reader),
+        (None, None) => {
             let relative = source
                 .directory()
                 .as_path()
@@ -97,8 +111,7 @@ pub(super) async fn execute(
             (None, reader)
         }
     };
-    let prepared =
-        file_publication::prepare(&input.publication, *id, &reader, policy, request, &before)?;
+    let prepared = file_publication::prepare(&publication, *id, &reader, policy, request, &before)?;
     before()?;
     let storage = crate::native_storage_credentials::broker_credentials(
         &service,
@@ -139,11 +152,16 @@ pub(super) async fn execute(
 }
 
 pub(super) fn operation_failure(error: io::Error) -> CallToolResult {
+    let mut result = coded_failure(&error);
+    crate::mcp_server::annotate(&mut result, &error);
+    result
+}
+fn coded_failure(error: &io::Error) -> CallToolResult {
     tracing::warn!(error = ?error, "Hub file publication failed");
     let metadata = error
         .get_ref()
         .and_then(|e| e.downcast_ref::<crate::hub_project_metadata::Failure>());
-    let error = metadata.map_or(&error, |effect| &effect.cause);
+    let error = metadata.map_or(error, |effect| &effect.cause);
     if let Some(result) = crate::remote_file_install::unknown_provider_result(error) {
         return result;
     }

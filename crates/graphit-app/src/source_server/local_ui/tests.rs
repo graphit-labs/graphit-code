@@ -276,6 +276,11 @@ async fn ui_api_reports_capabilities_status_task_writes_actors_and_symbols() {
     assert_eq!(caps["features"]["task_write"], true);
     assert_eq!(caps["features"]["hub"], false);
     assert_eq!(caps["features"]["semantic_search"], false);
+    assert_eq!(caps["features"]["answers"], true);
+    assert_eq!(
+        caps["features"]["answer_refine"], caps["features"]["live"],
+        "refining an Answer runs the same default agent as Live search"
+    );
     let status = value(
         router
             .clone()
@@ -496,6 +501,20 @@ async fn live_routes_answer_locally_with_the_broker_shapes() {
     assert_eq!(
         status_of(&router, "/api/live/sessions", Some(json!({"prompt": "hi"}))).await,
         StatusCode::BAD_REQUEST
+    );
+    // Answer refinements answer directly too: their own body, and streams by turn id.
+    assert_eq!(
+        status_of(
+            &router,
+            "/api/answers/refine",
+            Some(json!({"input": {"id": "x"}}))
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status_of(&router, "/api/answers/refine/missing/events", None).await,
+        StatusCode::NOT_FOUND
     );
     f.server.shutdown().await.unwrap();
 }

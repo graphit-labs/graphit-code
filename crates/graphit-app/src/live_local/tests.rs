@@ -23,6 +23,9 @@ const ANSWER: &str = r#"cat <<'JSON'
 JSON"#;
 
 fn live(program: PathBuf) -> LiveLocal {
+    LiveLocal::new(live_launcher(program))
+}
+fn live_launcher(program: PathBuf) -> Launcher {
     let agent = AgentAvailability::capture(
         NativeBinding::Claude,
         program.to_str(),
@@ -30,7 +33,7 @@ fn live(program: PathBuf) -> LiveLocal {
         program.parent().unwrap(),
     )
     .unwrap();
-    LiveLocal::new(Launcher {
+    Launcher {
         binding: NativeBinding::Claude,
         agent: Some(Arc::new(agent)),
         mcp: McpServer {
@@ -40,7 +43,8 @@ fn live(program: PathBuf) -> LiveLocal {
         },
         turn_timeout: Duration::from_secs(30),
         semantic: Arc::new(|| false),
-    })
+        answers: None,
+    }
 }
 fn source(dir: &std::path::Path, id: &str) -> Source {
     Source {
@@ -274,6 +278,7 @@ async fn failures_cancel_and_close_are_recorded_and_bad_requests_are_refused() {
         mcp: McpServer::default(),
         turn_timeout: Duration::from_secs(1),
         semantic: Arc::new(|| true),
+        answers: None,
     });
     let agents = none.agents().await;
     assert!(!agents[0].info.available && agents[0].models.is_empty());
@@ -346,4 +351,153 @@ async fn hub_contexts_installed_or_published_are_offered_to_the_agent() {
             Err(LiveLocalError::Invalid)
         ));
     }
+}
+
+/// A completed turn is kept once as the owner's USER Answer; a retried turn adds none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completed_turn_is_saved_once_as_the_owners_answer() {
+    use graphit_auth::Permission;
+    use graphit_core::module_settings::Module;
+    use graphit_records::answer_store::{AnswerPage, NativeUserAnswerStore};
+    let (_temp, server, raw) = crate::task_server::tests::fixture_with_root_names(
+        &[
+            Permission::ReadUser,
+            Permission::MutateUser,
+            Permission::Read(Module::Answer),
+            Permission::MutateModule(Module::Answer),
+        ],
+        &[],
+    );
+    let (principal, read) = crate::task_server::tests::runtime_reader(&server, &raw);
+    let project = server
+        .record_snapshot()
+        .unwrap_or_else(|_| panic!("live metadata fixture"))
+        .projects[0]
+        .1
+        .to_string();
+    let recorder = crate::live_answers::LiveAnswers {
+        limits: server.answer_write_limits().unwrap(),
+        embeddings: None,
+    };
+    let owner = principal.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let mut launcher = live_launcher(fake_agent(dir.path(), ANSWER));
+    launcher.answers = Some(LocalAnswers {
+        caller: Arc::new({
+            let recorder = recorder.clone();
+            move |_| Some((owner.clone(), recorder.clone()))
+        }),
+    });
+    let live = LiveLocal::new(launcher);
+    let resolve = |s: &ProjectSelection| Some(source(dir.path(), &s.project_id));
+    live.create(create("s1", &[&project], "sonnet"), resolve)
+        .unwrap();
+    let replay = settled(&live, "s1", 1).await;
+    let link = replay
+        .events
+        .iter()
+        .find_map(|event| match &event.data {
+            EventData::Answer {
+                answer_id,
+                revision,
+                saved,
+            } => Some((answer_id.clone(), *revision, *saved)),
+            _ => None,
+        })
+        .expect("answer event");
+    let (Some(answer_id), Some(1), true) = link else {
+        panic!("not saved: {link:?}");
+    };
+    let kinds: Vec<_> = replay
+        .events
+        .iter()
+        .map(|e| serde_json::to_value(&e.data).unwrap()["type"].clone())
+        .collect();
+    assert_eq!(kinds[kinds.len() - 3..], ["answer", "turn_done", "state"]);
+    // The same turn again changes nothing, and saving it again returns the same Answer.
+    live.send(
+        "s1",
+        SendRequest {
+            turn_id: "s1".into(),
+            text: "Where are retries?".into(),
+        },
+    )
+    .unwrap();
+    let original = Arc::new(SnapshotContext::new(
+        Instant::now() + Duration::from_secs(30),
+        Cancellation::default(),
+    ));
+    let session = live.observe("s1", 0).unwrap().0.session;
+    let saved = NativeUserAnswerStore::get(
+        &original,
+        &principal,
+        answer_id.parse().unwrap(),
+        Default::default(),
+        read,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .answer;
+    assert!(
+        saved.document.contains("Retries live in"),
+        "{}",
+        saved.document
+    );
+    let again = recorder
+        .capture(
+            &original,
+            &principal,
+            crate::live_answers::LiveTurn {
+                session_id: "s1",
+                turn_id: "s1",
+                question: "Where are retries?",
+                answer: &saved.document,
+                project_id: &project,
+                project_version: "main",
+                binding: session.binding.as_str(),
+                model: &session.model,
+                artifacts: &session.artifacts,
+            },
+        )
+        .await;
+    assert_eq!(again.answer_id.as_deref(), Some(answer_id.as_str()));
+    let list = NativeUserAnswerStore::list(
+        &original,
+        &principal,
+        AnswerPage {
+            offset: 0,
+            limit: std::num::NonZeroUsize::new(10).unwrap(),
+        },
+        read,
+    )
+    .await
+    .unwrap();
+    assert_eq!(list.total, 1);
+    assert_eq!(list.answers[0].question, "Where are retries?");
+    // Without an admitted owner the turn still completes and says it was not saved.
+    let dir = tempfile::tempdir().unwrap();
+    let mut launcher = live_launcher(fake_agent(dir.path(), ANSWER));
+    launcher.answers = Some(LocalAnswers {
+        caller: Arc::new(|_| None),
+    });
+    let unsaved = LiveLocal::new(launcher);
+    let resolve = |s: &ProjectSelection| Some(source(dir.path(), &s.project_id));
+    unsaved
+        .create(create("s2", &[&project], "sonnet"), resolve)
+        .unwrap();
+    let replay = settled(&unsaved, "s2", 1).await;
+    assert!(
+        replay
+            .events
+            .iter()
+            .any(|e| matches!(e.data, EventData::Answer { saved: false, .. }))
+    );
+    assert!(replay.events.iter().any(|e| matches!(
+        e.data,
+        EventData::TurnDone {
+            outcome: TurnOutcome::Completed,
+            ..
+        }
+    )));
 }

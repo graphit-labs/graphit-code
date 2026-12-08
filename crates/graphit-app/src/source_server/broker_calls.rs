@@ -44,6 +44,17 @@ impl SourceServer {
         let Ok(original) = RequestContext::new(self.0.policy.content, &cancel, deadline) else {
             return failure("request_cancelled_or_expired");
         };
+        if tool == catalog::SEARCH {
+            let work = Box::pin(self.broker_search(args, &principal, oauth.backend(), &original));
+            return tokio::select! {
+                result = work => match result {
+                    Ok(value) => crate::mcp_output::typed(value),
+                    Err(value) => crate::mcp_output::typed_error(value),
+                },
+                () = cancelled.cancelled() => failure("request_cancelled"),
+                () = self.0.stop.cancelled() => failure("service_stopped"),
+            };
+        }
         let work =
             Box::pin(self.broker_response(tool, args, &principal, oauth.backend(), &original));
         let response = tokio::select! {
@@ -102,7 +113,7 @@ impl SourceServer {
         catalog::local_project(&snapshot, args.remove("project")).cloned()
     }
 
-    async fn broker_response(
+    pub(super) async fn broker_response(
         &self,
         tool: &str,
         mut args: Args,

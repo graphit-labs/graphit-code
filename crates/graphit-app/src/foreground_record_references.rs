@@ -42,6 +42,9 @@ use graphit_knowledge::{
     },
 };
 use graphit_records::{
+    answer_store::{
+        AnswerDetail, AnswerGetOptions, AnswerStoreError, NativeAnswerStore, NativeUserAnswerStore,
+    },
     memory_store::{
         MemoryId, MemoryReferenceScope, MemoryReferenceTarget, MemoryReferencesCursor,
         MemoryReferencesQuery, MemoryReferencesRead, NativeMemoryStore,
@@ -70,6 +73,7 @@ enum Kind {
     Session,
     Memory,
     Knowledge,
+    Answer,
 }
 impl Kind {
     fn task(self) -> TaskReferenceKind {
@@ -78,6 +82,7 @@ impl Kind {
             Self::Session => TaskReferenceKind::Session,
             Self::Memory => TaskReferenceKind::Memory,
             Self::Knowledge => TaskReferenceKind::Knowledge,
+            Self::Answer => TaskReferenceKind::Answer,
         }
     }
     fn native(self) -> ReferenceTargetKind {
@@ -86,6 +91,7 @@ impl Kind {
             Self::Session => ReferenceTargetKind::Session,
             Self::Memory => ReferenceTargetKind::Memory,
             Self::Knowledge => ReferenceTargetKind::Knowledge,
+            Self::Answer => ReferenceTargetKind::Answer,
         }
     }
 }
@@ -134,7 +140,7 @@ impl Focus {
         match self.kind {
             Kind::Task => id::<TaskId>(&self.id).is_ok(),
             Kind::Session => id::<SessionId>(&self.id).is_ok(),
-            Kind::Memory => id::<MemoryId>(&self.id).is_ok(),
+            Kind::Memory | Kind::Answer => id::<MemoryId>(&self.id).is_ok(),
             Kind::Knowledge => graphit_data::knowledge_index::validate_slug(&self.id).is_ok(),
         }
     }
@@ -301,12 +307,16 @@ pub(crate) fn parse(
                             SourceKey::ProjectTask => serde_json::from_str(raw.get())
                                 .map(Cursor::TaskIncoming)
                                 .map_err(|_| "invalid_arguments"),
-                            SourceKey::ProjectMemory => serde_json::from_str(raw.get())
-                                .map(Cursor::Memory)
-                                .map_err(|_| "invalid_arguments"),
-                            SourceKey::UserMemory => serde_json::from_str(raw.get())
-                                .map(Cursor::User)
-                                .map_err(|_| "invalid_arguments"),
+                            SourceKey::ProjectMemory | SourceKey::ProjectAnswer => {
+                                serde_json::from_str(raw.get())
+                                    .map(Cursor::Memory)
+                                    .map_err(|_| "invalid_arguments")
+                            }
+                            SourceKey::UserMemory | SourceKey::UserAnswer => {
+                                serde_json::from_str(raw.get())
+                                    .map(Cursor::User)
+                                    .map_err(|_| "invalid_arguments")
+                            }
                             SourceKey::ProjectKnowledge => serde_json::from_str(raw.get())
                                 .map(Cursor::Knowledge)
                                 .map_err(|_| "invalid_arguments"),
@@ -373,18 +383,25 @@ impl Input {
             return Some(source.clone());
         }
         if self.focus.own_project(selected) && self.focus.readable_id() {
-            return Some(match self.focus.kind {
-                Kind::Task | Kind::Session => SourceKey::ProjectTask,
-                Kind::Memory => SourceKey::ProjectMemory,
-                Kind::Knowledge => SourceKey::ProjectKnowledge,
-            });
+            let source = match self.focus.kind {
+                Kind::Task | Kind::Session => Some(SourceKey::ProjectTask),
+                Kind::Memory => Some(SourceKey::ProjectMemory),
+                Kind::Knowledge => Some(SourceKey::ProjectKnowledge),
+                Kind::Answer => Some(SourceKey::ProjectAnswer),
+            };
+            if source.is_some() {
+                return source;
+            }
         }
-        if self.focus.kind == Kind::Memory
-            && matches!(self.focus.scope, Scope::User(_))
+        if matches!(self.focus.scope, Scope::User(_))
             && self.include_user
             && self.focus.readable_id()
         {
-            return Some(SourceKey::UserMemory);
+            match self.focus.kind {
+                Kind::Memory => return Some(SourceKey::UserMemory),
+                Kind::Answer => return Some(SourceKey::UserAnswer),
+                _ => {}
+            }
         }
         None
     }
@@ -396,9 +413,10 @@ impl Input {
             SourceKey::ProjectTask,
             SourceKey::ProjectMemory,
             SourceKey::ProjectKnowledge,
+            SourceKey::ProjectAnswer,
         ];
         if self.include_user {
-            universe.push(SourceKey::UserMemory);
+            universe.extend([SourceKey::UserMemory, SourceKey::UserAnswer]);
         }
         universe.extend(
             self.contexts
@@ -420,10 +438,18 @@ impl Input {
                     SourceKey::ProjectMemory => {
                         self.focus.own_project(selected) && self.focus.kind == Kind::Memory
                     }
+                    SourceKey::ProjectAnswer => {
+                        self.focus.own_project(selected) && self.focus.kind == Kind::Answer
+                    }
                     SourceKey::ProjectKnowledge => self.focus.kind == Kind::Knowledge,
-                    SourceKey::UserMemory => {
+                    SourceKey::UserMemory | SourceKey::UserAnswer => {
                         self.include_user
-                            && self.focus.kind == Kind::Memory
+                            && self.focus.kind
+                                == if *source == SourceKey::UserMemory {
+                                    Kind::Memory
+                                } else {
+                                    Kind::Answer
+                                }
                             && self.focus.context.is_none()
                             && matches!(self.focus.scope, Scope::User(_))
                     }
@@ -469,11 +495,7 @@ impl Input {
             if incoming {
                 check(&source, Direction::Incoming)?;
             }
-            if matches!(
-                source,
-                SourceKey::ProjectTask | SourceKey::ProjectMemory | SourceKey::ProjectKnowledge
-            ) && selected.is_none()
-            {
+            if source.project() && selected.is_none() {
                 return Err("invalid_selection");
             }
             plans.push(Plan {
@@ -510,6 +532,8 @@ enum Native {
     TaskIncoming(TaskReferenceBacklinksRead),
     Memory(MemoryReferencesRead),
     User(UserMemoryReferencesRead),
+    Answer(MemoryReferencesRead),
+    UserAnswer(UserMemoryReferencesRead),
     Knowledge(KnowledgeReferencesRead),
     Imported(ImportedRead),
 }
@@ -622,18 +646,24 @@ pub(crate) async fn read<'a>(
         .iter()
         .map(|key| key.native(resources.policy))
         .collect::<Result<Vec<_>, _>>()?;
-    let plans = input
+    let mut plans = input
         .plans(arguments.selection.project_id)
         .map_err(Failure::Invalid)?;
+    // Answers join the default view only where the caller may read them; an Answer focus or an
+    // explicitly requested Answer page needs that access.
+    let optional = |plan: &Plan| {
+        input.pages.is_none()
+            && !plan.outgoing
+            && matches!(
+                plan.source,
+                SourceKey::ProjectAnswer | SourceKey::UserAnswer
+            )
+    };
+    let mut skipped = Vec::new();
     if matches!(caller, ReferenceCaller::Local(_)) && !validated_artifacts.is_empty() {
         return Err(Failure::Invalid("invalid_selection"));
     }
-    let need_project = plans.iter().any(|p| {
-        matches!(
-            p.source,
-            SourceKey::ProjectTask | SourceKey::ProjectMemory | SourceKey::ProjectKnowledge
-        )
-    });
+    let need_project = plans.iter().any(|p| p.source.project());
     let selected = if need_project {
         Some(resources.select_exact(&arguments.selection)?)
     } else {
@@ -659,15 +689,17 @@ pub(crate) async fn read<'a>(
     let mut task = None;
     let mut memory = None;
     let mut knowledge = None;
+    let mut answer = None;
     for plan in &plans {
         let module = match plan.source {
             SourceKey::ProjectTask => Some(Module::Task),
             SourceKey::ProjectMemory => Some(Module::Memory),
             SourceKey::ProjectKnowledge => Some(Module::Knowledge),
+            SourceKey::ProjectAnswer => Some(Module::Answer),
             _ => None,
         };
         if let Some(module) = module {
-            let admission = caller
+            let admission = match caller
                 .admit_project(
                     &resources,
                     ProjectSelection {
@@ -677,15 +709,35 @@ pub(crate) async fn read<'a>(
                     module,
                     original,
                 )
-                .await?;
+                .await
+            {
+                Ok(admission) => admission,
+                Err(error) if optional(plan) && denied(&error) => {
+                    skipped.push(plan.source.clone());
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             match module {
                 Module::Task => task = Some(admission),
                 Module::Memory => memory = Some(admission),
+                Module::Answer => answer = Some(admission),
                 _ => knowledge = Some(admission),
             }
         }
     }
-    let need_user = plans.iter().any(|p| p.source == SourceKey::UserMemory);
+    if let Some(plan) = plans.iter().find(|p| p.source == SourceKey::UserAnswer)
+        && authorize(caller.principal(), Permission::Read(Module::Answer)).is_err()
+    {
+        if !optional(plan) {
+            return Err(AuthError::Denied.into());
+        }
+        skipped.push(SourceKey::UserAnswer);
+    }
+    plans.retain(|plan| !skipped.contains(&plan.source));
+    let need_user = plans
+        .iter()
+        .any(|p| matches!(p.source, SourceKey::UserMemory | SourceKey::UserAnswer));
     let user_admission = if need_user {
         let principal = caller.principal();
         authorize(principal, Permission::ReadUser)?;
@@ -711,7 +763,7 @@ pub(crate) async fn read<'a>(
         .transpose()?;
     if plans
         .iter()
-        .any(|p| p.source == SourceKey::UserMemory && p.outgoing)
+        .any(|p| matches!(p.source, SourceKey::UserMemory | SourceKey::UserAnswer) && p.outgoing)
         && !matches!(&input.focus.scope,Scope::User(scope) if user_scope.as_ref().is_some_and(|own|own.as_str()==scope))
     {
         return Err(Failure::Invalid("invalid_user_scope"));
@@ -860,6 +912,44 @@ pub(crate) async fn read<'a>(
                     .await?,
                 )
             }
+            SourceKey::ProjectAnswer => Native::Answer(
+                NativeAnswerStore::references(
+                    original.snapshot(),
+                    answer.as_ref().ok_or(Failure::Invalid("wrong_admission"))?,
+                    MemoryReferencesQuery {
+                        outgoing: if plan.outgoing {
+                            Some(id(&input.focus.id).map_err(Failure::Invalid)?)
+                        } else {
+                            None
+                        },
+                        incoming: plan.incoming.then(|| input.focus.memory_target()),
+                        page_size: input.page_size,
+                        outgoing_cursor: memory_cursor(&plan.outgoing_cursor)?,
+                        incoming_cursor: memory_cursor(&plan.incoming_cursor)?,
+                    },
+                    foreground_memory::limits(resources.policy)?,
+                )
+                .await?,
+            ),
+            SourceKey::UserAnswer => Native::UserAnswer(
+                NativeUserAnswerStore::references(
+                    original.snapshot(),
+                    user_admission.ok_or(Failure::Invalid("wrong_admission"))?,
+                    UserMemoryReferencesQuery {
+                        outgoing: if plan.outgoing {
+                            Some(id(&input.focus.id).map_err(Failure::Invalid)?)
+                        } else {
+                            None
+                        },
+                        incoming: plan.incoming.then(|| input.focus.memory_target()),
+                        page_size: input.page_size,
+                        outgoing_cursor: user_cursor(&plan.outgoing_cursor)?,
+                        incoming_cursor: user_cursor(&plan.incoming_cursor)?,
+                    },
+                    foreground_memory::limits(resources.policy)?,
+                )
+                .await?,
+            ),
             SourceKey::ProjectKnowledge => {
                 let cursor = knowledge_cursor;
                 Native::Knowledge(
@@ -970,6 +1060,7 @@ pub(crate) async fn read<'a>(
             (Module::Task, &mut task),
             (Module::Memory, &mut memory),
             (Module::Knowledge, &mut knowledge),
+            (Module::Answer, &mut answer),
         ] {
             if slot.is_some() {
                 continue;
@@ -980,6 +1071,7 @@ pub(crate) async fn read<'a>(
                     && match module {
                         Module::Task => matches!(focus.kind, Kind::Task | Kind::Session),
                         Module::Memory => focus.kind == Kind::Memory,
+                        Module::Answer => focus.kind == Kind::Answer,
                         _ => focus.kind == Kind::Knowledge,
                     }
             });
@@ -1124,6 +1216,23 @@ pub(crate) async fn read<'a>(
                     }
                 }
                 Kind::Knowledge => unreachable!("Knowledge candidates handled above"),
+                Kind::Answer => {
+                    if let Some(admission) = &answer {
+                        answer_title(
+                            NativeAnswerStore::get(
+                                original.snapshot(),
+                                admission,
+                                id(&focus.id).map_err(Failure::Invalid)?,
+                                AnswerGetOptions::default(),
+                                foreground_memory::limits(resources.policy)?,
+                            )
+                            .await,
+                        )?
+                        .map(|title| (title, None, SourceKey::ProjectAnswer))
+                    } else {
+                        None
+                    }
+                }
             }
         } else if focus.kind == Kind::Memory
             && focus.context.is_none()
@@ -1138,6 +1247,26 @@ pub(crate) async fn read<'a>(
                 )
                 .await?
                 .map(|d| (d.memory.title, None, SourceKey::UserMemory))
+            } else {
+                None
+            }
+        } else if focus.kind == Kind::Answer
+            && focus.context.is_none()
+            && plans.iter().any(|p| p.source == SourceKey::UserAnswer)
+            && matches!(&focus.scope,Scope::User(value) if user_scope.as_ref().is_some_and(|scope|scope.as_str()==value))
+        {
+            if let Some(admission) = user_admission {
+                answer_title(
+                    NativeUserAnswerStore::get(
+                        original.snapshot(),
+                        admission,
+                        id(&focus.id).map_err(Failure::Invalid)?,
+                        AnswerGetOptions::default(),
+                        foreground_memory::limits(resources.policy)?,
+                    )
+                    .await,
+                )?
+                .map(|title| (title, None, SourceKey::UserAnswer))
             } else {
                 None
             }
@@ -1266,6 +1395,7 @@ fn task_target(reference: &graphit_records::task_store::TaskReference) -> Focus 
             TaskReferenceKind::Session => Kind::Session,
             TaskReferenceKind::Memory => Kind::Memory,
             TaskReferenceKind::Knowledge => Kind::Knowledge,
+            TaskReferenceKind::Answer => Kind::Answer,
         },
         scope: match &reference.scope {
             TaskReferenceScope::Project(p) => Scope::Project(*p),
@@ -1282,6 +1412,7 @@ fn memory_target(reference: &graphit_records::memory_store::MemoryReference) -> 
             ReferenceTargetKind::Session => Kind::Session,
             ReferenceTargetKind::Memory => Kind::Memory,
             ReferenceTargetKind::Knowledge => Kind::Knowledge,
+            ReferenceTargetKind::Answer => Kind::Answer,
         },
         scope: match &reference.scope {
             MemoryReferenceScope::Project(p) => Scope::Project(*p),
@@ -1300,6 +1431,7 @@ fn knowledge_target(payload: &KnowledgeReferencePayload) -> Focus {
             KnowledgeReferenceTargetKind::Session => Kind::Session,
             KnowledgeReferenceTargetKind::Memory => Kind::Memory,
             KnowledgeReferenceTargetKind::Knowledge => Kind::Knowledge,
+            KnowledgeReferenceTargetKind::Answer => Kind::Answer,
         },
         scope: match &target.namespace.scope {
             KnowledgeReferenceOwnedScope::Project(p) => Scope::Project(*p),
@@ -1396,6 +1528,55 @@ fn edges(source: &Source<'_>) -> Vec<Edge> {
                 }
             }
         }
+        Native::Answer(MemoryReferencesRead::Published {
+            outgoing,
+            incoming,
+            coverage,
+            ..
+        }) => {
+            for (direction, page) in [
+                (Direction::Outgoing, outgoing),
+                (Direction::Incoming, incoming),
+            ] {
+                if let Some(page) = page {
+                    for edge in &page.results {
+                        result.push(Edge {
+                            direction,
+                            source: Some(Focus {
+                                kind: Kind::Answer,
+                                scope: Scope::Project(coverage.project_id),
+                                id: edge.source.to_string(),
+                                context: None,
+                            }),
+                            target: memory_target(&edge.reference),
+                        });
+                    }
+                }
+            }
+        }
+        Native::UserAnswer(UserMemoryReferencesRead::Published {
+            outgoing, incoming, ..
+        }) => {
+            for (direction, page) in [
+                (Direction::Outgoing, outgoing),
+                (Direction::Incoming, incoming),
+            ] {
+                if let Some(page) = page {
+                    for edge in &page.results {
+                        result.push(Edge {
+                            direction,
+                            source: Some(Focus {
+                                kind: Kind::Answer,
+                                scope: Scope::User(edge.source_scope.as_str().to_owned()),
+                                id: edge.source.to_string(),
+                                context: None,
+                            }),
+                            target: memory_target(&edge.reference),
+                        });
+                    }
+                }
+            }
+        }
         Native::Knowledge(KnowledgeReferencesRead::Published { read, .. }) => {
             for (direction, page) in [
                 (Direction::Outgoing, &read.outgoing),
@@ -1451,6 +1632,31 @@ enum ReaderInput {
     Page { slug: String },
     Imported { source: SourceKey, slug: String },
 }
+fn memory_cursor(c: &Option<Cursor>) -> Result<Option<MemoryReferencesCursor>, Failure> {
+    match c {
+        None => Ok(None),
+        Some(Cursor::Memory(c)) => Ok(Some(c.clone())),
+        _ => Err(Failure::Invalid("invalid_cursor")),
+    }
+}
+fn user_cursor(c: &Option<Cursor>) -> Result<Option<UserMemoryReferencesCursor>, Failure> {
+    match c {
+        None => Ok(None),
+        Some(Cursor::User(c)) => Ok(Some(c.clone())),
+        _ => Err(Failure::Invalid("invalid_cursor")),
+    }
+}
+/// The title of an Answer the caller may read; a missing Answer has none.
+fn answer_title(
+    read: Result<Option<AnswerDetail>, AnswerStoreError>,
+) -> Result<Option<String>, Failure> {
+    match read {
+        Ok(detail) => Ok(detail.map(|detail| detail.answer.title)),
+        Err(AnswerStoreError::NotFound) => Ok(None),
+        Err(AnswerStoreError::Store(error)) => Err(error.into()),
+        Err(_) => Err(Failure::Invalid("invalid_arguments")),
+    }
+}
 fn knowledge_cursor(c: &Option<Cursor>) -> Result<Option<&KnowledgeReferencesCursor>, Failure> {
     match c {
         None => Ok(None),
@@ -1481,11 +1687,13 @@ fn edge_focuses(source: &Source<'_>) -> Vec<(SourceKey, Focus, bool)> {
 fn reader(source: SourceKey, focus: Focus, selection: Option<&AdmittedSelection>) -> Reader<'_> {
     let path = match (&source, focus.kind) {
         (SourceKey::UserMemory, _) => "/api/user-memory/get",
+        (SourceKey::UserAnswer, _) => "/api/user-answers/get",
         (SourceKey::ImportedKnowledge { .. }, _) => "/api/knowledge/imported/page",
         (_, Kind::Task) => "/api/tasks/get",
         (_, Kind::Session) => "/api/tasks/session",
         (_, Kind::Memory) => "/api/memory/get",
         (_, Kind::Knowledge) => "/api/knowledge/page",
+        (_, Kind::Answer) => "/api/answers/get",
     };
     let input = match &source {
         SourceKey::ImportedKnowledge { .. } => ReaderInput::Imported {
@@ -1501,7 +1709,7 @@ fn reader(source: SourceKey, focus: Focus, selection: Option<&AdmittedSelection>
     };
     let selection = if matches!(
         source,
-        SourceKey::UserMemory | SourceKey::ImportedKnowledge { .. }
+        SourceKey::UserMemory | SourceKey::UserAnswer | SourceKey::ImportedKnowledge { .. }
     ) {
         None
     } else {
@@ -1576,6 +1784,9 @@ fn completeness(native: &Native) -> (bool, bool) {
         }
         Native::Memory(MemoryReferencesRead::Published {
             outgoing, incoming, ..
+        })
+        | Native::Answer(MemoryReferencesRead::Published {
+            outgoing, incoming, ..
         }) => (
             outgoing
                 .as_ref()
@@ -1585,6 +1796,9 @@ fn completeness(native: &Native) -> (bool, bool) {
                 .is_none_or(|p| p.complete && p.next_cursor.is_none()),
         ),
         Native::User(UserMemoryReferencesRead::Published {
+            outgoing, incoming, ..
+        })
+        | Native::UserAnswer(UserMemoryReferencesRead::Published {
             outgoing, incoming, ..
         }) => (
             outgoing

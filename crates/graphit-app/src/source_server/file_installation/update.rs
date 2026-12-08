@@ -176,7 +176,7 @@ async fn execute_mode(
             {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            if reapply && matches!(installed.backend, InstalledBackend::Native) && kind != ArtifactType::Power {
+            if reapply && matches!(installed.backend, InstalledBackend::Native) && !matches!(kind, ArtifactType::Power | ArtifactType::Mcp) {
                 let kind = match kind {
                     ArtifactType::Ast => graphit_hub::native_package::PackageKind::Ast,
                     ArtifactType::Knowledge => graphit_hub::native_package::PackageKind::Knowledge,
@@ -265,6 +265,12 @@ async fn execute_mode(
                 outcome["status"] = "error".into();
                 outcome["items"][index]["status"] = "error".into();
                 outcome["items"][index]["code"] = error_code(&cause).into();
+                if let Some(server) = crate::mcp_server::find(&cause) {
+                    outcome["items"][index]["message"] = server.to_string().into();
+                    if server.uv_missing {
+                        outcome["items"][index]["code"] = "uv_missing".into();
+                    }
+                }
                 if let Some(effect) = cause
                     .get_ref()
                     .and_then(|error| error.downcast_ref::<FileEffectFailure>())

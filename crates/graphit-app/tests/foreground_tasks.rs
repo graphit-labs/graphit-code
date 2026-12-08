@@ -452,6 +452,7 @@ struct Issuer {
     allowed: AtomicBool,
     ast_allowed: AtomicBool,
     memory_allowed: AtomicBool,
+    answer_allowed: AtomicBool,
     knowledge_allowed: AtomicBool,
     record_sources: bool,
     memory_writes: AtomicBool,
@@ -500,6 +501,7 @@ impl Broker {
             allowed: AtomicBool::new(true),
             ast_allowed: AtomicBool::new(false),
             memory_allowed: AtomicBool::new(records),
+            answer_allowed: AtomicBool::new(records),
             knowledge_allowed: AtomicBool::new(records),
             record_sources: records,
             memory_writes: AtomicBool::new(false),
@@ -632,7 +634,10 @@ async fn access(
         "signed issuer bearer binding"
     );
     let module = v["module"].as_str().unwrap();
-    assert!(matches!(module, "task" | "ast" | "memory" | "knowledge"));
+    assert!(matches!(
+        module,
+        "task" | "ast" | "memory" | "knowledge" | "answer"
+    ));
     let action = v["action"].as_str().unwrap();
     assert!(
         action == "read"
@@ -653,6 +658,7 @@ async fn access(
         "ast" => s.ast_allowed.load(Ordering::SeqCst),
         "memory" => s.memory_allowed.load(Ordering::SeqCst),
         "knowledge" => s.knowledge_allowed.load(Ordering::SeqCst),
+        "answer" => s.answer_allowed.load(Ordering::SeqCst),
         _ => unreachable!(),
     };
     if !allowed {

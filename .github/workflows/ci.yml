@@ -105,6 +105,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # MCP server artifact tests run the real uv (setup-uv publishes no major tag).
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: '0.12.5'
+          enable-cache: false
       - name: Install current Git on Linux (native hooks/reftable required)
         if: runner.os == 'Linux'
         run: |

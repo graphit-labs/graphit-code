@@ -25,12 +25,12 @@ async fn project_writer_contention_does_not_serialize_another_project_index() {
         ).unwrap();
         let a = graphit_daemon::supervisor::ProjectContext { id: projects[0].1, version: projects[0].2.clone() };
         let b = graphit_daemon::supervisor::ProjectContext { id: projects[1].1, version: projects[1].2.clone() };
-        let mut pending = Box::pin(resources.index(&projects[0].0, &a, &cancellation));
+        let mut pending = Box::pin(resources.index(&projects[0].0, &a, graphit_records::corpus::Corpus::Memory, &cancellation));
         assert!(futures_util::poll!(pending.as_mut()).is_pending());
         let completed = tokio::time::timeout(Duration::from_secs(30), async {
             tokio::select! {
                 result = &mut pending => panic!("A completed while its actual publication writer was held: {result:?}"),
-                result = resources.index(&projects[1].0, &b, &cancellation) => result.unwrap(),
+                result = resources.index(&projects[1].0, &b, graphit_records::corpus::Corpus::Memory, &cancellation) => result.unwrap(),
             }
         }).await.expect("B indexes while A's project writer is held");
         assert!(matches!(completed, model_api::MemoryEmbeddingIndexRead::Complete { last_attachment: Some(_), .. }));

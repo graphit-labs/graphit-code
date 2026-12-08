@@ -175,6 +175,7 @@ async fn actual_memory_gemma_rpc_index_query_identity_and_partial_failure() {
     // Obtain schema through the real Records codec and real native model output.
     // Slice to zero rows before publishing: no probe Memory or embedding is persisted.
     let schema_memory = Memory {
+        extension: Default::default(),
         id: "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap(),
         revision: 1,
         title: "schema probe".into(),

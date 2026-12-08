@@ -2,6 +2,8 @@
 use super::{EmbedInput, EmbedOperation, RpcLimits};
 use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::{file_io::SnapshotContext, module_settings::Module};
+use graphit_records::answer_store::NativeAnswerStore;
+use graphit_records::corpus::Corpus;
 use graphit_records::memory_store::{
     MemoryEmbeddingAttachOutcome, MemoryEmbeddingAttachment, MemoryEmbeddingCorpusRead,
     MemoryEmbeddingIdentity, MemoryGeneration, MemoryHybridQuery, MemoryHybridSearchOptions,
@@ -128,7 +130,8 @@ impl<'a> MemoryEmbeddingModel<'a> {
         &self.identity
     }
 
-    /// Each inference subrequest is an independent SDK attachment; failures retain earlier publications.
+    /// Each inference subrequest is an independent SDK attachment; failures retain earlier
+    /// publications. Indexes the project corpus the identity's recipe names.
     pub async fn index<E, F, Fut>(
         &self,
         principal: &Principal,
@@ -142,16 +145,30 @@ impl<'a> MemoryEmbeddingModel<'a> {
         Fut: Future<Output = Result<Vec<Vec<f32>>, E>>,
     {
         self.original.check().map_err(MemoryStoreError::Request)?;
-        authorize(principal, Permission::WriteMemory).map_err(MemoryStoreError::Auth)?;
-        let MemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeMemoryStore::capture_embeddings(
-                self.original,
-                principal,
-                self.identity.clone(),
-                read_limits,
-            )
-            .await?
-        else {
+        // The identity's recipe names the corpus (Memory or Answers) this indexes.
+        let records = self.identity.corpus();
+        authorize(principal, records.ordinary_write()).map_err(MemoryStoreError::Auth)?;
+        let captured = match records {
+            Corpus::Memory => {
+                NativeMemoryStore::capture_embeddings(
+                    self.original,
+                    principal,
+                    self.identity.clone(),
+                    read_limits,
+                )
+                .await?
+            }
+            Corpus::Answer => {
+                NativeAnswerStore::capture_embeddings(
+                    self.original,
+                    principal,
+                    self.identity.clone(),
+                    read_limits,
+                )
+                .await?
+            }
+        };
+        let MemoryEmbeddingCorpusRead::Published(mut corpus) = captured else {
             return Ok(MemoryEmbeddingIndexRead::NoCorpus);
         };
         let generation = corpus.generation().clone();

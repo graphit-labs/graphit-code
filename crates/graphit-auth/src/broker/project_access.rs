@@ -72,6 +72,7 @@ fn module_name(module: Module) -> Option<&'static str> {
         Module::Knowledge => "knowledge",
         Module::Ast => "ast",
         Module::Hub => "hub",
+        Module::Answer => "answer",
         _ => return None,
     })
 }

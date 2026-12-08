@@ -48,6 +48,9 @@ pub(crate) enum StorageCredentialsError {
     Request(io::Error),
     Transport(reqwest::Error),
     Http(reqwest::StatusCode),
+    /// The Broker refused the scope (`invalid_scope`): it does not offer this module's
+    /// storage, so the module is unavailable rather than broken.
+    ModuleUnavailable,
     InvalidResponse(&'static str),
     Storage(object_store::Error),
     Expired,
@@ -59,6 +62,9 @@ impl fmt::Display for StorageCredentialsError {
             Self::Request(cause) => write!(f, "storage credentials request: {cause}"),
             Self::Transport(cause) => write!(f, "storage credentials transport: {cause}"),
             Self::Http(status) => write!(f, "Broker storage credentials returned HTTP {status}"),
+            Self::ModuleUnavailable => {
+                f.write_str("the Broker does not offer storage for this module")
+            }
             Self::InvalidResponse(cause) => {
                 write!(f, "invalid Broker storage credentials: {cause}")
             }
@@ -100,6 +106,7 @@ impl From<StorageCredentialsError> for io::Error {
                 io::ErrorKind::PermissionDenied
             }
             StorageCredentialsError::InvalidResponse(_) => io::ErrorKind::InvalidData,
+            StorageCredentialsError::ModuleUnavailable => io::ErrorKind::Unsupported,
             StorageCredentialsError::Transport(cause) if cause.is_timeout() => {
                 io::ErrorKind::TimedOut
             }
@@ -134,6 +141,8 @@ pub(crate) enum StorageScope<'a> {
     },
     User {
         installation_id: &'a str,
+        /// `"memory"` or `"answer"`.
+        module: &'a str,
     },
 }
 impl StorageScope<'_> {
@@ -142,8 +151,11 @@ impl StorageScope<'_> {
             Self::Project { project_id, module } => {
                 serde_json::json!({"scope":"project","project_id":project_id,"module":module})
             }
-            Self::User { installation_id } => {
-                serde_json::json!({"scope":"user","module":"memory","installation_id":installation_id})
+            Self::User {
+                installation_id,
+                module,
+            } => {
+                serde_json::json!({"scope":"user","module":module,"installation_id":installation_id})
             }
         }
     }
@@ -156,6 +168,36 @@ impl Drop for CredentialsResponse {
     }
 }
 
+/// A Broker that does not offer a module's storage answers 400 `invalid_scope`.
+async fn refusal(response: reqwest::Response) -> StorageCredentialsError {
+    const ERROR_BYTES: usize = 4096;
+    let status = response.status();
+    if status != reqwest::StatusCode::BAD_REQUEST
+        || response
+            .content_length()
+            .is_some_and(|length| length > ERROR_BYTES as u64)
+    {
+        return StorageCredentialsError::Http(status);
+    }
+    match response.bytes().await {
+        Ok(body) if body.len() <= ERROR_BYTES && invalid_scope(&body) => {
+            StorageCredentialsError::ModuleUnavailable
+        }
+        _ => StorageCredentialsError::Http(status),
+    }
+}
+fn invalid_scope(body: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Refusal {
+        error: Code,
+    }
+    #[derive(serde::Deserialize)]
+    struct Code {
+        code: String,
+    }
+    serde_json::from_slice::<Refusal>(body)
+        .is_ok_and(|refusal| refusal.error.code == "invalid_scope")
+}
 fn invalid(message: &'static str) -> StorageCredentialsError {
     StorageCredentialsError::InvalidResponse(message)
 }
@@ -311,9 +353,12 @@ pub(crate) async fn broker_credentials_for(
         ) | (
             ServicePurpose::RecordStorage,
             StorageScope::Project {
-                module: "memory" | "task",
+                module: "memory" | "task" | "answer",
                 ..
-            } | StorageScope::User { .. }
+            } | StorageScope::User {
+                module: "memory" | "answer",
+                ..
+            }
         )
     ) {
         return Err(invalid("storage scope differs from service purpose"));
@@ -334,7 +379,7 @@ pub(crate) async fn broker_credentials_for(
             .map_err(|e| StorageCredentialsError::Transport(e.without_url()))?;
         service.check()?;
         if !response.status().is_success() {
-            return Err(StorageCredentialsError::Http(response.status()));
+            return Err(refusal(response).await);
         }
         let limit = original.content_limits().max_input_bytes;
         if response
@@ -406,7 +451,7 @@ mod tests {
     }
     #[test]
     fn record_scopes_use_exact_project_and_user_requests() {
-        for module in ["memory", "task"] {
+        for module in ["memory", "task", "answer"] {
             let scope = StorageScope::Project {
                 project_id: producer(),
                 module,
@@ -416,12 +461,27 @@ mod tests {
                 json!({"scope":"project","project_id":producer(),"module":module})
             );
         }
-        let scope = StorageScope::User {
-            installation_id: "installation-A",
-        };
+        for module in ["memory", "answer"] {
+            let scope = StorageScope::User {
+                installation_id: "installation-A",
+                module,
+            };
+            assert_eq!(
+                scope.request(),
+                json!({"scope":"user","module":module,"installation_id":"installation-A"})
+            );
+        }
+    }
+    #[test]
+    fn invalid_scope_marks_the_module_unavailable() {
+        let body = |code: &str| json!({"error":{"code":code,"message":"m"}}).to_string();
+        assert!(invalid_scope(body("invalid_scope").as_bytes()));
+        for other in [body("invalid_json"), "invalid_scope".into(), "{}".into()] {
+            assert!(!invalid_scope(other.as_bytes()));
+        }
         assert_eq!(
-            scope.request(),
-            json!({"scope":"user","module":"memory","installation_id":"installation-A"})
+            io::Error::from(StorageCredentialsError::ModuleUnavailable).kind(),
+            io::ErrorKind::Unsupported
         );
     }
     #[test]

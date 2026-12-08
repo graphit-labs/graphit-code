@@ -136,7 +136,7 @@ impl Model {
 }
 /// The caller's embedding service, chosen like every other search: a Broker session embeds
 /// its query at its Broker, never with this machine's local model.
-fn caller_service(
+pub(crate) fn caller_service(
     resources: &MemoryJobResources,
     admission: &Principal,
 ) -> Result<Option<Service>, Error> {
@@ -145,11 +145,13 @@ fn caller_service(
         admission,
     )?)
 }
-async fn infer(
+/// Embed a query for the corpus whose documents use `recipe`.
+pub(crate) async fn infer(
     resources: &MemoryJobResources,
     request: &RequestContext<'_>,
     service: &Service,
     text: String,
+    recipe: &str,
 ) -> Result<(MemoryEmbeddingIdentity, Vec<f32>), Error> {
     let original = request.snapshot();
     original.check()?;
@@ -158,11 +160,7 @@ async fn infer(
         .ok()
         .and_then(std::num::NonZeroU32::new)
         .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-    let identity = MemoryEmbeddingIdentity::new(
-        metadata.vector_id,
-        dimensions,
-        MEMORY_DOCUMENT_RECIPE.into(),
-    )?;
+    let identity = MemoryEmbeddingIdentity::new(metadata.vector_id, dimensions, recipe.into())?;
     let mut output = resources
         .embed_within(
             original,
@@ -239,7 +237,14 @@ pub(crate) async fn project<'a>(
             })
         };
         let text = input.text.clone();
-        let (identity, vector) = infer(resources, request, &service, input.text).await?;
+        let (identity, vector) = infer(
+            resources,
+            request,
+            &service,
+            input.text,
+            MEMORY_DOCUMENT_RECIPE,
+        )
+        .await?;
         let model = Some(Model::from_identity(&identity));
         let hybrid = |query| {
             NativeMemoryStore::search_hybrid_covered(
@@ -381,7 +386,14 @@ pub(crate) async fn user<'a>(
             })
         };
         let text = input.text.clone();
-        let (identity, vector) = infer(resources, request, &service, input.text).await?;
+        let (identity, vector) = infer(
+            resources,
+            request,
+            &service,
+            input.text,
+            MEMORY_DOCUMENT_RECIPE,
+        )
+        .await?;
         let model = Some(Model::from_identity(&identity));
         let hybrid = |query| {
             NativeUserMemoryStore::search_hybrid_covered(

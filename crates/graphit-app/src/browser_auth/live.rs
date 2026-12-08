@@ -241,7 +241,7 @@ async fn execute(
     }
     work
 }
-fn origin(shared: &Shared, headers: &HeaderMap, readonly: bool) -> Result<(), Failure> {
+pub(super) fn origin(shared: &Shared, headers: &HeaderMap, readonly: bool) -> Result<(), Failure> {
     if readonly
         && !headers.contains_key(header::ORIGIN)
         && headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("same-origin")

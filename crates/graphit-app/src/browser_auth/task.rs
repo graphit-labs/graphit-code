@@ -50,6 +50,27 @@ pub(super) fn router(
         .route("/api/user-memory/update", post(user_memory_update))
         .route("/api/user-memory/delete", post(user_memory_delete))
         .route("/api/user-memory/search", post(user_memory_search));
+    // Answers: `/api/answers/*` the selected project's shared ones, `/api/user-answers/*` the
+    // user's private ones; share, unshare and shares use both.
+    let router = router
+        .route("/api/answers/list", post(answer_list))
+        .route("/api/answers/get", post(answer_get))
+        .route("/api/answers/history", post(answer_history))
+        .route("/api/answers/search", post(answer_search))
+        .route("/api/answers/save", post(answer_save))
+        .route("/api/answers/delete", post(answer_delete))
+        .route("/api/answers/share", post(answer_share))
+        .route("/api/answers/unshare", post(answer_unshare))
+        .route("/api/answers/shares", post(answer_shares))
+        .route("/api/user-answers/list", post(user_answer_list))
+        .route("/api/user-answers/get", post(user_answer_get))
+        .route("/api/user-answers/history", post(user_answer_history))
+        .route("/api/user-answers/search", post(user_answer_search))
+        .route("/api/user-answers/save", post(user_answer_save))
+        .route("/api/user-answers/delete", post(user_answer_delete))
+        .route("/api/user-answers/share", post(user_answer_share))
+        .route("/api/user-answers/unshare", post(user_answer_unshare))
+        .route("/api/user-answers/shares", post(user_answer_shares));
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let router = router
         .route("/api/knowledge/search", post(knowledge_search))
@@ -122,8 +143,11 @@ async fn execute(
             .read_broker(arguments, operation, &principal, &routes.backend, &original)
             .await
             .map_err(ReadError::Task)?;
-        // A committed Memory write is reported as done.
-        if matches!(value, BrowserReadOutput::MemoryWrite(_)) {
+        // A committed Memory or Answer write is reported as done.
+        if matches!(
+            value,
+            BrowserReadOutput::MemoryWrite(_) | BrowserReadOutput::AnswerWrite(_)
+        ) {
             return Ok(value);
         }
         if original.snapshot().check().is_err() {
@@ -222,6 +246,24 @@ macro_rules! route {
     };
 }
 route!(context, "context");
+route!(answer_list, "answer_list");
+route!(answer_get, "answer_get");
+route!(answer_history, "answer_history");
+route!(answer_search, "answer_search");
+route!(answer_save, "answer_save");
+route!(answer_delete, "answer_delete");
+route!(answer_share, "answer_share");
+route!(answer_unshare, "answer_unshare");
+route!(answer_shares, "answer_shares");
+route!(user_answer_list, "user_answer_list");
+route!(user_answer_get, "user_answer_get");
+route!(user_answer_history, "user_answer_history");
+route!(user_answer_search, "user_answer_search");
+route!(user_answer_save, "user_answer_save");
+route!(user_answer_delete, "user_answer_delete");
+route!(user_answer_share, "user_answer_share");
+route!(user_answer_unshare, "user_answer_unshare");
+route!(user_answer_shares, "user_answer_shares");
 route!(contexts, "contexts");
 route!(catalogue, "find");
 route!(search, "find");

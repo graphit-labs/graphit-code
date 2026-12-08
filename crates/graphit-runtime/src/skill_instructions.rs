@@ -207,6 +207,7 @@ pub fn skill_templates(module: Module) -> Result<SkillTemplateSet, UnsupportedSk
         | Module::Hooks
         | Module::Agent
         | Module::Dream
-        | Module::DaemonUi => return Err(UnsupportedSkillModule { module }),
+        | Module::DaemonUi
+        | Module::Answer => return Err(UnsupportedSkillModule { module }),
     })
 }

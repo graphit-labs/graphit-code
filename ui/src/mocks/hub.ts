@@ -19,6 +19,9 @@ const seedCatalog = (): Record<string, Artifact[]> => ({
   [PLATFORM]: [
     { artifact_type: 'command', id: 'review', name: 'Review', description: 'Review the current diff', tags: ['git'], author: 'platform-team', latest: '1.0.0', versions: ['1.0.0', '0.9.0'] },
     { artifact_type: 'ast', id: 'tokio', name: 'tokio', description: 'Code graph of the tokio runtime', tags: ['rust'], author: null, latest: '1.48.0', versions: ['1.48.0'] },
+    // An MCP server artifact (a folder with server.py) and a config-only one (mcp.json).
+    { artifact_type: 'mcp', id: 'tickets', name: 'Tickets server', description: 'Open and close tickets from the agent', tags: ['python'], author: 'platform-team', latest: '1.0.0', versions: ['1.0.0'] },
+    { artifact_type: 'mcp', id: 'github-config', name: 'GitHub config', description: 'The GitHub MCP entry', tags: [], author: 'platform-team', latest: '2', versions: ['2'] },
   ],
   [PAYMENTS]: [
     { artifact_type: 'skill', id: 'release-checklist', name: 'Release checklist', description: 'Steps to cut a **release**', tags: ['release'], author: 'payments', latest: '1.2.0', versions: ['1.2.0', '1.1.0'] },
@@ -114,6 +117,9 @@ const fileText: Record<string, string> = {
   'release-checklist/SKILL.md': '---\nname: release-checklist\n---\n# Release checklist\n\n1. Update the changelog.\n2. Tag the release.\n',
   'review/review.md': 'Review the current diff for correctness, then style.\n',
   'commit-style/commit-style.md': 'Commit subjects describe the outcome in the present tense.\n',
+  'tickets/server.py': '"""Open and close tickets from the agent."""\nfrom mcp.server.mcpserver import MCPServer\n\nserver = MCPServer("tickets")\n',
+  'tickets/server.py.lock': 'version = 1\n',
+  'github-config/mcp.json': '{"mcpServers":{"github":{"command":"github-mcp"}}}\n',
 }
 
 // Code and docs of the contexts, read installed or straight from the provider.

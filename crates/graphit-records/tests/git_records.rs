@@ -9,6 +9,7 @@ use graphit_core::{
     version_context::{Checkout, VersionContext},
 };
 use graphit_records::{
+    answer_store::{AnswerPage, NativeAnswerStore, NewAnswer, model::AnswerOrigin},
     git_records::{self, GitRecordModule, GitRecordsOutcome, GitRecordsTransition as Transition},
     memory_attributes::{MemoryAttributes, MemoryClass},
     memory_store as memory_api,
@@ -51,6 +52,8 @@ fn input(key: &str) -> CreateMemory {
 }
 fn update(_memory: &Memory, key: &str) -> UpdateMemory {
     UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: None,
         body: Some(key.into()),
         classification: None,
@@ -115,6 +118,24 @@ async fn apply(
         transition,
         write_limits(),
         task_limits(),
+        None,
+    )
+    .await
+    .unwrap()
+}
+/// `apply` covering the project's shared Answers too.
+async fn apply_answers(
+    original: &Arc<SnapshotContext>,
+    principal: &Principal,
+    transition: Transition,
+) -> GitRecordsOutcome {
+    git_records::apply(
+        original,
+        principal,
+        transition,
+        write_limits(),
+        task_limits(),
+        Some(write_limits()),
     )
     .await
     .unwrap()
@@ -336,6 +357,7 @@ async fn git_initialize_empty_and_commit_are_real_idempotent_snapshots() {
     let GitRecordsOutcome::Applied {
         memory: first_memory,
         task: first_task,
+        answer: None,
     } = apply(
         ctx.snapshot(),
         &mw,
@@ -810,6 +832,7 @@ async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
     let GitRecordsOutcome::Applied {
         memory: tag_memory,
         task: tag_task,
+        answer: None,
     } = apply(ctx.snapshot(), &mw, Transition::Commit { commit: A.into() }).await
     else {
         panic!("original Git snapshot")
@@ -890,6 +913,7 @@ async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
     let GitRecordsOutcome::Applied {
         memory: unchanged_memory,
         task: unchanged_task,
+        answer: None,
     } = apply(ctx.snapshot(), &mw, Transition::Commit { commit: A.into() }).await
     else {
         panic!("background-only publication is not a public edit")
@@ -1015,6 +1039,7 @@ async fn git_commit_is_idempotent_and_reuses_post_tag_embeddings() {
         Transition::Commit { commit: C.into() },
         write_limits(),
         task_limits(),
+        None,
     )
     .await
     .unwrap_err();
@@ -1053,6 +1078,7 @@ async fn git_cancel_after_admission_while_writer_is_busy_publishes_nothing() {
         Transition::Commit { commit: B.into() },
         write_limits(),
         task_limits(),
+        None,
     );
     futures::pin_mut!(pending);
     assert!(futures::poll!(pending.as_mut()).is_pending());
@@ -1099,4 +1125,174 @@ async fn git_cancel_after_admission_while_writer_is_busy_publishes_nothing() {
         panic!("cancelled transition did not publish tags")
     };
     assert_eq!(missing.len(), 2);
+}
+
+fn answer(question: &str) -> NewAnswer {
+    NewAnswer {
+        question: question.into(),
+        document: format!("Document for {question}"),
+        title: None,
+        origin: AnswerOrigin::Cli,
+        references: None,
+    }
+}
+async fn answer_ids(
+    original: &Arc<SnapshotContext>,
+    read: &Principal,
+) -> Vec<graphit_records::answer_store::AnswerId> {
+    let mut ids: Vec<_> = NativeAnswerStore::list(
+        original,
+        read,
+        AnswerPage {
+            offset: 0,
+            limit: NonZeroUsize::new(100).unwrap(),
+        },
+        read_limits(),
+    )
+    .await
+    .unwrap()
+    .answers
+    .into_iter()
+    .map(|answer| answer.id)
+    .collect();
+    ids.sort();
+    ids
+}
+fn answer_report(outcome: GitRecordsOutcome) -> git_records::GitModuleReport {
+    match outcome {
+        GitRecordsOutcome::Applied {
+            answer: Some(report),
+            ..
+        } => report,
+        other => panic!("Answer leg expected: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn git_answers_follow_snapshots_and_missing_answer_snapshots_never_block() {
+    let cancel = Cancellation::default();
+    let ctx = request(&cancel);
+    setup!(ctx, f, issuer, mr, mw, _tr, _tw);
+    let first = NativeAnswerStore::create(ctx.snapshot(), &mw, answer("first"), write_limits())
+        .await
+        .unwrap();
+    let report = answer_report(
+        apply_answers(
+            ctx.snapshot(),
+            &mw,
+            Transition::Initialize { commit: A.into() },
+        )
+        .await,
+    );
+    assert_eq!(report.module, GitRecordModule::Answer);
+    let second = NativeAnswerStore::create(ctx.snapshot(), &mw, answer("second"), write_limits())
+        .await
+        .unwrap();
+    answer_report(
+        apply_answers(ctx.snapshot(), &mw, Transition::Commit { commit: B.into() }).await,
+    );
+    let mut both = vec![first.id, second.id];
+    both.sort();
+
+    // Checkout restores the tagged Answers; a merge brings the other side's back.
+    answer_report(
+        apply_answers(
+            ctx.snapshot(),
+            &mw,
+            Transition::Checkout {
+                commit: A.into(),
+                previous_commit: Some(B.into()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(answer_ids(ctx.snapshot(), &mr).await, vec![first.id]);
+    answer_report(
+        apply_answers(
+            ctx.snapshot(),
+            &mw,
+            Transition::Merge {
+                base: A.into(),
+                theirs: B.into(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(answer_ids(ctx.snapshot(), &mr).await, both);
+
+    // A commit snapshotted before Answers were covered has no Answer tag: checking it out
+    // moves Memory and Task and leaves the working Answers as they are.
+    applied(apply(ctx.snapshot(), &mw, Transition::Commit { commit: C.into() }).await);
+    let report = answer_report(
+        apply_answers(
+            ctx.snapshot(),
+            &mw,
+            Transition::Checkout {
+                commit: C.into(),
+                previous_commit: Some(B.into()),
+            },
+        )
+        .await,
+    );
+    assert_eq!(report.effect, git_records::GitRecordEffect::Unchanged);
+    assert_eq!(answer_ids(ctx.snapshot(), &mr).await, both);
+    // Snapshots still probe Memory and Task only.
+    assert!(
+        git_records::has_git_commit(ctx.snapshot(), &mw, C, write_limits(), task_limits())
+            .await
+            .unwrap()
+    );
+
+    // Uncommitted Answer edits block a destructive checkout like Memory edits do.
+    answer_report(
+        apply_answers(ctx.snapshot(), &mw, Transition::Commit { commit: C.into() }).await,
+    );
+    NativeAnswerStore::delete(
+        ctx.snapshot(),
+        &mw,
+        second.id,
+        NonZeroU64::new(1).unwrap(),
+        write_limits(),
+    )
+    .await
+    .unwrap();
+    let GitRecordsOutcome::Blocked { conflicts, missing } = apply_answers(
+        ctx.snapshot(),
+        &mw,
+        Transition::Checkout {
+            commit: A.into(),
+            previous_commit: Some(B.into()),
+        },
+    )
+    .await
+    else {
+        panic!("dirty Answers block")
+    };
+    assert!(missing.is_empty());
+    assert!(conflicts.iter().any(|c| c.module == GitRecordModule::Answer
+        && c.reason == "dirty_records"
+        && c.record_id == second.id.to_string()));
+    assert_eq!(answer_ids(ctx.snapshot(), &mr).await, vec![first.id]);
+
+    // A caller without Answer authority moves Memory and Task only.
+    let coordinator = f.role(
+        &issuer,
+        graphit_hub::native::Role::Coordinator,
+        &[
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Memory),
+            graphit_auth::Permission::WriteMemory,
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Task),
+            graphit_auth::Permission::WriteTask,
+        ],
+    );
+    let outcome = apply_answers(
+        ctx.snapshot(),
+        &coordinator,
+        Transition::Commit { commit: C.into() },
+    )
+    .await;
+    assert!(
+        matches!(outcome, GitRecordsOutcome::Applied { answer: None, .. }),
+        "{outcome:?}"
+    );
 }

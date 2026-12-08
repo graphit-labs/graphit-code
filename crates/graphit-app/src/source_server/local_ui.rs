@@ -128,12 +128,15 @@ fn ui_path(path: &str) -> bool {
         || path == "/api/dream/status"
         || path == "/api/projects"
         || path == "/api/records/references"
+        || path == "/api/search"
         || [
             "/api/index/",
             "/api/live/",
             "/api/tasks/",
             "/api/memory/",
             "/api/user-memory/",
+            "/api/answers/",
+            "/api/user-answers/",
             "/api/knowledge/",
             "/api/ast/",
             "/api/hub/",
@@ -196,11 +199,22 @@ pub(super) async fn dispatch(
         // routes answer directly instead of through the bounded request job below.
         return private(live::route(&ui, request).await);
     }
+    if request.uri().path() == "/api/answers/refine"
+        || request.uri().path().starts_with("/api/answers/refine/")
+    {
+        // A refinement runs on its own task and its event stream stays open.
+        return private(refine::route(&ui, request, &original).await);
+    }
     let owned_write = request.method() == Method::POST
-        && matches!(
+        && (matches!(
             request.uri().path(),
             "/api/user-memory/create" | "/api/user-memory/update" | "/api/user-memory/delete"
-        );
+        ) || request
+            .uri()
+            .path()
+            .strip_prefix("/api/answers/")
+            .or_else(|| request.uri().path().strip_prefix("/api/user-answers/"))
+            .is_some_and(|operation| matches!(operation, "save" | "delete" | "share" | "unshare")));
     let source = ui.source.clone();
     let stop = source.0.stop.clone();
     let deadline = original
@@ -480,6 +494,18 @@ async fn execute(
             () = tokio::time::sleep_until(original.snapshot().required_deadline().expect("finite local UI request").into()) => failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired"),
         };
     }
+    if path == "/api/search" {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-graphit-auth-origin",
+            header::HeaderValue::from_static("runtime"),
+        );
+        headers.insert(header::AUTHORIZATION, authorization(raw));
+        return match ui.source.local_search(&bytes, &headers, original).await {
+            Ok(value) => Json(value).into_response(),
+            Err((status, value)) => (status, Json(value)).into_response(),
+        };
+    }
     if path == "/api/records/references" {
         let arguments = match crate::foreground_record_references::parse(
             &bytes,
@@ -501,6 +527,38 @@ async fn execute(
         Some(v) => v,
         None => return failure(StatusCode::NOT_FOUND, "unknown_operation"),
     };
+    if domain == "answers" || domain == "user-answers" {
+        let scope = if domain == "answers" {
+            crate::foreground_answers::Scope::Project
+        } else {
+            crate::foreground_answers::Scope::User
+        };
+        let arguments: crate::task_server::request::Arguments = match serde_json::from_slice(&bytes)
+        {
+            Ok(arguments) => arguments,
+            Err(_) => return failure(StatusCode::BAD_REQUEST, "invalid_arguments"),
+        };
+        let operation = format!("answer_{operation}");
+        return match ui.source.task_server() {
+            Ok(tasks) => match tasks
+                .local_answer(
+                    arguments,
+                    &operation,
+                    scope,
+                    &caller,
+                    None,
+                    graphit_records::answer_store::model::AnswerOrigin::Ui,
+                    original,
+                )
+                .await
+            {
+                // Revisions, thread entries and shares name their authors.
+                Ok(value) => api::with_actors(Json(value).into_response(), ui).await,
+                Err(error) => error.into_response(),
+            },
+            Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        };
+    }
     if domain == "user-memory" {
         let operation = match operation {
             "list" => "user_memory_list",
@@ -688,6 +746,7 @@ fn dream_status<'a>(
 }
 mod api;
 mod live;
+mod refine;
 struct CancelOnDrop(Cancellation);
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

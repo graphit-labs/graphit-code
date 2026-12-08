@@ -22,6 +22,29 @@ pub(super) fn service(source: &SourceServer) -> LiveLocal {
                     .is_some()
             })
         },
+        answers: {
+            let owner = source.clone();
+            Some(crate::live_local::LocalAnswers {
+                caller: std::sync::Arc::new(move |original| {
+                    let tasks = owner.task_server().ok()?;
+                    let limits = tasks.answer_write_limits().ok()?;
+                    let key = owner.0.auth.runtime().check(original).ok()?;
+                    let secret = zeroize::Zeroizing::new(
+                        std::str::from_utf8(key.secret(original).ok()?)
+                            .ok()?
+                            .to_owned(),
+                    );
+                    let caller = owner.0.auth.issuer().authenticate_runtime(&secret).ok()?;
+                    Some((
+                        caller,
+                        crate::live_answers::LiveAnswers {
+                            limits,
+                            embeddings: Some(tasks),
+                        },
+                    ))
+                }),
+            })
+        },
     })
 }
 

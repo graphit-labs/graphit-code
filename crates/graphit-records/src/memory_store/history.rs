@@ -1,4 +1,5 @@
 use super::{native, read, *};
+use crate::corpus::Corpus;
 use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::lance_branch_store::BranchSnapshot;
@@ -137,6 +138,7 @@ pub(crate) fn assemble<T: ChainRow>(
 }
 
 pub(super) async fn chain(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     id: MemoryId,
@@ -145,7 +147,8 @@ pub(super) async fn chain(
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<Chain>, MemoryStoreError> {
     let filter = format!("record_id = {}", native::literal(&id.to_string()));
-    let found = read::exact_rows(pin, &filter, original, project_id, limits, &before).await?;
+    let found =
+        read::exact_rows(corpus, pin, &filter, original, project_id, limits, &before).await?;
     assemble(found, || Ok(original.check()?))
 }
 impl NativeMemoryStore {
@@ -156,25 +159,42 @@ impl NativeMemoryStore {
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<MemoryHistory>, MemoryStoreError> {
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::history_in(Corpus::Memory, original, admission, id, limits).await
+    }
+    pub(crate) async fn history_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<Option<MemoryHistory>, MemoryStoreError> {
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(None);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok(())
         };
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
-        let result = chain(&capture.pin, original, id, project_id, limits, &before)
-            .await?
-            .map(|c| MemoryHistory {
-                creation: c.creation,
-                current: c.current,
-                deleted: c.deleted,
-                revisions: c.revisions,
-                generation: native::generation(&capture.pin, project_id, project.version.version()),
-            });
+        let result = chain(
+            corpus,
+            &capture.pin,
+            original,
+            id,
+            project_id,
+            limits,
+            &before,
+        )
+        .await?
+        .map(|c| MemoryHistory {
+            creation: c.creation,
+            current: c.current,
+            deleted: c.deleted,
+            revisions: c.revisions,
+            generation: native::generation(&capture.pin, project_id, project.version.version()),
+        });
         before()?;
         Ok(result)
     }

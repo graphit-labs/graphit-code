@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, PackageSearch, Search, SearchX } from 'lucide-react'
 import { isContext, listingKey, matches, useCatalogue, useHubProvider, type Listing } from '@/api/hub'
+import { InlineMarkdown } from '@/components/markdown'
 import { BackLink } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -235,7 +236,7 @@ function ResultRow({ listing, selected, installed, params }: { listing: Listing;
             {t(`hub.kind.${listing.artifact_type}`, { defaultValue: listing.artifact_type })} · {listing.publisher}
             {listing.latest ? ` · ${listing.latest}` : ''}
           </span>
-          {listing.description && <span className="mt-0.5 line-clamp-2 text-sm text-fg-subtle">{listing.description.replace(/[*_`#]/g, '')}</span>}
+          {listing.description && <InlineMarkdown className="mt-0.5 line-clamp-2 text-sm text-fg-subtle">{listing.description}</InlineMarkdown>}
         </span>
       </Link>
       {askable && provider && (

@@ -251,8 +251,12 @@ impl RecordStorageResolver {
                     project_id: *project_id,
                     module,
                 },
-                RecordStorageScope::User { installation_id } => StorageScope::User {
+                RecordStorageScope::User {
+                    installation_id,
+                    module,
+                } => StorageScope::User {
                     installation_id: installation_id.as_str(),
+                    module,
                 },
             };
             let storage = broker_credentials_for(
@@ -378,8 +382,11 @@ impl RecordStorageResolver {
             RecordStorageScope::Project { project_id, module } => {
                 format!("projects/{project_id}/{module}")
             }
-            RecordStorageScope::User { installation_id } => format!(
-                "users/{}/{}/memory",
+            RecordStorageScope::User {
+                installation_id,
+                module,
+            } => format!(
+                "users/{}/{}/{module}",
                 installation_id.as_str(),
                 user_namespace.ok_or(io::ErrorKind::PermissionDenied)?
             ),
@@ -533,8 +540,11 @@ fn scope_key(scope: &RecordStorageScope, user_namespace: Option<&str>) -> io::Re
         RecordStorageScope::Project { project_id, module } => {
             format!("project/{project_id}/{module}")
         }
-        RecordStorageScope::User { installation_id } => format!(
-            "user/{}/{}/memory",
+        RecordStorageScope::User {
+            installation_id,
+            module,
+        } => format!(
+            "user/{}/{}/{module}",
             installation_id.as_str(),
             user_namespace.ok_or(io::ErrorKind::PermissionDenied)?
         ),
@@ -626,8 +636,11 @@ fn broker_root(scope: &RecordStorageScope, user_namespace: Option<&str>) -> io::
         RecordStorageScope::Project { project_id, module } => {
             format!("v1/projects/{project_id}/corpora/{module}")
         }
-        RecordStorageScope::User { installation_id } => format!(
-            "v1/installations/{}/users/{}/corpora/memory",
+        RecordStorageScope::User {
+            installation_id,
+            module,
+        } => format!(
+            "v1/installations/{}/users/{}/corpora/{module}",
             installation_id.as_str(),
             user_namespace.ok_or(io::ErrorKind::PermissionDenied)?
         ),
@@ -773,17 +786,50 @@ mod tests {
             broker_root(&project, None).unwrap(),
             "v1/projects/01ARZ3NDEKTSV4RRFFQ69G5FAV/corpora/task"
         );
-        let user = RecordStorageScope::User {
-            installation_id: graphit_core::installation_identity::InstallationId::new("laptop-1")
-                .unwrap(),
+        let answers = RecordStorageScope::Project {
+            project_id,
+            module: "answer",
         };
         assert_eq!(
-            broker_root(&user, Some("ab12")).unwrap(),
-            "v1/installations/laptop-1/users/ab12/corpora/memory"
+            broker_root(&answers, None).unwrap(),
+            "v1/projects/01ARZ3NDEKTSV4RRFFQ69G5FAV/corpora/answer"
         );
         assert_eq!(
-            broker_root(&user, None).unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
+            scope_key(&answers, None).unwrap(),
+            "project/01ARZ3NDEKTSV4RRFFQ69G5FAV/answer"
+        );
+        let installation =
+            graphit_core::installation_identity::InstallationId::new("laptop-1").unwrap();
+        for module in ["memory", "answer"] {
+            let user = RecordStorageScope::User {
+                installation_id: installation.clone(),
+                module,
+            };
+            assert_eq!(
+                broker_root(&user, Some("ab12")).unwrap(),
+                format!("v1/installations/laptop-1/users/ab12/corpora/{module}")
+            );
+            assert_eq!(
+                scope_key(&user, Some("ab12")).unwrap(),
+                format!("user/laptop-1/ab12/{module}")
+            );
+            assert_eq!(
+                broker_root(&user, None).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        // One USER namespace holds one cached session per corpus.
+        let memory = RecordStorageScope::User {
+            installation_id: installation.clone(),
+            module: "memory",
+        };
+        let answer = RecordStorageScope::User {
+            installation_id: installation,
+            module: "answer",
+        };
+        assert_ne!(
+            scope_key(&memory, Some("ab12")).unwrap(),
+            scope_key(&answer, Some("ab12")).unwrap()
         );
     }
     #[test]

@@ -365,6 +365,8 @@ async fn persisted_current_creation_history_filters_delete_and_subject_isolation
         native::Seed::Update(
             first.id,
             UpdateMemory {
+                annotation: Default::default(),
+                extension: Default::default(),
                 title: None,
                 body: Some("updated body".into()),
                 classification: Some(MemoryClass::Decision),

@@ -1,5 +1,6 @@
 import { http, HttpResponse } from 'msw'
 import { mockMode, mockScenario } from './control'
+import { captureLiveAnswer } from './answers'
 import { PROJECT } from './fixtures/ids'
 import { data, fail } from './util'
 
@@ -49,7 +50,20 @@ export function resetLive() {
   sessions.clear()
 }
 
-function answer(turn: string, prompt: string, from: number): Event[] {
+function answer(turn: string, prompt: string, from: number, session?: Record<string, unknown>): Event[] {
+  const text = `Search runs in [search_entities](graphit:symbol/${PROJECT.code}/${encodeURIComponent('fn:crates/graphit-ast/src/entity_search.rs#search_entities')}); it defaults to hybrid because of [this memory](graphit:memory/${PROJECT.code}/01JF3M0004ABCDEFGHJKMNPQRS).`
+  // The completed turn is kept as the asker's Answer (live_answers.rs), before the turn ends.
+  const project = (session?.project ?? { project_id: PROJECT.code, project_version: 'simplify' }) as { project_id: string; project_version: string }
+  const saved = captureLiveAnswer({
+    session: String(session?.id ?? turn),
+    turn,
+    project: project.project_id,
+    version: project.project_version,
+    binding: String(session?.binding ?? 'claude'),
+    model: String(session?.model ?? ''),
+    question: prompt,
+    document: text,
+  })
   const steps: Array<Record<string, unknown>> = [
     { type: 'state', state: 'running' },
     { type: 'prompt', text: prompt },
@@ -57,10 +71,8 @@ function answer(turn: string, prompt: string, from: number): Event[] {
     { type: 'tool_result', tool_call_id: `${turn}-1`, output: [{ type: 'text', text: 'search_entities  crates/graphit-ast/src/entity_search.rs:12' }], is_error: false },
     { type: 'tool_use', tool_call_id: `${turn}-2`, name: 'mcp__graphit__graphit_memory_search', title: 'graphit_memory_search', input: { text: 'hybrid search', project: PROJECT.code } },
     { type: 'tool_result', tool_call_id: `${turn}-2`, output: 'AST search defaults to hybrid', is_error: false },
-    {
-      type: 'text',
-      text: `Search runs in [search_entities](graphit:symbol/${PROJECT.code}/${encodeURIComponent('fn:crates/graphit-ast/src/entity_search.rs#search_entities')}); it defaults to hybrid because of [this memory](graphit:memory/${PROJECT.code}/01JF3M0004ABCDEFGHJKMNPQRS).`,
-    },
+    { type: 'text', text },
+    { type: 'answer', answer_id: saved.id, revision: saved.revision, saved: true },
     { type: 'turn_done', outcome: 'completed', joined: true, clean: true },
     { type: 'state', state: 'ready' },
   ]
@@ -128,7 +140,7 @@ export const liveHandlers = [
         },
         events: [],
       })
-      update(input.request_id, answer(input.request_id, input.prompt, 0))
+      update(input.request_id, answer(input.request_id, input.prompt, 0, sessions.get(input.request_id)!.session))
       return HttpResponse.json(sessions.get(input.request_id)!.session)
     }),
   ),
@@ -141,7 +153,7 @@ export const liveHandlers = [
     const entry = sessions.get(id)
     if (!entry) return fail(404, 'live_session_not_found')
     const input = (await request.json()) as { turn_id: string; text: string }
-    update(id, answer(input.turn_id, input.text, entry.events.length))
+    update(id, answer(input.turn_id, input.text, entry.events.length, entry.session))
     return HttpResponse.json(entry.session)
   }),
   ...(['cancel', 'close'] as const).map((action) =>

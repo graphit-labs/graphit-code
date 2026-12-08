@@ -37,6 +37,8 @@ use std::{io, num::NonZeroUsize, sync::Arc, time::Instant};
 use tokio::{sync::oneshot, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod answer;
 mod ast;
 mod catalog;
 mod git;
@@ -46,6 +48,7 @@ mod knowledge;
 mod memory;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub(crate) mod references;
+mod search;
 pub(crate) mod session_hook;
 mod skill;
 mod source;
@@ -653,6 +656,35 @@ async fn execute(
         }
         op if op.knowledge() => knowledge::execute(state, &principal, op, input, &original).await,
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        op if op.answer() => {
+            let rescan = if op.write() {
+                let handles = state
+                    .memory_rescans
+                    .read()
+                    .map_err(|_| error("rescan_unavailable"))?;
+                Some(Arc::clone(&*handles))
+            } else {
+                None
+            };
+            let rescan = rescan.as_deref().and_then(|handles| {
+                handles.iter().find(|handle| {
+                    let key = handle.key();
+                    key.id == *id
+                        && key.checkout == paths.root()
+                        && key.version == version.version()
+                })
+            });
+            answer::execute(
+                state,
+                &principal,
+                effective_binding,
+                input,
+                &original,
+                rescan,
+            )
+            .await
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         op if op.hub() => {
             hub::read(
                 state,
@@ -745,7 +777,7 @@ impl RoleToolServer {
         transport: CancellationToken,
     ) -> CallToolResult {
         let brand = self.0.policy.source.installation.brand();
-        let mut args = call.arguments.unwrap_or_default();
+        let args = call.arguments.unwrap_or_default();
         if catalog::is_session_hook(brand, &call.name) {
             // The hook command keeps its envelope: `{selection, input}`.
             let arguments = match serde_json::from_value::<Arguments>(Value::Object(args)) {
@@ -776,6 +808,25 @@ impl RoleToolServer {
         let Some(entry) = crate::agent_catalog::find(brand, Surface::Role, &call.name) else {
             return failed("unknown_tool");
         };
+        if entry.name == crate::agent_catalog::SEARCH {
+            if let Err(code) = entry.check(&args) {
+                return failed(code);
+            }
+            return search::run(self, args, headers, &credential, transport).await;
+        }
+        self.dispatch_entry(entry, args, headers, credential, transport)
+            .await
+    }
+
+    /// One catalogue call other than `search`.
+    async fn dispatch_entry(
+        &self,
+        entry: &'static crate::agent_catalog::Entry,
+        mut args: serde_json::Map<String, Value>,
+        headers: &HeaderMap,
+        credential: Credential,
+        transport: CancellationToken,
+    ) -> CallToolResult {
         if let Err(code) = entry.check(&args) {
             return failed(code);
         }

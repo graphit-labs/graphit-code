@@ -193,6 +193,46 @@ fn every_job_renders_for_both_transports_from_one_job_text() {
                     name: "memories_json",
                     value: InstructionValue::Text("[]"),
                 },
+                InstructionVariable {
+                    name: "intent",
+                    value: InstructionValue::Text("correct"),
+                },
+                InstructionVariable {
+                    name: "instruction",
+                    value: InstructionValue::Text("the port is 8080"),
+                },
+                InstructionVariable {
+                    name: "quote",
+                    value: InstructionValue::Text("port 80"),
+                },
+                InstructionVariable {
+                    name: "before",
+                    value: InstructionValue::Text("It listens on "),
+                },
+                InstructionVariable {
+                    name: "after",
+                    value: InstructionValue::Text("."),
+                },
+                InstructionVariable {
+                    name: "document",
+                    value: InstructionValue::Text("It listens on port 80."),
+                },
+                InstructionVariable {
+                    name: "thread",
+                    value: InstructionValue::TextList(&["expand: more → added"]),
+                },
+                InstructionVariable {
+                    name: "graphit_tools",
+                    value: InstructionValue::Bool(true),
+                },
+                InstructionVariable {
+                    name: "answer_id",
+                    value: InstructionValue::Text("A1"),
+                },
+                InstructionVariable {
+                    name: "answer_scope",
+                    value: InstructionValue::Text("user"),
+                },
             ];
             let body =
                 render_instruction(set.entry(), set.candidates(), &vars, limits(), &request())
@@ -210,6 +250,15 @@ fn every_job_renders_for_both_transports_from_one_job_text() {
                 .unwrap();
             assert!(body.contains(first), "{transport:?} {job:?}: {body}");
             assert!(!body.contains("{{") && !body.contains("{%"), "{body}");
+            if job == FeatureJob::AnswerRefine {
+                // The CLI run carries the document and the sentinel output; a connected agent
+                // reads and saves the Answer with the tools.
+                let cli = transport == FeatureTransport::Cli;
+                assert_eq!(body.contains("<graphit-replacement>"), cli, "{body}");
+                assert_eq!(body.contains("It listens on port 80."), cli, "{body}");
+                assert_eq!(body.contains("graphit_answer_save"), !cli, "{body}");
+                assert!(body.contains("port 80") && body.contains("the port is 8080"));
+            }
         }
     }
 }

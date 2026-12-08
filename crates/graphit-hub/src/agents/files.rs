@@ -128,29 +128,49 @@ fn keys(path: &str, format: Format, entry: &[&str], value: Value) -> HostFile {
 }
 
 fn mcp(spec: &AgentSpec, ctx: &Context<'_>) -> Option<HostFile> {
-    let file = spec.mcp.file;
-    let name = ctx.brand;
+    server_entry(
+        spec.binding,
+        spec.mcp,
+        ctx.brand,
+        ctx.mcp_command,
+        ctx.mcp_args,
+        ctx.mcp_env_vars,
+    )
+}
+
+/// The stdio MCP server entry `name` → `command args…` in the agent's project config, in its
+/// own spelling; `None` when the agent has no project MCP file. `env_vars` (variables passed
+/// through to the server) apply to Codex only.
+pub fn server_entry(
+    binding: super::NativeBinding,
+    mcp: super::Mcp,
+    name: &str,
+    command: &str,
+    args: &[String],
+    env_vars: &[String],
+) -> Option<HostFile> {
+    let file = mcp.file;
     let argv = || {
-        let mut argv = vec![ctx.mcp_command.to_owned()];
-        argv.extend(ctx.mcp_args.iter().cloned());
+        let mut argv = vec![command.to_owned()];
+        argv.extend(args.iter().cloned());
         json!(argv)
     };
     let stdio = |kind: Option<&str>| {
-        let mut entry = json!({"command": ctx.mcp_command, "args": strings(ctx.mcp_args)});
+        let mut entry = json!({"command": command, "args": strings(args)});
         if let Some(kind) = kind {
             entry["type"] = kind.into();
         }
         entry
     };
-    Some(match spec.mcp.shape {
+    Some(match mcp.shape {
         McpShape::None => return None,
         McpShape::Servers { stdio_type } => {
             keys(file, Format::Json, &["mcpServers", name], stdio(stdio_type))
         }
         McpShape::TomlServers => {
             let mut entry = stdio(None);
-            if !ctx.mcp_env_vars.is_empty() && spec.binding == super::NativeBinding::Codex {
-                entry["env_vars"] = strings(ctx.mcp_env_vars);
+            if !env_vars.is_empty() && binding == super::NativeBinding::Codex {
+                entry["env_vars"] = strings(env_vars);
             }
             keys(file, Format::Toml, &["mcp_servers", name], entry)
         }
@@ -171,8 +191,8 @@ fn mcp(spec: &AgentSpec, ctx: &Context<'_>) -> Option<HostFile> {
         McpShape::Crush => keys(file, Format::Json, &["mcp", name], stdio(Some("stdio"))),
         McpShape::Vibe => {
             let mut entry = json!({"name": name, "transport": "stdio"});
-            entry["command"] = ctx.mcp_command.into();
-            entry["args"] = strings(ctx.mcp_args);
+            entry["command"] = command.into();
+            entry["args"] = strings(args);
             HostFile::Entries {
                 path: file.into(),
                 format: Format::Toml,

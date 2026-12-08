@@ -39,6 +39,7 @@ impl Incoming {
                 TaskReferenceKind::Session => ReferenceTargetKind::Session,
                 TaskReferenceKind::Memory => ReferenceTargetKind::Memory,
                 TaskReferenceKind::Knowledge => ReferenceTargetKind::Knowledge,
+                TaskReferenceKind::Answer => ReferenceTargetKind::Answer,
             },
             scope: match &self.scope {
                 Some(TaskReferenceScope::Project(id)) => LogicalScope::Project(*id),

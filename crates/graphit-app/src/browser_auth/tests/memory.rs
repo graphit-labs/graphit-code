@@ -42,6 +42,8 @@ fn web(key: &str, mandatory: bool, important: bool) -> Value {
 }
 fn update() -> UpdateMemory {
     UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: None,
         body: Some("Updated body".into()),
         classification: Some(MemoryClass::Decision),

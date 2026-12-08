@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Brain, MousePointerClick, Plus, Search, X } from 'lucide-react'
 import { useFeature, useMemories, type MemoryFilter, type MemoryScope } from '@/api/queries'
 import { memoryClass, type MemoryClass } from '@/api/schemas'
+import { InlineMarkdown } from '@/components/markdown'
 import { BackLink } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -183,7 +184,7 @@ function MemoryList({ scope, selected, className }: { scope: MemoryScope; select
                   className="grid gap-1.5 px-4 py-3 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-accent-soft/60"
                 >
                   <span className="line-clamp-2 font-medium">{memory.title}</span>
-                  <span className="line-clamp-2 text-sm text-fg-muted">{memory.body.replace(/[#*`>]/g, '')}</span>
+                  <InlineMarkdown className="line-clamp-2 text-sm text-fg-muted">{memory.body}</InlineMarkdown>
                   <span className="flex flex-wrap items-center gap-2 text-sm text-fg-muted">
                     <MemoryBadges memory={memory} compact />
                     <RelativeTime value={memory.updated_at} className="ml-auto" />

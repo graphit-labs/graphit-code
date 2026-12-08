@@ -125,6 +125,15 @@ impl SourceServer {
             policy.projection(),
         )
         .map_err(io::Error::other)?;
+        // An MCP server that an agent runs with `mcp run` publishes from its server folder,
+        // described by its module docstring.
+        let mcp_server = crate::mcp_server::publication_reader(
+            paths,
+            source.artifact_type(),
+            source.id(),
+            policy,
+            original,
+        )?;
         // A hook may also be a file written in the project's hooks folder.
         let project_hook = crate::project_hooks::publication_reader(
             paths,
@@ -134,9 +143,14 @@ impl SourceServer {
             policy,
             original,
         )?;
-        let (_project_hook, reader) = match project_hook {
-            Some((owner, reader)) => (Some(owner), reader),
-            None => {
+        let mut publication = input.publication.clone();
+        let (_owned_source, reader) = match (mcp_server, project_hook) {
+            (Some((owner, reader, description)), _) => {
+                publication.description = Some(description);
+                (Some(owner), reader)
+            }
+            (None, Some((owner, reader))) => (Some(owner), reader),
+            (None, None) => {
                 let relative = source
                     .directory()
                     .as_path()
@@ -158,7 +172,7 @@ impl SourceServer {
             }
         };
         let prepared =
-            file_publication::prepare(&input.publication, *id, &reader, policy, original, &before)?;
+            file_publication::prepare(&publication, *id, &reader, policy, original, &before)?;
         before()?;
         let storage = crate::native_storage_credentials::broker_credentials(
             &service,

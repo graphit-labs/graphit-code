@@ -293,9 +293,7 @@ async fn web_live_browser_probe_signed_oauth_assets_and_citations() {
     }
     let observed = std::fs::read_to_string(&journal).unwrap_or_default();
     let assets_checked = observed.lines().any(|line| line == "live_assets_checked");
-    let mcp_joined = observed
-        .lines()
-        .any(|line| line == "live_mcp_four_tools_joined");
+    let mcp_joined = observed.lines().any(|line| line == "live_mcp_tools_joined");
     let prompt_checked = observed
         .lines()
         .any(|line| line == "live_browser_prompt_checked");
@@ -315,7 +313,7 @@ async fn web_live_browser_probe_signed_oauth_assets_and_citations() {
         serde_json::to_vec(&json!({
             "finished":finished,
             "assets_checked":assets_checked,
-            "mcp_four_tools_joined":mcp_joined,
+            "mcp_tools_joined":mcp_joined,
             "prompt_checked":prompt_checked,
             "completed":completed,
             "native_owners_joined":true,

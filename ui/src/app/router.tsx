@@ -9,6 +9,8 @@ import { DocsPage } from '@/features/docs/DocsPage'
 import { HubPage } from '@/features/hub/HubPage'
 import { StatusPage } from '@/features/status/StatusPage'
 import { LivePage } from '@/features/live/LivePage'
+import { AnswersPage } from '@/features/answers/AnswersPage'
+import { SearchPage } from '@/features/search/SearchPage'
 import { CapabilityGate } from './CapabilityGate'
 
 // The daemon serves the page for exactly these paths (crates/graphit-app/src/foreground_ui.rs).
@@ -26,6 +28,15 @@ export const routes: RouteObject[] = [
       { path: 'code/symbol/:entityKey', element: <CodePage /> },
       { path: 'memory', element: <MemoryPage /> },
       { path: 'memory/:scope/:memoryId', element: <MemoryPage /> },
+      ...['answers', 'answers/:scope/:answerId'].map((path) => ({
+        path,
+        element: (
+          <CapabilityGate feature="answers">
+            <AnswersPage />
+          </CapabilityGate>
+        ),
+      })),
+      { path: 'search', element: <SearchPage /> },
       { path: 'docs', element: <DocsPage /> },
       { path: 'docs/:slug', element: <DocsPage /> },
       ...['hub', 'hub/:section'].map((path) => ({

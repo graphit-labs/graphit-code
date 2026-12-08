@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    corpus::Corpus,
     memory_store::{
         embeddings::{SourceOwner, capture as shared_capture},
         lexical_search::HistoryView,
@@ -56,12 +57,16 @@ impl UserMemoryEmbeddingCorpus {
     pub fn identity(&self) -> &MemoryEmbeddingIdentity {
         &self.state.identity
     }
+    /// The captured corpus, named by the identity's recipe.
+    pub fn corpus(&self) -> Corpus {
+        self.state.identity.corpus()
+    }
     pub(in crate::user_memory_store) fn check_read(
         &self,
         original: &Arc<SnapshotContext>,
         admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        native::check_read(original, admission)?;
+        native::check_read(self.corpus(), original, admission)?;
         let scope = admission.user()?;
         if native::owner(scope)? != self.state.generation.owner
             || scope.runtime_root() != self.state.root
@@ -78,11 +83,9 @@ impl UserMemoryEmbeddingCorpus {
     ) -> Result<(), MemoryStoreError> {
         self.check_read(original, admission)?;
         if self.state.read.storage.transport_expired() {
-            let storage = crate::user_memory_store::native::storage(admission)
-                .await?
-                .ok_or(MemoryStoreError::Invalid(
-                    "Memory embedding storage changed during capture",
-                ))?;
+            let storage = native::storage(self.corpus(), admission).await?.ok_or(
+                MemoryStoreError::Invalid("Memory embedding storage changed during capture"),
+            )?;
             let renewed = crate::storage::renew_snapshot(
                 original,
                 &self.state.read.pin,
@@ -112,6 +115,7 @@ impl UserMemoryEmbeddingCorpus {
             let id = self.state.ids[next_id];
             let before = || self.check_read(original, admission);
             let chain = store::chain(
+                self.corpus(),
                 &self.state.read.pin,
                 original,
                 &self.state.generation.owner,
@@ -124,6 +128,7 @@ impl UserMemoryEmbeddingCorpus {
             let view = HistoryView::User(&chain);
             let covered = shared_capture::validated_chain_embeddings(
                 &crate::memory_store::embeddings::query::EmbeddingScan {
+                    corpus: self.corpus(),
                     pin: &self.state.read.pin,
                     original,
                     owner: SourceOwner::User(&self.state.generation.owner),
@@ -187,15 +192,28 @@ impl NativeUserMemoryStore {
         identity: MemoryEmbeddingIdentity,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryEmbeddingCorpusRead, MemoryStoreError> {
-        let Some(read) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::capture_embeddings_in(Corpus::Memory, original, admission, identity, limits).await
+    }
+    pub(crate) async fn capture_embeddings_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<UserMemoryEmbeddingCorpusRead, MemoryStoreError> {
+        if identity.corpus() != corpus {
+            return Err(MemoryStoreError::Invalid("embedding recipe for corpus"));
+        }
+        let Some(read) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(UserMemoryEmbeddingCorpusRead::NoCorpus);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok(())
         };
         let ids = shared_capture::discover_ids(
+            corpus,
             &read.pin,
             original,
             SourceOwner::User(&read.owner),

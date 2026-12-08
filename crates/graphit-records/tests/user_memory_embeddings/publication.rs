@@ -81,7 +81,7 @@ async fn actual_user_embedding_commit_preserves_key_cause_and_fresh_resolution_w
         .unwrap();
     assert_eq!(retry_documents.len(), 1);
     assert_eq!(retry_documents[0].fingerprint(), docs[0].fingerprint());
-    let writer = native::acquire(ctx.snapshot(), &write, false)
+    let writer = native::acquire(crate::corpus::Corpus::Memory, ctx.snapshot(), &write, false)
         .await
         .unwrap()
         .unwrap();

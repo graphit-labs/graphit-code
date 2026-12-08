@@ -11,7 +11,7 @@ The Hub is a versioned catalog of things worth reusing across projects, machines
 |---|---|
 | `skill`, `agent`, `rule`, `command`, `workflow` | agent instructions and profiles, written into each agent's own folders |
 | `power` | a set of other artifacts and versions, installed together for any agent (see [Powers](#powers)) |
-| `mcp` | an MCP server definition, added to the agent's MCP configuration |
+| `mcp` | an MCP server: a Python server run through uv, or a definition added to the agent's MCP configuration (see [MCP server artifacts](#mcp-server-artifacts)) |
 | `hook` | one Git hook, a shell script or instructions the default agent checks, run by every checkout of the project (see [Hook artifacts](#hook-artifacts)) |
 | `language` | an AST language profile |
 | `ast`, `knowledge` | an indexed codebase or documentation set, queryable without the source |
@@ -177,6 +177,107 @@ the power and the members only it needed; `forget` drops the records and keeps t
 Conflicts are those of the members' own kinds. A power installs from a provider only: publish it
 first (from a `.graphit/artifacts` resource or a `.zip` in **Hub → Share**). The Broker's required
 artifacts may name a power.
+
+## MCP server artifacts
+
+An `mcp` artifact can carry the server itself: one Python file run through
+[uv](https://docs.astral.sh/uv/). Graphit needs `uv` on PATH to publish, install and run one; if it
+is missing, the command fails before writing anything and says how to install it (code
+`uv_missing`).
+
+### Writing a server artifact
+
+A server lives in `.graphit/mcp/<name>/`, which holds exactly two files:
+
+- `server.py`: the server, with a [PEP 723](https://peps.python.org/pep-0723/) block that
+  declares its Python and dependencies, and a module docstring whose first paragraph becomes the
+  artifact's description;
+- `server.py.lock`: its lock, written by `uv lock --script server.py`.
+
+The folder name is the server's name (letters, digits, `_`, `-` and `.`, starting with a letter
+or digit). Nothing else may be in the folder: no other file, subfolder or executable file.
+
+```python
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["mcp>=2.3"]
+# ///
+"""Look up orders by id."""
+from mcp.server.mcpserver import MCPServer
+
+app = MCPServer("orders")
+
+
+@app.tool()
+def order_status(order_id: str) -> str:
+    """The status of one order."""
+    return f"order {order_id}: shipped"
+
+
+if __name__ == "__main__":
+    app.run()
+```
+
+```bash
+cd .graphit/mcp/orders
+uv lock --script server.py                     # write or refresh server.py.lock
+uv run --script --frozen server.py             # try it (speaks MCP over stdio)
+graphit mcp add orders                         # register it with this project's agents
+```
+
+Agents start it with `graphit mcp run orders`: that command, with no other argument and no
+environment, is what marks an agent's MCP entry as a server artifact. `graphit mcp add <name>`
+writes it into the MCP configuration of every agent `graphit init` configured in the project and
+of the default agent (`.mcp.json`, `.codex/config.toml`, `opencode.json` and so on); agents
+without a project MCP file are listed as `unsupported`. `graphit mcp run` starts the project's
+folder, else the one installed for the whole machine, with
+`uv run --script --frozen --no-build --offline server.py`; stdin, stdout, stderr and the agent's
+environment pass through unchanged, and Graphit adds no credentials. If the script's environment
+is missing it is first created with `uv sync --script server.py --locked --no-build`.
+
+### Publishing
+
+```bash
+graphit hub publish --provider company --kind mcp --id team/orders --version 1.0.0 --name Orders
+```
+
+The server's name is the id's last segment. An agent entry decides what is published:
+
+- an entry running `graphit mcp run <name>` publishes the folder `.graphit/mcp/<name>/`;
+- any other entry with that name is a config-only MCP server, published as before from its
+  `.graphit/artifacts/mcp/<id>` resource;
+- a folder no agent runs is refused (run `graphit mcp add <name>` first), and so are entries for
+  the same name that differ between agents, or a run entry with extra arguments or environment.
+
+Before publishing a server, Graphit checks that the folder holds only the two files, that
+`server.py` has its PEP 723 block and a docstring, that `uv lock --script server.py --check`
+passes, and that, after `uv sync --script server.py --locked --no-build`, the server started with
+`uv run --script --frozen --no-build` answers MCP `initialize` and `tools/list` with at least one
+tool within a minute. The two files are what the artifact carries.
+
+### Install, update and remove
+
+```bash
+graphit hub install --provider company --producer <project-id> --type mcp --id team/orders
+```
+
+- **Install** copies the two files to a staging folder next to `.graphit/mcp/<name>` and runs the
+  mandatory `uv sync --script server.py --locked --no-build` there; only if it succeeds does the
+  folder take its place and the agents get their `graphit mcp run <name>` entries. When the sync
+  fails, nothing is written: no folder, no entries, no record. `--alias` names the folder and the
+  entries.
+- **Update** stages and syncs the new release the same way and swaps the folder only when that
+  sync succeeds; otherwise the installed release stays. A folder you edited is a conflict and is
+  left alone.
+- **Remove** deletes the folder and exactly the entries the install wrote; an entry you changed
+  stays.
+- **Sync** (`graphit hub sync`, and so `graphit init` and `graphit sync`) reinstalls the recorded
+  versions, sync included.
+
+`hub install --global` puts the folder in Graphit's installation directory
+(`~/.graphit/mcp/<name>`) for every project on the machine; run `graphit mcp add <name>` in a
+project to register it with that project's agents. A config-only MCP artifact cannot be
+installed.
 
 ## Required artifacts
 

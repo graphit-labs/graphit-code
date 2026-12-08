@@ -17,18 +17,22 @@ pub(crate) enum Need {
     /// Any module read (projects, references, module skills).
     AnyRead,
     WriteMemory,
+    /// Save, delete and share Answers (`MutateModule(Answer)`; USER ones also need
+    /// `MutateUser`, checked by the operation).
+    WriteAnswer,
     WriteTask,
     NoteTask,
     WriteHub,
     InspectGit,
 }
 
-const READ_MODULES: [Module; 5] = [
+const READ_MODULES: [Module; 6] = [
     Module::Task,
     Module::Memory,
     Module::Ast,
     Module::Knowledge,
     Module::Hub,
+    Module::Answer,
 ];
 
 impl Need {
@@ -37,6 +41,7 @@ impl Need {
         match self {
             Self::Read(module) => Some(module),
             Self::WriteMemory => Some(Module::Memory),
+            Self::WriteAnswer => Some(Module::Answer),
             Self::WriteTask | Self::NoteTask => Some(Module::Task),
             Self::WriteHub => Some(Module::Hub),
             Self::AnyRead | Self::InspectGit => None,
@@ -54,6 +59,7 @@ impl Need {
                 .iter()
                 .any(|module| has(Permission::Read(*module))),
             Self::WriteMemory => has(Permission::WriteMemory),
+            Self::WriteAnswer => has(Permission::MutateModule(Module::Answer)),
             Self::WriteTask => has(Permission::WriteTask) || has(Permission::CoordinateTask),
             Self::NoteTask => has(Permission::WriteOwnTask) || has(Permission::WriteTask),
             Self::WriteHub => has(Permission::MutateModule(Module::Hub)),
@@ -113,6 +119,11 @@ pub(crate) const MEMORY_GET: &str = "memory_get";
 pub(crate) const MEMORY_SAVE: &str = "memory_save";
 pub(crate) const MEMORY_DELETE: &str = "memory_delete";
 pub(crate) const DREAM_APPLY: &str = "dream_apply";
+pub(crate) const ANSWER_SEARCH: &str = "answer_search";
+pub(crate) const ANSWER_GET: &str = "answer_get";
+pub(crate) const ANSWER_SAVE: &str = "answer_save";
+pub(crate) const ANSWER_DELETE: &str = "answer_delete";
+pub(crate) const ANSWER_SHARE: &str = "answer_share";
 pub(crate) const TASK_FIND: &str = "task_find";
 pub(crate) const TASK_GET: &str = "task_get";
 pub(crate) const TASK_SAVE: &str = "task_save";
@@ -124,6 +135,7 @@ pub(crate) const PROJECTS: &str = "projects";
 pub(crate) const REFERENCES: &str = "references";
 pub(crate) const MODULE_SKILL: &str = "module_skill";
 pub(crate) const GIT: &str = "git";
+pub(crate) const SEARCH: &str = "search";
 
 use Surface::{Live, Role, Root};
 const ALL: &[Surface] = &[Root, Role, Live];
@@ -133,6 +145,15 @@ const ROLE: &[Surface] = &[Role];
 const ROOT_LIVE: &[Surface] = &[Root, Live];
 
 pub(crate) static ENTRIES: &[Entry] = &[
+    Entry {
+        name: SEARCH,
+        need: Need::AnyRead,
+        read_only: true,
+        schema: schema::<input::Search>,
+        parse: parse::<input::Search>,
+        description: "Search everything at once: tasks, sessions, project and personal memories and Answers, Knowledge and code. Hits carry their dates; since/until narrow them, sort recent or timeline (with day, week or month buckets) shows how things evolved. Start recall here.",
+        surfaces: ALL,
+    },
     Entry {
         name: AST_SEARCH,
         need: Need::Read(Module::Ast),
@@ -248,6 +269,51 @@ pub(crate) static ENTRIES: &[Entry] = &[
         schema: schema::<input::DreamApply>,
         parse: parse::<input::DreamApply>,
         description: "Apply a Dream consolidation of the project's memories (the `dream` prompt): folds and deletions checked against current revisions; any invalid action rejects the whole proposal.",
+        surfaces: ROOT,
+    },
+    Entry {
+        name: ANSWER_SEARCH,
+        need: Need::Read(Module::Answer),
+        read_only: true,
+        schema: schema::<input::AnswerSearch>,
+        parse: parse::<input::AnswerSearch>,
+        description: "Search saved Answers (explanations kept from Live search or saved by agents) by text, or list the newest when text is omitted. Scope user (default on Root) is your private Answers, project the shared ones.",
+        surfaces: ALL,
+    },
+    Entry {
+        name: ANSWER_GET,
+        need: Need::Read(Module::Answer),
+        read_only: true,
+        schema: schema::<input::AnswerGet>,
+        parse: parse::<input::AnswerGet>,
+        description: "Read one Answer's document, optionally with its revisions (history) and its question-and-refinement thread.",
+        surfaces: ALL,
+    },
+    Entry {
+        name: ANSWER_SAVE,
+        need: Need::WriteAnswer,
+        read_only: false,
+        schema: schema::<input::AnswerSave>,
+        parse: parse::<input::AnswerSave>,
+        description: "Create an Answer (no id: question and markdown document) or revise one (id: the whole document, or a replacement of one quoted passage). revision is the one you read; a changed Answer is refused.",
+        surfaces: AGENTS,
+    },
+    Entry {
+        name: ANSWER_DELETE,
+        need: Need::WriteAnswer,
+        read_only: false,
+        schema: schema::<input::AnswerDelete>,
+        parse: parse::<input::AnswerDelete>,
+        description: "Delete one Answer; its history stays readable.",
+        surfaces: AGENTS,
+    },
+    Entry {
+        name: ANSWER_SHARE,
+        need: Need::WriteAnswer,
+        read_only: false,
+        schema: schema::<input::AnswerShare>,
+        parse: parse::<input::AnswerShare>,
+        description: "List your Answers with their share state and the project's shared ones (list), share a private Answer with the project (share), or take back one you shared (unshare).",
         surfaces: ROOT,
     },
     Entry {
@@ -404,7 +470,9 @@ pub(crate) mod input {
         Vector,
         Hybrid,
     }
-    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[derive(
+        Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+    )]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
     #[value(rename_all = "snake_case")]
@@ -413,6 +481,65 @@ pub(crate) mod input {
         Semantic,
         Hybrid,
     }
+    /// A record kind `search` covers.
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        Deserialize,
+        Serialize,
+        JsonSchema,
+        clap::ValueEnum,
+    )]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum SearchKind {
+        Task,
+        Session,
+        Memory,
+        Answer,
+        Knowledge,
+        Ast,
+    }
+    #[derive(
+        Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+    )]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum SearchScope {
+        Project,
+        User,
+        All,
+    }
+    #[derive(
+        Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+    )]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum SearchSort {
+        Relevance,
+        Recent,
+        Timeline,
+    }
+    #[derive(
+        Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema, clap::ValueEnum,
+    )]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum Period {
+        Day,
+        Week,
+        Month,
+    }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(rename_all = "snake_case")]
@@ -420,6 +547,24 @@ pub(crate) mod input {
     pub(crate) enum Scope {
         Project,
         User,
+    }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum ShareOperation {
+        List,
+        Share,
+        Unshare,
+    }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum ShareState {
+        All,
+        Private,
+        Shared,
     }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
@@ -559,6 +704,30 @@ pub(crate) mod input {
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(deny_unknown_fields)]
+    pub(crate) struct Search {
+        pub text: String,
+        /// Default hybrid; without an embedding model each source falls back to fts.
+        pub mode: Option<TextMode>,
+        /// Omitted: every kind.
+        pub kinds: Option<Vec<SearchKind>>,
+        /// project, user (your personal memories and Answers) or all (default).
+        pub scope: Option<SearchScope>,
+        /// Only hits updated at or after this: an RFC 3339 time, a date (YYYY-MM-DD) or a
+        /// span back from now (7d, 2w). Undated hits (code) are left out.
+        pub since: Option<String>,
+        /// Only hits updated at or before this (a date includes the whole day).
+        pub until: Option<String>,
+        /// relevance (default), recent (newest first) or timeline (oldest first, bucketed).
+        pub sort: Option<SearchSort>,
+        /// Timeline bucket size; omitted: chosen from the hits' span.
+        pub period: Option<Period>,
+        /// At most 100 (default 20).
+        pub limit: Option<u32>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
     pub(crate) struct AstSearch {
         pub query: String,
         pub mode: Option<AstMode>,
@@ -695,6 +864,93 @@ pub(crate) mod input {
     pub(crate) struct MemoryDelete {
         pub id: String,
         pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AnswerSearch {
+        /// Omitted: list the most recently updated Answers.
+        pub text: Option<String>,
+        pub mode: Option<TextMode>,
+        pub limit: Option<u32>,
+        pub cursor: Cursor,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AnswerGet {
+        pub id: String,
+        /// Include every revision.
+        pub history: Option<bool>,
+        /// Include the question and refinement thread.
+        pub thread: Option<bool>,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    /// A passage of the current document; without start and end (byte offsets) its text must
+    /// occur exactly once.
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Quote {
+        pub text: String,
+        pub start: Option<u64>,
+        pub end: Option<u64>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Replacement {
+        pub quote: Quote,
+        /// Markdown that replaces the quoted passage.
+        pub text: String,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AnswerSave {
+        /// Omitted: create (`question` and `document` required).
+        pub id: Option<String>,
+        pub question: Option<String>,
+        /// Markdown; on update it replaces the whole document.
+        pub document: Option<String>,
+        /// Omitted: derived from the question.
+        pub title: Option<String>,
+        pub replacement: Option<Replacement>,
+        /// The revision you read; omitted: the current one.
+        pub revision: Option<u64>,
+        /// Why the Answer changed.
+        pub note: Option<String>,
+        pub references: Option<Vec<Reference>>,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AnswerDelete {
+        pub id: String,
+        /// The revision you read; omitted: the current one.
+        pub revision: Option<u64>,
+        pub scope: Option<Scope>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AnswerShare {
+        pub operation: ShareOperation,
+        /// share: your private Answer; unshare: the shared Answer.
+        pub id: Option<String>,
+        /// The revision you read; omitted: the current one.
+        pub revision: Option<u64>,
+        /// list: which of your Answers (default all).
+        pub state: Option<ShareState>,
+        pub limit: Option<u32>,
+        pub cursor: Cursor,
         pub project: Project,
     }
     #[derive(Deserialize, JsonSchema)]
@@ -1061,6 +1317,104 @@ pub(crate) fn memory_input(
     }
 }
 
+/// The Answer operation, its scope (`user` or `project`) and input of one Answer tool call.
+/// `default_scope` applies when the call names none.
+pub(crate) fn answer_input(
+    name: &str,
+    mut args: serde_json::Map<String, Value>,
+    default_scope: &'static str,
+) -> Result<(&'static str, &'static str, Value), &'static str> {
+    type Args = serde_json::Map<String, Value>;
+    fn move_key(from: &mut Args, to: &mut Args, key: &str, renamed: &str) {
+        if let Some(value) = from.remove(key).filter(|value| !value.is_null()) {
+            to.insert(renamed.into(), value);
+        }
+    }
+    fn offset(args: &mut Args, out: &mut Args) -> Result<(), &'static str> {
+        match args.remove("cursor") {
+            None | Some(Value::Null) => Ok(()),
+            Some(Value::String(cursor)) => {
+                let offset: u64 = cursor.parse().map_err(|_| "invalid_cursor")?;
+                out.insert("offset".into(), offset.into());
+                Ok(())
+            }
+            Some(_) => Err("invalid_cursor"),
+        }
+    }
+    let scope = match args.remove("scope").as_ref().and_then(Value::as_str) {
+        Some("user") => "user",
+        Some("project") => "project",
+        Some(_) => return Err("invalid_scope"),
+        None => default_scope,
+    };
+    let mut out = Args::new();
+    let operation = match name {
+        ANSWER_SEARCH => {
+            move_key(&mut args, &mut out, "limit", "limit");
+            if args.contains_key("text") {
+                move_key(&mut args, &mut out, "text", "text");
+                move_key(&mut args, &mut out, "mode", "mode");
+                "answer_search"
+            } else {
+                offset(&mut args, &mut out)?;
+                "answer_list"
+            }
+        }
+        ANSWER_GET => {
+            for key in ["id", "history", "thread"] {
+                move_key(&mut args, &mut out, key, key);
+            }
+            "answer_get"
+        }
+        ANSWER_SAVE => {
+            for key in [
+                "id",
+                "question",
+                "document",
+                "title",
+                "replacement",
+                "revision",
+                "note",
+                "references",
+            ] {
+                move_key(&mut args, &mut out, key, key);
+            }
+            "answer_save"
+        }
+        ANSWER_DELETE => {
+            move_key(&mut args, &mut out, "id", "id");
+            move_key(&mut args, &mut out, "revision", "revision");
+            "answer_delete"
+        }
+        ANSWER_SHARE => {
+            let operation = args.remove("operation");
+            match operation.as_ref().and_then(Value::as_str) {
+                Some("list") => {
+                    move_key(&mut args, &mut out, "state", "state");
+                    move_key(&mut args, &mut out, "limit", "limit");
+                    offset(&mut args, &mut out)?;
+                    return Ok(("answer_shares", "user", Value::Object(out)));
+                }
+                Some(operation @ ("share" | "unshare")) => {
+                    if !args.contains_key("id") {
+                        return Err("id_required");
+                    }
+                    move_key(&mut args, &mut out, "id", "id");
+                    move_key(&mut args, &mut out, "revision", "revision");
+                    return Ok(if operation == "share" {
+                        ("answer_share", "user", Value::Object(out))
+                    } else {
+                        ("answer_unshare", "project", Value::Object(out))
+                    });
+                }
+                _ => return Err("invalid_operation"),
+            }
+        }
+        _ => return Err("unknown_tool"),
+    };
+    Ok((operation, scope, Value::Object(out)))
+}
+
 /// The native record operation and input of one `references` call.
 pub(crate) fn references_input(
     mut args: serde_json::Map<String, Value>,
@@ -1124,6 +1478,7 @@ mod tests {
         assert_eq!(
             names(surface(Surface::Root)),
             [
+                "search",
                 "ast_search",
                 "ast_query",
                 "ast_schema",
@@ -1137,6 +1492,11 @@ mod tests {
                 "memory_save",
                 "memory_delete",
                 "dream_apply",
+                "answer_search",
+                "answer_get",
+                "answer_save",
+                "answer_delete",
+                "answer_share",
                 "task_find",
                 "task_get",
                 "task_save",
@@ -1158,6 +1518,7 @@ mod tests {
         assert_eq!(
             role(ManagedRole::Scout),
             [
+                "search",
                 "ast_search",
                 "ast_query",
                 "ast_schema",
@@ -1168,6 +1529,8 @@ mod tests {
                 "knowledge_list",
                 "memory_search",
                 "memory_get",
+                "answer_search",
+                "answer_get",
                 "task_find",
                 "task_get",
                 "hub_search",
@@ -1179,6 +1542,7 @@ mod tests {
         assert_eq!(
             role(ManagedRole::Tracker),
             [
+                "search",
                 "ast_search",
                 "ast_query",
                 "ast_schema",
@@ -1187,6 +1551,8 @@ mod tests {
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
+                "answer_search",
+                "answer_get",
                 "task_find",
                 "task_get",
                 "references",
@@ -1197,10 +1563,15 @@ mod tests {
         assert_eq!(
             role(ManagedRole::Scribe),
             [
+                "search",
                 "memory_search",
                 "memory_get",
                 "memory_save",
                 "memory_delete",
+                "answer_search",
+                "answer_get",
+                "answer_save",
+                "answer_delete",
                 "task_find",
                 "task_get",
                 "task_note",
@@ -1211,6 +1582,7 @@ mod tests {
         assert_eq!(
             names(surface(Surface::Live)),
             [
+                "search",
                 "ast_search",
                 "ast_query",
                 "ast_schema",
@@ -1218,6 +1590,8 @@ mod tests {
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
+                "answer_search",
+                "answer_get",
                 "projects",
             ]
         );

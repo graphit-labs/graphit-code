@@ -84,7 +84,7 @@ pub fn run(
                 )?)?;
             }
             let restart = changed_agent(&key);
-            let store = mutation_store(installation, cwd, global)?;
+            let store = mutation_store(installation, cwd, global || restart)?;
             let changed =
                 store.set(key, value, Duration::from_secs(timeout.get()), cancellation)?;
             emit(output, &json!({"changed": changed}))?;
@@ -92,7 +92,7 @@ pub fn run(
         }
         Command::Unset { key } => {
             let restart = changed_agent(&key);
-            let store = mutation_store(installation, cwd, global)?;
+            let store = mutation_store(installation, cwd, global || restart)?;
             let changed = store.unset(key, Duration::from_secs(timeout.get()), cancellation)?;
             emit(output, &json!({"changed": changed}))?;
             Ok(changed && restart)
@@ -125,7 +125,8 @@ pub fn run(
     }
 }
 
-/// The daemon captures the default agent and its executable when it starts.
+/// The daemon captures the default agent and its executable when it starts, from the global
+/// configuration: both are installation settings, written there even without `--global`.
 fn changed_agent(key: &ConfigKey) -> bool {
     matches!(key.as_str(), "agent" | "ai.cli")
 }

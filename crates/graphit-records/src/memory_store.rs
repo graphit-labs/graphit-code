@@ -10,6 +10,7 @@ mod lexical_index;
 pub(crate) mod lexical_search;
 pub(crate) mod model;
 mod native;
+pub(crate) use native::WritePolicy;
 pub(crate) mod read;
 pub(crate) mod references;
 pub(crate) mod revision;

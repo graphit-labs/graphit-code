@@ -190,6 +190,8 @@ pub(super) async fn execute(
                         admission,
                         v.id,
                         UpdateMemory {
+                            annotation: None,
+                            extension: None,
                             title: v.title,
                             body: v.body,
                             classification: v.classification.map(Into::into),

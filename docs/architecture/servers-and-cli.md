@@ -38,15 +38,21 @@ runtime | local | role` (see [Auth and Broker](auth-and-broker.md)). HTTP errors
 ## MCP catalogue
 
 `agent_catalog.rs` is the one tool catalogue. Each entry has a name, what the caller needs
-(`Read(module)`, `WriteMemory`, `WriteTask`, `NoteTask`, `WriteHub`, `InspectGit`), an input type
+(`Read(module)`, `AnyRead`, `WriteMemory`, `WriteTask`, `NoteTask`, `WriteHub`, `InspectGit`), an input type
 (the schema is derived from it with schemars and arguments are parsed strictly), a description
 and the surfaces that serve it:
 
 | Surface | Endpoint | Tools |
 |---|---|---|
-| Root | `/mcp` | 23 tools, those of enabled modules ([MCP tools](../guides/mcp_tools_reference.md)) |
-| Role | `/roles/mcp` | per role: Scout 16, Tracker 13 (with `graphit_git`), Scribe 9 |
-| Live | `/api/live/sessions/{id}/turns/{turn}/mcp` | AST search/query/schema/source, Knowledge search/get/list, projects |
+| Root | `/mcp` | 29 tools, those of enabled modules ([MCP tools](../guides/mcp_tools_reference.md)) |
+| Role | `/roles/mcp` | per role: Scout 19, Tracker 16 (with `graphit_git`), Scribe 14 |
+| Live | `/api/live/sessions/{id}/turns/{turn}/mcp` | search, AST search/query/schema/source, Knowledge search/get/list, Answer search/get, projects |
+
+`search` (`unified_search.rs`) is the one tool that calls others: each surface implements its
+`Caller` over its own catalogue dispatch (Root `source_server/unified_search.rs`, Role
+`role_tool_server/search.rs`, Live `live_agent_tools.rs`, Broker web MCP and UI through
+`broker_response`), the legs run concurrently under one deadline, and their rankings are fused
+with `graphit_core::rank::rrf` (k = 60), the same fusion Memory's hybrid search uses.
 
 Every tool takes one `project?` selector (`agent_catalog::resolve_project`): project ID, name,
 absolute directory or installed context `id@version`. Results are encoded as TOON
@@ -128,10 +134,13 @@ knowledge,ast,hub,live}/…`), the UI uses:
 | `POST /api/ast/symbol` | one symbol by entity key |
 | `POST /api/ast/impact` | what reaches a symbol (or what it reaches) within 1–3 hops of calls and references |
 | `POST /api/knowledge/lint` | docs health findings |
+| `POST /api/search` | [unified search](../guides/search.md): the body is the `graphit_search` input; each leg runs as the signed-in user's (or, locally, the daemon's) own call to its module, so an unreadable module is reported as `skipped`. Local: `source_server/unified_search.rs`; Broker: `browser_auth/search.rs` |
 | `GET /api/live/agents` | local: the agent CLIs found on this machine that Live can drive, with their models |
 | `GET`/`POST /api/live/sessions`, `GET /api/live/sessions/{id}` | list, start (sources, agent, model, first question) and read Live searches |
 | `POST /api/live/sessions/{id}/messages`, `/cancel`, `/close` | follow-up question, stop the running turn, end the search |
 | `GET /api/live/sessions/{id}/events` | server-sent events: `opened`, then each transcript `event`, then `closed` |
+| `POST /api/answers/refine` | start a [refinement](../guides/answers.md#refining-an-answer) of an Answer: `{selection?, input: {id, scope?, intent, instruction, quote?, revision?, turn_id?}}`; answers its status (`202` while it runs). A repeated `turn_id` rejoins the refinement; another running on the same Answer is refused with `409 answer_busy` |
+| `GET /api/answers/refine/{turn_id}/events[?sequence=N]` | server-sent events of a refinement: `opened` with its status, each progress `event` (Live wire events, ending with `refined`, `turn_done` and `state`), then `closed` with the final status (`revision` and `reply`, or `error`) |
 | `POST /api/ast/imported/{search,source,query,…}`, `/api/knowledge/imported/{heads,search,page}` | Broker: read an installed code index or docs set (`source: {id, version}`); with `published: {provider, producer}` (beside `source` in AST reads, beside `source` in the Knowledge `input`) the release is resolved from the provider's catalog with the user's HubRead service and read straight from storage, without installing it (`remote_native_mount/published.rs`) |
 | `POST /api/hub/remote/{projects,search}`, `/api/hub/files/{install,update,remove,forget,content,publish}`, `/api/hub/authored/*`, `/api/hub/upload`, `/api/hub/unpublish` | Broker: the Hub area (publishers and their catalogue, FILE lifecycle and file reads, project resources, package upload, catalog retraction) |
 | `GET /auth/providers`, `POST /auth/login`, `GET /auth/callback`, `GET /auth/session`, `POST /auth/logout` | Broker: the sign-in page lists the providers, `login` answers the Broker `authorization_url`, the callback sets the session cookie and returns to `/` |

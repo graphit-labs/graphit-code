@@ -344,6 +344,27 @@ fn project_backend(broker: &Broker) -> BrokerProjectAccess {
     .unwrap()
 }
 
+/// Web MCP (Incoming) clients need the Broker provider's MCP resource: without it the
+/// verifier refuses every Incoming bearer as `InvalidPolicy`.
+fn serve_incoming(client: &Client, broker: &Broker) {
+    let resource = format!("{}/v1", broker.state.origin);
+    client
+        .server
+        .0
+        .auth
+        .issuer()
+        .store()
+        .mutate(|doc| {
+            let mut config = doc.provider("broker").unwrap().config().clone();
+            let graphit_auth::profile::ProviderKind::Broker(binding) = &mut config.kind else {
+                panic!("configured Broker provider")
+            };
+            binding.mcp_resource = Some(resource.clone());
+            doc.update_provider("broker", config, 1)
+        })
+        .unwrap();
+}
+
 // Compose the existing verified Incoming admission and native protocol under
 // the App's actual issuer/resolver. TaskServer's Runtime/Local/Role wire origins
 // do not manufacture a BrokerIncoming credential.
@@ -580,24 +601,9 @@ async fn incoming_task_uses_its_bearer_while_native_refresh_is_held() {
         Some(&format!("{}/v1", broker.state.origin)),
     ));
     broker.state.web.lock().unwrap().incoming_issued = bearer.to_string();
-    // Web MCP clients need the Broker provider's MCP resource; the installation then signs in
-    // interactively (a Device sign-in cannot carry the MCP resource).
-    let resource = format!("{}/v1", broker.state.origin);
-    client
-        .server
-        .0
-        .auth
-        .issuer()
-        .store()
-        .mutate(|doc| {
-            let mut config = doc.provider("broker").unwrap().config().clone();
-            let graphit_auth::profile::ProviderKind::Broker(binding) = &mut config.kind else {
-                panic!("configured Broker provider")
-            };
-            binding.mcp_resource = Some(resource.clone());
-            doc.update_provider("broker", config, 1)
-        })
-        .unwrap();
+    // The installation then signs in interactively (a Device sign-in cannot carry the MCP
+    // resource).
+    serve_incoming(&client, &broker);
     native_refresh::seed_native(&client, &broker, true);
     broker
         .state
@@ -935,6 +941,8 @@ async fn broker_incoming_selected_reads(storage_enabled: bool) {
         )
         .await,
     );
+    // The reader's installation serves Incoming clients once A's Native writes are done.
+    serve_incoming(&b, &broker);
     let read = |id: &Value, input: Value, selected| {
         let mut input = input;
         input["id"] = id.clone();
@@ -952,13 +960,16 @@ async fn broker_incoming_selected_reads(storage_enabled: bool) {
         current_task["comments"][0]["body"],
         "Visible to the Incoming reader"
     );
-    // Neither another PROJECT nor another selected version holds these records.
+    // Another PROJECT does not hold these records.
     assert!(read(&session_id, json!({}), 1).await.is_err());
+    // A new version of the same PROJECT inherits its default version's records until it
+    // writes its own, and Incoming reads it there too.
     b.branch("feature/incoming-pages");
-    assert!(
+    assert_eq!(
         incoming_read(&b, &broker, &bearer, "get", json!({"id":session_id}), 2)
             .await
-            .is_err()
+            .unwrap()["title"],
+        "Incoming Session"
     );
     let issued = broker.state.calls.load(Ordering::SeqCst);
     broker.state.project_grant.store(false, Ordering::SeqCst);

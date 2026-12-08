@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    corpus::Corpus,
     memory_store::{
         embeddings::{
             SourceOwner, capture as shared_capture, publish as shared_publish,
@@ -43,7 +44,8 @@ impl NativeUserMemoryStore {
         batch: Vec<MemoryEmbeddingAttachment>,
         limits: MemoryStoreWriteLimits,
     ) -> Result<UserMemoryEmbeddingAttachOutcome, MemoryStoreError> {
-        native::check_write(original, admission)?;
+        let corpus = capture.corpus();
+        native::check_write(corpus, original, admission)?;
         let scope = admission.user()?;
         let owner = native::owner(scope)?;
         if owner != capture.state.generation.owner || scope.runtime_root() != capture.state.root {
@@ -59,7 +61,7 @@ impl NativeUserMemoryStore {
         let mut unique = HashSet::new();
         let mut grouped: BTreeMap<MemoryId, Vec<MemoryEmbeddingAttachment>> = BTreeMap::new();
         for attachment in batch {
-            native::check_write(original, admission)?;
+            native::check_write(corpus, original, admission)?;
             let key = (attachment.memory_id, attachment.revision.get());
             if !unique.insert(key) {
                 return Err(MemoryStoreError::Invalid(
@@ -92,7 +94,7 @@ impl NativeUserMemoryStore {
                 .or_default()
                 .push(attachment);
         }
-        let writer = native::acquire(original, admission, false)
+        let writer = native::acquire(corpus, original, admission, false)
             .await?
             .ok_or(MemoryStoreError::IncompleteCorpus)?;
         if writer.storage.corpus_key(writer.pin.corpus_uri())
@@ -113,6 +115,7 @@ impl NativeUserMemoryStore {
         };
         before()?;
         shared_capture::discover_ids(
+            corpus,
             &writer.pin,
             original,
             SourceOwner::User(&owner),
@@ -121,6 +124,7 @@ impl NativeUserMemoryStore {
         )
         .await?;
         let scan = EmbeddingScan {
+            corpus,
             pin: &writer.pin,
             original,
             owner: SourceOwner::User(&owner),
@@ -129,9 +133,17 @@ impl NativeUserMemoryStore {
         let mut updates = Vec::new();
         for (id, attachments) in grouped {
             before()?;
-            let chain = store::chain(&writer.pin, original, &owner, id, limits.read, &before)
-                .await?
-                .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
+            let chain = store::chain(
+                corpus,
+                &writer.pin,
+                original,
+                &owner,
+                id,
+                limits.read,
+                &before,
+            )
+            .await?
+            .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
             let view = HistoryView::User(&chain);
             let existing = shared_publish::existing_rows(
                 &scan,
@@ -180,16 +192,24 @@ impl NativeUserMemoryStore {
         admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
-        native::check_write(original, admission)?;
-        let corpus_uri = match crate::user_memory_store::native::storage(admission).await? {
+        Self::resolve_embeddings_in(Corpus::Memory, original, admission, key).await
+    }
+    pub(crate) async fn resolve_embeddings_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        key: &DeltaRecoveryKey,
+    ) -> Result<DeltaResolution, MemoryStoreError> {
+        native::check_write(corpus, original, admission)?;
+        let corpus_uri = match native::storage(corpus, admission).await? {
             Some(storage) => storage.uri,
-            None => native::uri(admission.user()?)?,
+            None => native::uri(corpus, admission.user()?)?,
         };
         if key.corpus_uri() != corpus_uri || key.physical_branch().is_some() {
             return Err(BranchError::RecoveryBinding.into());
         }
-        let Some(writer) = native::acquire(original, admission, false).await? else {
-            native::check_write(original, admission)?;
+        let Some(writer) = native::acquire(corpus, original, admission, false).await? else {
+            native::check_write(corpus, original, admission)?;
             return Ok(DeltaResolution::Unresolved);
         };
         writer.check(original, admission)?;

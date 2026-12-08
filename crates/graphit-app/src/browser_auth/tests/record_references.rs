@@ -214,7 +214,7 @@ async fn record_references_absent_sources_and_published_zero_matches_keep_distin
     let response = post(&f, &cookie, "/api/records/references", query.clone()).await;
     assert_eq!(response.status(), StatusCode::OK);
     let absent: Value = response.json().await.unwrap();
-    assert_eq!(absent["sources"].as_array().unwrap().len(), 3);
+    assert_eq!(absent["sources"].as_array().unwrap().len(), 4);
     for source in absent["sources"].as_array().unwrap() {
         assert_eq!(source["native"], "no_corpus");
     }
@@ -252,9 +252,13 @@ async fn record_references_absent_sources_and_published_zero_matches_keep_distin
     let response = post(&f, &cookie, "/api/records/references", query).await;
     assert_eq!(response.status(), StatusCode::OK);
     let published: Value = response.json().await.unwrap();
-    for source in published["sources"].as_array().unwrap() {
+    let sources = published["sources"].as_array().unwrap();
+    for source in &sources[..3] {
         assert!(source["native"]["published"].is_object());
     }
+    // No Answer was saved yet: its source stays absent beside the published ones.
+    assert_eq!(sources[3]["source"]["kind"], "project_answer");
+    assert_eq!(sources[3]["native"], "no_corpus");
     assert_eq!(
         published["sources"][0]["native"]["published"]["incoming"]["results"],
         json!([])
@@ -762,7 +766,12 @@ async fn record_references_native_sources_keep_independent_dtos_and_causal_sourc
             .iter()
             .map(|source| source["source"]["kind"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["project_task", "project_memory", "project_knowledge"]
+        [
+            "project_task",
+            "project_memory",
+            "project_knowledge",
+            "project_answer"
+        ]
     );
     assert_eq!(
         sources[1]["native"]["published"]["incoming"]["results"][0]["source"],

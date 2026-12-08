@@ -138,7 +138,7 @@ async fn sdk_stdio_forwards_real_source_catalog_text_empty_and_schema() -> TestR
         serde_json::to_value(&tools)?,
         serde_json::to_value(&actual_catalog)?
     );
-    assert_eq!(tools[0].name, "graphit_ast_search");
+    assert_eq!(tools[0].name, "graphit_search");
     // Arguments are checked against the entry schema: a tool error, identical on both paths.
     let invalid = CallToolRequestParams::new("graphit_ast_source").with_arguments(
         json!({"path":"raw","unknown":true})

@@ -10,14 +10,15 @@ fn invalid(code: &str) -> CallToolResult {
 }
 
 /// The resolved `project` selector of one call.
-enum Selected {
+#[derive(Clone)]
+pub(super) enum Selected {
     Default,
     Local { dir: Value, version: String },
     Context(String),
 }
 impl Selected {
     /// Flat legacy selectors (`project_dir`/`project_version` or `context`).
-    fn flat(&self, args: &mut Args, contexts: bool) -> Result<(), &'static str> {
+    pub(super) fn flat(&self, args: &mut Args, contexts: bool) -> Result<(), &'static str> {
         match self {
             Self::Default => {}
             Self::Local { dir, version } => {
@@ -32,7 +33,7 @@ impl Selected {
         Ok(())
     }
     /// Envelope selection for native record handlers.
-    fn selection(&self) -> Result<Value, &'static str> {
+    pub(super) fn selection(&self) -> Result<Value, &'static str> {
         match self {
             Self::Default => Ok(json!({})),
             Self::Local { dir, version } => {
@@ -89,7 +90,7 @@ impl SourceServer {
             out.insert("provider".into(), provider);
         }
     }
-    fn select(&self, project: Option<&str>) -> Result<Selected, &'static str> {
+    pub(super) fn select(&self, project: Option<&str>) -> Result<Selected, &'static str> {
         let Some(project) = project else {
             return Ok(Selected::Default);
         };
@@ -323,6 +324,15 @@ impl SourceServer {
         let legacy = |result: Result<CallToolResponse, ErrorData>| result.map_err(Err);
         let mut out = Args::new();
         match entry.name {
+            catalog::SEARCH => {
+                let Some(parts) = context.extensions.get::<Parts>() else {
+                    return Err(Ok("credential_required"));
+                };
+                Ok(self
+                    .unified_search(args, selected.clone(), &parts.headers, context.ct.clone())
+                    .await
+                    .into())
+            }
             catalog::AST_SEARCH => {
                 move_key(&mut args, &mut out, "query", "query");
                 move_key(&mut args, &mut out, "mode", "mode");
@@ -464,6 +474,20 @@ impl SourceServer {
                 }
                 Ok(self.forward(operation, body, context).await.into())
             }
+            catalog::ANSWER_SEARCH
+            | catalog::ANSWER_GET
+            | catalog::ANSWER_SAVE
+            | catalog::ANSWER_DELETE
+            | catalog::ANSWER_SHARE => {
+                let (operation, scope, input) =
+                    catalog::answer_input(entry.name, args, "user").map_err(Ok)?;
+                let body = json!({
+                    "scope": scope,
+                    "selection": selected.selection().map_err(Ok)?,
+                    "input": input,
+                });
+                Ok(self.forward(operation, body, context).await.into())
+            }
             catalog::DREAM_APPLY => {
                 let body = json!({
                     "selection": selected.selection().map_err(Ok)?,
@@ -590,14 +614,25 @@ impl SourceServer {
         input: Args,
         context: McpRequestContext<RoleServer>,
     ) -> CallToolResult {
-        let Some(tasks) = &self.0.tasks else {
-            return invalid("task_unavailable");
-        };
         let Some(parts) = context.extensions.get::<Parts>() else {
             return invalid("credential_required");
         };
-        let origin = parts
-            .headers
+        self.call_task_with(operation, selection, input, &parts.headers, context.ct)
+            .await
+    }
+    /// [`Self::call_task`] with the request's headers and cancellation.
+    pub(super) async fn call_task_with(
+        &self,
+        operation: &str,
+        selection: Value,
+        input: Args,
+        headers: &axum::http::HeaderMap,
+        cancelled: CancellationToken,
+    ) -> CallToolResult {
+        let Some(tasks) = &self.0.tasks else {
+            return invalid("task_unavailable");
+        };
+        let origin = headers
             .get("x-graphit-auth-origin")
             .and_then(|origin| origin.to_str().ok());
         if !matches!(origin, Some("runtime" | "local")) {
@@ -608,12 +643,12 @@ impl SourceServer {
             Err(_) => return invalid("invalid_arguments"),
         };
         tasks
-            .call_operation(operation, arguments, &parts.headers, context.ct)
+            .call_operation(operation, arguments, headers, cancelled)
             .await
     }
 }
 
-fn knowledge_source(selected: &Selected, out: &mut Args) -> Result<(), &'static str> {
+pub(super) fn knowledge_source(selected: &Selected, out: &mut Args) -> Result<(), &'static str> {
     if let Selected::Context(context) = selected {
         let (id, version) = context.rsplit_once('@').expect("resolved context");
         out.insert(

@@ -3,6 +3,7 @@ use super::{
     embeddings::{SourceOwner, query::EmbeddingScan},
     history, native, rows, *,
 };
+use crate::corpus::Corpus;
 use arrow_array::{Float32Array, RecordBatch, StringArray};
 use futures::TryStreamExt;
 use graphit_auth::Principal;
@@ -18,22 +19,11 @@ use std::{
     sync::Arc,
 };
 
-const PATHS: [&str; 12] = [
-    "title",
-    "body",
-    "tags",
-    "attributes.classification",
-    "memory.title",
-    "memory.body",
-    "memory.tags",
-    "memory.attributes.classification",
-    "after.title",
-    "after.body",
-    "after.tags",
-    "after.attributes.classification",
-];
-
-pub(crate) fn expand(text: &str, maximum: usize) -> Result<String, MemoryStoreError> {
+pub(crate) fn expand(
+    corpus: Corpus,
+    text: &str,
+    maximum: usize,
+) -> Result<String, MemoryStoreError> {
     nonblank(text)?;
     if text.len() > maximum {
         return Err(MemoryStoreError::Limit("lexical query text bytes"));
@@ -41,7 +31,7 @@ pub(crate) fn expand(text: &str, maximum: usize) -> Result<String, MemoryStoreEr
     let mut bytes = 0;
     let mut terms = 0usize;
     for literal in text.split(';').filter(|s| !s.trim().is_empty()) {
-        for path in PATHS {
+        for path in corpus.lexical_paths() {
             if terms != 0 {
                 charge(&mut bytes, 1, maximum, "lexical expansion bytes")?;
             }
@@ -63,7 +53,7 @@ pub(crate) fn expand(text: &str, maximum: usize) -> Result<String, MemoryStoreEr
     }
     let mut expanded = String::with_capacity(bytes);
     for literal in text.split(';').filter(|s| !s.trim().is_empty()) {
-        for path in PATHS {
+        for path in corpus.lexical_paths() {
             if !expanded.is_empty() {
                 expanded.push(';');
             }
@@ -309,23 +299,39 @@ impl NativeMemoryStore {
         query: MemoryLexicalQuery,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryLexicalSearchRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_lexical_in(Corpus::Memory, original, admission, query, limits).await
+    }
+    pub(crate) async fn search_lexical_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        query: MemoryLexicalQuery,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<MemoryLexicalSearchRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         if let Some(tag) = &query.filter.tag {
             nonblank(tag)?;
         }
-        let expanded = expand(&query.text, limits.max_query_bytes.get())?;
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        let expanded = expand(corpus, &query.text, limits.max_query_bytes.get())?;
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(MemoryLexicalSearchRead::NoCorpus);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
         let generation = native::generation(&capture.pin, project_id, project.version.version());
-        if !has_memories(&capture.pin, original, rows::schema().as_ref(), &before).await? {
+        if !has_memories(
+            &capture.pin,
+            original,
+            rows::schema(corpus).as_ref(),
+            &before,
+        )
+        .await?
+        {
             return Ok(MemoryLexicalSearchRead::PublishedEmpty { generation });
         }
         before()?;
@@ -336,6 +342,7 @@ impl NativeMemoryStore {
         }
         let (total_hits, hits) = search_candidates(
             &EmbeddingScan {
+                corpus,
                 pin: &capture.pin,
                 original,
                 owner: SourceOwner::Project(project_id),
@@ -456,7 +463,9 @@ pub(crate) async fn search_candidates(
                         if !keys.insert(rows::text(batch, 0, row)?.to_owned()) {
                             return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
                         }
-                        if let Some(source) = rows::decode(batch, row, scan.original, project_id)? {
+                        if let Some(source) =
+                            rows::decode(scan.corpus, batch, row, scan.original, project_id)?
+                        {
                             sources.push(source);
                         }
                     }
@@ -474,6 +483,7 @@ pub(crate) async fn search_candidates(
                             return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
                         }
                         if let Some(source) = crate::user_memory_store::rows::decode(
+                            scan.corpus,
                             batch,
                             row,
                             scan.original,
@@ -497,7 +507,7 @@ pub(crate) async fn search_candidates(
             .map_err(StoreError::from)?;
         before()?;
         let Some(batch) = batch else { break };
-        rows::validate_schema(&batch, scan.owner.schema().as_ref())?;
+        rows::validate_schema(&batch, scan.owner.schema(scan.corpus).as_ref())?;
         let mut start = 0;
         while start < batch.num_rows() {
             scan.original.check()?;
@@ -667,6 +677,7 @@ mod tests {
     }
     fn chain() -> history::Chain {
         let memory = Memory {
+            extension: Default::default(),
             id: MemoryId::new(NonZeroU128::new(1).unwrap()),
             revision: 1,
             title: "needle".into(),
@@ -839,17 +850,20 @@ mod tests {
     #[test]
     fn lexical_expansion_counts_utf8_and_preserves_literal_triplet_values() {
         let text = " ; CAFÉ,β\nOR ; ; word ; ";
-        let expanded = expand(text, 4096).unwrap();
+        let expanded = expand(Corpus::Memory, text, 4096).unwrap();
         assert!(expanded.contains("title,str, CAFÉ,β\nOR "));
         assert!(expanded.contains("after.attributes.classification,str, word "));
         assert_eq!(expanded.split(';').count(), 24);
-        assert_eq!(expand(text, expanded.len()).unwrap(), expanded);
+        assert_eq!(
+            expand(Corpus::Memory, text, expanded.len()).unwrap(),
+            expanded
+        );
         assert!(matches!(
-            expand(text, expanded.len() - 1),
+            expand(Corpus::Memory, text, expanded.len() - 1),
             Err(MemoryStoreError::Limit("lexical expansion bytes"))
         ));
         assert!(matches!(
-            expand(&"a".repeat(101), 100),
+            expand(Corpus::Memory, &"a".repeat(101), 100),
             Err(MemoryStoreError::Limit("lexical query text bytes"))
         ));
     }

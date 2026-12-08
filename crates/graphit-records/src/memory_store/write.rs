@@ -1,4 +1,5 @@
 use super::{model::kind, native, read, rows, *};
+use crate::corpus::Corpus;
 use crate::reference_projection::{
     AuthoredReferenceEntry, AuthoredReferenceUpdate, AuthoredReferencesField, LogicalScope,
     ReferenceCandidate, SourceNamespace, project_authored_references,
@@ -179,6 +180,7 @@ pub(super) fn actor(admission: &Principal) -> Result<String, MemoryStoreError> {
     Ok(admission.actor().identifier().to_string())
 }
 pub(super) struct WritePin {
+    pub corpus: Corpus,
     pub pin: BranchSnapshot,
     pub storage: crate::storage::StorageBinding,
     _lock: Option<FileLock>,
@@ -190,47 +192,63 @@ impl WritePin {
         original: &Arc<SnapshotContext>,
         admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        self.policy.check(original, admission)?;
+        self.policy.check(self.corpus, original, admission)?;
         Ok(())
     }
 }
 pub(super) async fn acquire(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     create: bool,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
-    acquire_with_policy(original, admission, create, native::WritePolicy::Ordinary).await
+    acquire_with_policy(
+        corpus,
+        original,
+        admission,
+        create,
+        native::WritePolicy::Ordinary,
+    )
+    .await
 }
 pub(super) async fn acquire_with_policy(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     create: bool,
     policy: native::WritePolicy,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
-    acquire_with_check(original, admission, create, policy, || Ok(())).await
+    acquire_with_check(corpus, original, admission, create, policy, || Ok(())).await
 }
 pub(super) async fn acquire_with_check(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     create: bool,
     policy: native::WritePolicy,
     paired: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
-    policy.check(original, admission)?;
+    policy.check(corpus, original, admission)?;
     paired()?;
     let project = admission.project()?;
     let selected = native::selection(
-        crate::memory_store::native::storage(admission).await?,
+        corpus,
+        native::storage(corpus, admission).await?,
         project.scope,
     )?;
-    acquire_selected_with_check(original, admission, create, policy, paired, selected).await
+    acquire_selected_with_check(
+        corpus, original, admission, create, policy, paired, selected,
+    )
+    .await
 }
 pub(super) async fn acquire_selected(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     selected: native::Selection,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
     acquire_selected_with_check(
+        corpus,
         original,
         admission,
         false,
@@ -241,6 +259,7 @@ pub(super) async fn acquire_selected(
     .await
 }
 async fn acquire_selected_with_check(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     create: bool,
@@ -249,7 +268,7 @@ async fn acquire_selected_with_check(
     selected: native::Selection,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
     let check = || {
-        policy.check(original, admission)?;
+        policy.check(corpus, original, admission)?;
         paired()
     };
     check()?;
@@ -259,7 +278,7 @@ async fn acquire_selected_with_check(
             check()?;
             storage.check()?;
             let opened =
-                crate::storage::open_remote(original, &storage, rows::schema(), create).await;
+                crate::storage::open_remote(original, &storage, rows::schema(corpus), create).await;
             check()?;
             let Some(store) = opened? else {
                 check()?;
@@ -280,6 +299,7 @@ async fn acquire_selected_with_check(
             check()?;
             storage.check()?;
             return Ok(Some(WritePin {
+                corpus,
                 pin,
                 storage: crate::storage::StorageBinding::Remote(storage),
                 _lock: None,
@@ -310,7 +330,7 @@ async fn acquire_selected_with_check(
                 .ok_or(MemoryStoreError::Invalid("corpus parent"))?,
         )?;
         check()?;
-        birth(&uri, original, admission, policy).await?;
+        birth(corpus, &uri, original, admission, policy).await?;
     }
     let before = || {
         check()?;
@@ -318,7 +338,7 @@ async fn acquire_selected_with_check(
         Ok::<_, MemoryStoreError>(())
     };
     before()?;
-    let store = LanceBranchStore::open(&uri, rows::schema(), None).await?;
+    let store = LanceBranchStore::open(&uri, rows::schema(corpus), None).await?;
     before()?;
     let branch = project.version.lance_branch();
     let pin = crate::storage::read(
@@ -336,6 +356,7 @@ async fn acquire_selected_with_check(
     };
     before()?;
     Ok(Some(WritePin {
+        corpus,
         pin,
         storage: crate::storage::StorageBinding::Local,
         _lock: Some(lock),
@@ -343,20 +364,21 @@ async fn acquire_selected_with_check(
     }))
 }
 async fn birth(
+    corpus: Corpus,
     uri: &str,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     policy: native::WritePolicy,
 ) -> Result<(), MemoryStoreError> {
     use graphit_data::lance_module_store::LanceModuleStore;
-    policy.check(original, admission)?;
+    policy.check(corpus, original, admission)?;
     LanceModuleStore::create(
         uri,
-        rows::schema(),
-        vec![arrow_array::RecordBatch::new_empty(rows::schema())],
+        rows::schema(corpus),
+        vec![arrow_array::RecordBatch::new_empty(rows::schema(corpus))],
     )
     .await?;
-    policy.check(original, admission)?;
+    policy.check(corpus, original, admission)?;
     Ok(())
 }
 pub(super) fn attempt_filter(
@@ -391,6 +413,7 @@ async fn lookup(
     // A surviving head must not conceal a missing or corrupt creation event.
     let filter = attempt_filter(project_id, project.version.version(), &actor, key);
     let members = read::exact_rows(
+        capture.corpus,
         &capture.pin,
         &filter,
         original,
@@ -404,6 +427,7 @@ async fn lookup(
         return Ok(None);
     }
     let chain = super::history::chain(
+        capture.corpus,
         &capture.pin,
         original,
         members[0].memory.id,
@@ -441,25 +465,30 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         Self::create_with_policy(
+            Corpus::Memory,
             original,
             admission,
             None,
             input,
+            RecordExtension::None,
             limits,
             native::WritePolicy::Ordinary,
         )
         .await
     }
-    /// `key` is Dream's (fenced) attempt key; a repeated attempt returns the original record.
-    pub(super) async fn create_with_policy(
+    /// `key` is an explicit attempt key (Dream's fenced attempts, Answer captures); a repeated
+    /// attempt returns the original record. `extension` is the corpus head of the new record.
+    pub(crate) async fn create_with_policy(
+        corpus: Corpus,
         original: &Arc<SnapshotContext>,
         admission: &Principal,
         key: Option<String>,
         input: CreateMemory,
+        extension: RecordExtension,
         limits: MemoryStoreWriteLimits,
         policy: native::WritePolicy,
     ) -> Result<Memory, MemoryStoreError> {
-        policy.check(original, admission)?;
+        policy.check(corpus, original, admission)?;
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
         input_budget(original, &input, limits.max_input_bytes.get())?;
@@ -467,8 +496,8 @@ impl NativeMemoryStore {
             nonblank(key)?;
         }
         let references = validate_input(original, project_id, &input)?;
-        policy.check(original, admission)?;
-        let mut capture = acquire_with_policy(original, admission, true, policy)
+        policy.check(corpus, original, admission)?;
+        let mut capture = acquire_with_policy(corpus, original, admission, true, policy)
             .await?
             .ok_or(MemoryStoreError::IncompleteCorpus)?;
         if let Some(key) = &key
@@ -486,8 +515,16 @@ impl NativeMemoryStore {
             Ok::<_, MemoryStoreError>(())
         };
         // Count physical rows before logical dispatch; a derived row also reserves the ID.
-        read::ensure_id_available(&capture.pin, id, original, project_id, limits.read, &before)
-            .await?;
+        read::ensure_id_available(
+            corpus,
+            &capture.pin,
+            id,
+            original,
+            project_id,
+            limits.read,
+            &before,
+        )
+        .await?;
         let at = u64::try_from(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -509,7 +546,9 @@ impl NativeMemoryStore {
             updated_by: actor.clone(),
             created_at: at,
             updated_at: at,
+            extension,
         };
+        corpus.validate(&memory)?;
         let event = CreationMemory {
             project_id,
             operation_version: project.version.version().to_owned(),
@@ -518,7 +557,7 @@ impl NativeMemoryStore {
             input,
             memory: memory.clone(),
         };
-        let batch = rows::batch(&event, limits)?;
+        let batch = rows::batch(corpus, &event, limits)?;
         before()?;
         let index =
             super::lexical_index::initialize(&mut capture, original, admission, limits).await?;
@@ -547,15 +586,17 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
         policy: native::WritePolicy,
     ) -> Result<MemoryCreateObservation, MemoryStoreError> {
-        policy.check(original, admission)?;
+        let corpus = Corpus::Memory;
+        policy.check(corpus, original, admission)?;
         input_budget(original, &input, limits.max_input_bytes.get())?;
         validate_input(
             original,
             native::project_id(admission.project()?.scope)?,
             &input,
         )?;
-        let Some(capture) = acquire_with_policy(original, admission, false, policy).await? else {
-            policy.check(original, admission)?;
+        let Some(capture) = acquire_with_policy(corpus, original, admission, false, policy).await?
+        else {
+            policy.check(corpus, original, admission)?;
             return Ok(MemoryCreateObservation::Unresolved);
         };
         match lookup(&capture, original, admission, key, &input, limits).await? {

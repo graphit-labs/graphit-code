@@ -332,6 +332,20 @@ pub(crate) fn fixture_with_reference_permissions(
     (temp, server, raw)
 }
 
+/// The runtime caller of a fixture and the record service's Memory (and Answer) read limits.
+pub(crate) fn runtime_reader(
+    server: &TaskServer,
+    raw: &str,
+) -> (
+    graphit_auth::Principal,
+    graphit_records::memory_store::MemoryStoreReadLimits,
+) {
+    (
+        server.0.auth.issuer().authenticate_runtime(raw).unwrap(),
+        crate::foreground_memory::limits(&server.0.policy).unwrap(),
+    )
+}
+
 fn listener() -> BoundListener {
     graphit_core::tcp_listener::reserve(
         graphit_core::tcp_listener::Options {

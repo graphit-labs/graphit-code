@@ -2,6 +2,7 @@ use super::model::*;
 use super::{
     NativeUserMemoryStore, UserMemoryGeneration, UserMemoryOwner, UserMemoryScopeId, native,
 };
+use crate::corpus::Corpus;
 use crate::memory_store::{
     MemoryId, MemoryReference, MemoryReferenceProvenance, MemoryReferenceResolution,
     MemoryReferenceScope, MemoryReferenceTarget, MemoryStoreError, MemoryStoreReadLimits,
@@ -11,7 +12,7 @@ use crate::memory_store::{
 };
 use crate::reference_projection::{
     AuthoredReferenceEntry, AuthoredReferencesField, LogicalScope, ReferenceCandidate,
-    ReferenceTargetKind, SourceNamespace, project_authored_references,
+    SourceNamespace, project_authored_references,
 };
 use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, native_path::NativePath};
@@ -50,11 +51,12 @@ fn validate_target(
     Ok(())
 }
 fn resolution<'a>(
+    corpus: Corpus,
     reference: &MemoryReference,
     scope: &UserMemoryScopeId,
     heads: &'a Heads,
 ) -> Option<(MemoryId, &'a str)> {
-    if reference.target_kind != ReferenceTargetKind::Memory
+    if crate::memory_store::model::kind(reference.target_kind) != corpus.self_kind()
         || reference.context.is_some()
         || !matches!(&reference.scope,MemoryReferenceScope::User(id) if id==scope.as_str())
     {
@@ -68,6 +70,7 @@ fn resolution<'a>(
     Some((id, &head.title))
 }
 struct EdgeContext<'a> {
+    corpus: Corpus,
     generation: &'a UserMemoryGeneration,
     scope: &'a UserMemoryScopeId,
     original: &'a SnapshotContext,
@@ -80,7 +83,7 @@ fn edge(
     heads: &Heads,
     context: &EdgeContext<'_>,
 ) -> Result<UserMemoryReferenceEdge, MemoryStoreError> {
-    let target = resolution(reference, context.scope, heads);
+    let target = resolution(context.corpus, reference, context.scope, heads);
 
     context.original.check()?;
     Ok(UserMemoryReferenceEdge {
@@ -119,6 +122,7 @@ fn offsets(
     ))
 }
 fn preflight_cursor(
+    corpus: Corpus,
     query: &UserMemoryReferencesQuery,
     owner: &UserMemoryOwner,
     scope: &graphit_core::artifact_store::PublicationScope,
@@ -131,7 +135,8 @@ fn preflight_cursor(
             && (c.0.direction != direction
                 || c.0.binding.outgoing != query.outgoing
                 || c.0.binding.incoming != query.incoming
-                || c.0.binding.root.as_path() != scope.runtime_root().join("memory/index.lance")
+                || c.0.binding.root.as_path()
+                    != scope.runtime_root().join(corpus.dir()).join("index.lance")
                 || c.0.binding.generation.owner != *owner
                 || c.0.binding.generation.physical_branch.is_some()
                 || c.0.binding.generation.inherited_target.is_some())
@@ -149,7 +154,16 @@ impl NativeUserMemoryStore {
         query: UserMemoryReferencesQuery,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryReferencesRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::references_in(Corpus::Memory, original, admission, query, limits).await
+    }
+    pub(crate) async fn references_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        query: UserMemoryReferencesQuery,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<UserMemoryReferencesRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         if query.page_size.get() > 100
             || query.outgoing.is_none() && query.incoming.is_none()
             || query.outgoing.is_none() && query.outgoing_cursor.is_some()
@@ -166,10 +180,10 @@ impl NativeUserMemoryStore {
         if let Some(target) = &query.incoming {
             validate_target(original, &scope, target)?;
         }
-        preflight_cursor(&query, &owner, user)?;
-        native::check_read(original, admission)?;
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        preflight_cursor(corpus, &query, &owner, user)?;
+        native::check_read(corpus, original, admission)?;
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return if query.outgoing_cursor.is_some() || query.incoming_cursor.is_some() {
                 Err(MemoryStoreError::Invalid("USER Memory reference cursor"))
             } else {
@@ -177,13 +191,13 @@ impl NativeUserMemoryStore {
             };
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok(())
         };
         before()?;
         let generation = native::generation(&capture.pin, &capture.owner);
 
-        let root = user.runtime_root().join("memory/index.lance");
+        let root = user.runtime_root().join(corpus.dir()).join("index.lance");
         original.check()?;
         let binding = UserReferenceBinding {
             corpus_key: capture.storage.corpus_key(capture.pin.corpus_uri()),
@@ -194,6 +208,7 @@ impl NativeUserMemoryStore {
         };
         let (outgoing_offset, incoming_offset) = offsets(&query, &binding)?;
         let context = EdgeContext {
+            corpus,
             generation: &generation,
             scope: &scope,
             original,
@@ -202,6 +217,7 @@ impl NativeUserMemoryStore {
             &capture.pin,
             PinnedQuery {
                 identity: ReadIdentity {
+                    corpus,
                     original,
                     owner: ReadOwner::User(&capture.owner),
                 },

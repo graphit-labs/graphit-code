@@ -1,4 +1,4 @@
-//! Remote S3 storage for Task and Memory records, resolved by the application.
+//! Remote S3 storage for Task, Memory and Answer records, resolved by the application.
 use crate::principal::Principal;
 use graphit_core::{installation_identity::InstallationId, project_identity::ProjectId};
 use std::{collections::HashMap, future::Future, io, pin::Pin, sync::Arc, time::Instant};
@@ -33,11 +33,14 @@ impl RemoteRecordStorage {
 pub enum RecordStorageScope {
     Project {
         project_id: ProjectId,
-        /// `"memory"` or `"task"`.
+        /// `"memory"`, `"task"` or `"answer"`.
         module: &'static str,
     },
+    /// One corpus of the principal's USER namespace.
     User {
         installation_id: InstallationId,
+        /// `"memory"` or `"answer"`.
+        module: &'static str,
     },
 }
 

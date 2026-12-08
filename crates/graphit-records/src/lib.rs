@@ -9,6 +9,8 @@
 extern crate self as graphit_records;
 
 mod actor;
+pub mod answer_store;
+pub mod corpus;
 pub mod gates;
 pub mod git_records;
 pub mod memory_attributes;

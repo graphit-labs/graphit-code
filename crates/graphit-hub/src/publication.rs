@@ -239,7 +239,7 @@ impl PublicationWriter {
         mode: ArtifactMode,
         display: Option<&ArtifactDisplayMetadata>,
     ) -> PublicResult<PublicationOutcome> {
-        self.publish_inner(request, mode, display, None, false)
+        self.publish_inner(request, mode, display, None, false, false)
     }
     pub fn publish_derived(
         &mut self,
@@ -248,7 +248,7 @@ impl PublicationWriter {
         derived: crate::materialization::DerivedArtifact,
         display: Option<&ArtifactDisplayMetadata>,
     ) -> PublicResult<PublicationOutcome> {
-        self.publish_inner(request, mode, display, Some(&derived), false)
+        self.publish_inner(request, mode, display, Some(&derived), false, false)
     }
     /// Use identical portable files in place without taking ownership of them.
     pub fn publish_portable_derived(
@@ -258,7 +258,28 @@ impl PublicationWriter {
         derived: crate::materialization::DerivedArtifact,
         display: Option<&ArtifactDisplayMetadata>,
     ) -> PublicResult<PublicationOutcome> {
-        self.publish_inner(request, mode, display, Some(&derived), true)
+        self.publish_inner(request, mode, display, Some(&derived), true, false)
+    }
+    /// Record an MCP server artifact. Its host installs the server folder and writes the
+    /// agents' entries itself; the record carries the installed version for sync and removal.
+    pub fn publish_mcp_server(
+        &mut self,
+        request: ProjectionRequest<'_>,
+        display: Option<&ArtifactDisplayMetadata>,
+    ) -> PublicResult<PublicationOutcome> {
+        if request.source.artifact_type() != ArtifactType::Mcp {
+            return Err(failure(std::io::Error::from(
+                std::io::ErrorKind::InvalidInput,
+            )));
+        }
+        self.publish_inner(
+            request,
+            ArtifactMode::Copy(graphit_core::artifact_store::CopyPolicy::FollowLinks),
+            display,
+            None,
+            false,
+            true,
+        )
     }
     fn publish_inner(
         &mut self,
@@ -267,6 +288,7 @@ impl PublicationWriter {
         display: Option<&ArtifactDisplayMetadata>,
         derived: Option<&crate::materialization::DerivedArtifact>,
         portable: bool,
+        mcp_server: bool,
     ) -> PublicResult<PublicationOutcome> {
         self.context.check().map_err(failure)?;
         if let Some(display) = display {
@@ -308,6 +330,8 @@ impl PublicationWriter {
             Projection::Native(plan) if plan.source().artifact_type() == ArtifactType::Power => {
                 plan.source()
             }
+            // A server MCP is recorded only through its host installer.
+            Projection::Native(plan) if mcp_server => plan.source(),
             Projection::Native(_) => return Ok(outcome(PublicationChange::Unsupported)),
         };
         let backend = match &projection {

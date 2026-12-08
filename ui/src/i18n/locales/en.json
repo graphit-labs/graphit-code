@@ -64,7 +64,27 @@
     "publication_source_not_found": "These files aren't under .graphit/artifacts in this project version.",
     "required_by_power": "An installed power still lists this artifact. Remove the power, or update it to a version without it, first.",
     "required_by_broker": "The Broker requires this artifact in every project, so it stays installed.",
-    "unknown_provider": "That provider isn't configured on this machine."
+    "unknown_provider": "That provider isn't configured on this machine.",
+    "answer_not_found": "This Answer no longer exists.",
+    "answer_changed": "This Answer changed since you opened it. Read it again, then retry.",
+    "quote_ambiguous": "That passage occurs more than once. Select a longer passage.",
+    "not_sharer": "Only the person who shared this Answer can unshare it.",
+    "answer_conflict": "Another Answer already uses this id.",
+    "answer_limit": "The Answer is too large.",
+    "answer_module_unavailable": "Answers aren't available for this account yet.",
+    "answer_busy": "The agent is still refining this Answer. Wait for it to finish.",
+    "refine_conflict": "This refinement was already started with other words.",
+    "refine_not_found": "This refinement has ended.",
+    "user_scope_unavailable": "Personal Answers aren't available here.",
+    "project_unavailable": "Pick a project first.",
+    "project_access_denied": "You don't have access to this project.",
+    "text_required": "Type something to search for.",
+    "invalid_since": "The start of the period isn't a valid date.",
+    "invalid_until": "The end of the period isn't a valid date.",
+    "since_after_until": "The period starts after it ends.",
+    "invalid_limit": "Too many results were asked for.",
+    "search_unavailable": "Search isn't available right now.",
+    "invalid_output": "The agent's reply wasn't in the expected form, so nothing changed."
   },
   "nav": {
     "label": "Main",
@@ -79,7 +99,9 @@
     "more": "More",
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar",
-    "live": "Live search"
+    "live": "Live search",
+    "answers": "Answers",
+    "search": "Search"
   },
   "project": {
     "switch": "Project: {{name}}. Switch project",
@@ -146,7 +168,9 @@
     "hintOpen": "open",
     "hintClose": "close",
     "memories": "Memories",
-    "docs": "Docs"
+    "docs": "Docs",
+    "answers": "Answers",
+    "searchAll": "Search everything for “{{query}}”"
   },
   "status": {
     "open": "Open",
@@ -1135,7 +1159,9 @@
       "deadline": "The agent took too long and was stopped.",
       "limit": "The answer was too long to keep.",
       "unavailable": "The agent CLI is no longer available on this machine.",
-      "cancelled": "The search was stopped."
+      "cancelled": "The search was stopped.",
+      "answer_changed": "The Answer changed while the agent worked, and its change no longer applies.",
+      "invalid_output": "The agent's reply wasn't in the expected form, so nothing changed."
     },
     "gone": {
       "title": "This search has ended",
@@ -1161,7 +1187,9 @@
       "references": "Followed references of",
       "projects": "Listed projects",
       "hub_search": "Searched the Hub"
-    }
+    },
+    "savedAsAnswer": "Saved as Answer",
+    "answerNotSaved": "This answer couldn't be saved as an Answer."
   },
   "agent": {
     "default": "Default agent",
@@ -1179,5 +1207,243 @@
     "opening": "Opening the sign-in page…",
     "none": "No Broker is configured for this Graphit.",
     "failed": "The sign-in didn't start"
+  },
+  "answers": {
+    "title": "Answers",
+    "about": "Explanations worth keeping. Every Live search answer is saved here; refine one by selecting a passage, and share the good ones with the project.",
+    "back": "Answers",
+    "scope": "Whose Answers",
+    "tabs": {
+      "mine": "Mine",
+      "shared": "Shared",
+      "document": "Document",
+      "history_one": "History ({{count}} revision)",
+      "history_other": "History ({{count}} revisions)"
+    },
+    "search": "Search Answers",
+    "sharedIn": "Shared with everyone who can read {{project}} ({{version}}).",
+    "listLabel": "Answers",
+    "revisions_one": "{{count}} revision",
+    "revisions_other": "{{count}} revisions",
+    "sharedBy": "Shared by",
+    "updatedBy": "Updated by",
+    "view": "Answer",
+    "scopeLabel": {
+      "user": "Only you",
+      "project": "Shared with the project"
+    },
+    "empty": {
+      "filtered": "No Answers match",
+      "user": {
+        "title": "No Answers yet",
+        "body": "Each Live search answer is kept here, and agents save explanations you ask them to keep."
+      },
+      "project": {
+        "title": "Nothing shared yet",
+        "body": "Share one of your Answers to make it available to everyone who can read this project."
+      }
+    },
+    "origin": {
+      "live": "Live search",
+      "agent": "Saved by {{agent}}",
+      "cli": "Command line",
+      "ui": "Web UI"
+    },
+    "intent": {
+      "correct": "Correct",
+      "clarify": "Clarify",
+      "expand": "Expand",
+      "ask": "Ask",
+      "edit": "Edit"
+    },
+    "selection": {
+      "label": "Refine the selected passage",
+      "hint": "Select a passage to correct, clarify or expand it, or to ask about it."
+    },
+    "thread": {
+      "title": "Conversation",
+      "question": "Question",
+      "openLive": "Open the Live search",
+      "madeRevision": "Saved as revision {{revision}}.",
+      "shared": "Shared with the project by",
+      "unshared": "Moved back to personal Answers by",
+      "noRefine": "Refining needs your default agent, which can't run here."
+    },
+    "composer": {
+      "label": "Refine this Answer",
+      "intent": "What to do",
+      "passage": "Passage",
+      "dropPassage": "Refine the whole Answer instead",
+      "whole": "About the whole Answer. Select a passage to work on part of it.",
+      "instruction": "Instruction",
+      "hint": {
+        "correct": "What is wrong, and what is right?",
+        "clarify": "What is unclear?",
+        "expand": "What should it add?",
+        "ask": "Your question about it"
+      },
+      "send": "Send",
+      "busy": "The agent is working…"
+    },
+    "refine": {
+      "working": "The agent is working on it…",
+      "done": "Saved as revision {{revision}}",
+      "failed": "The Answer wasn't changed",
+      "gone": "This refinement is no longer followed. Reload to see the Answer.",
+      "errors": {
+        "answer_changed": "The Answer changed while the agent worked, and its change no longer applies. Read it again and retry.",
+        "invalid_output": "The agent's reply wasn't in the expected form, so nothing changed. Try again.",
+        "native": "The agent failed. Check that it runs in a terminal and is signed in.",
+        "deadline": "The agent took too long and was stopped.",
+        "unavailable": "The agent is not available.",
+        "cancelled": "The refinement was stopped.",
+        "unknown": "The refinement failed."
+      }
+    },
+    "history": {
+      "title": "Revisions",
+      "none": "No revisions.",
+      "revision": "Revision {{revision}}",
+      "asked": "Asked:",
+      "sameText": "The text didn't change.",
+      "diff": "Changes in the text",
+      "added": "Added",
+      "removed": "Removed",
+      "change": {
+        "created": "Created",
+        "updated": "References changed",
+        "deleted": "Deleted",
+        "shared": "Shared",
+        "unshared": "Unshared"
+      }
+    },
+    "share": {
+      "action": "Share",
+      "title": "Share with the project?",
+      "impact": "It moves, with its history and conversation, into {{project}} ({{version}}) where everyone who can read the project sees it. It leaves your own Answers.",
+      "confirm": "Share",
+      "done": "Shared with {{project}}",
+      "failed": "The Answer wasn't shared"
+    },
+    "unshare": {
+      "action": "Unshare",
+      "title": "Move back to your Answers?",
+      "impact": "It leaves {{project}} ({{version}}) and returns to your personal Answers, with every revision made while it was shared.",
+      "confirm": "Unshare",
+      "done": "Moved back to your Answers",
+      "failed": "The Answer wasn't unshared"
+    },
+    "delete": {
+      "title": "Delete this Answer?",
+      "impact": {
+        "user": "It disappears from your Answers. Its history is kept.",
+        "project": "It disappears for everyone who can read this project. Its history is kept."
+      },
+      "confirm": "Delete",
+      "done": "Answer deleted",
+      "failed": "The Answer wasn't deleted"
+    },
+    "reload": "Read it again",
+    "gone": {
+      "title": "This Answer no longer exists",
+      "body": "It may have been deleted by an agent or from another window.",
+      "shared": "This Answer is now shared",
+      "sharedBody": "It was moved into the project, with its history.",
+      "openShared": "Open the shared Answer",
+      "unshared": "This Answer is no longer shared",
+      "unsharedBody": "It was moved back to the personal Answers of the person who shared it.",
+      "openUnshared": "Open it in your Answers"
+    }
+  },
+  "search": {
+    "title": "Search",
+    "about": "Everything Graphit keeps, at once: tasks and sessions, memories, Answers, docs and code, for this project and for you.",
+    "label": "Search everything",
+    "placeholder": "Search tasks, memories, Answers, docs and code…",
+    "kinds": "Kinds",
+    "kind": {
+      "task": "Tasks",
+      "session": "Sessions",
+      "memory": "Memories",
+      "answer": "Answers",
+      "knowledge": "Docs",
+      "ast": "Code"
+    },
+    "scope": "Whose records",
+    "scopes": {
+      "all": "All",
+      "project": "This project",
+      "user": "Personal"
+    },
+    "period": "Period",
+    "spans": {
+      "any": "Any time",
+      "7d": "Last 7 days",
+      "30d": "Last 30 days",
+      "90d": "Last 90 days",
+      "365d": "Last year",
+      "custom": "Between dates…"
+    },
+    "since": "From",
+    "until": "To",
+    "sort": "Order",
+    "sorts": {
+      "relevance": "Best match",
+      "recent": "Most recent",
+      "timeline": "Timeline"
+    },
+    "bucket": "Group by",
+    "periods": {
+      "auto": "Automatic",
+      "day": "Day",
+      "week": "Week",
+      "month": "Month"
+    },
+    "mode": "Matching",
+    "modes": {
+      "hybrid": "Words and meaning",
+      "fts": "Words",
+      "semantic": "Meaning"
+    },
+    "start": {
+      "title": "Search everything at once",
+      "body": "Type a few words. Filter by kind and period, or lay the matches out on a timeline."
+    },
+    "empty": {
+      "title": "Nothing found",
+      "body": "Try other words, more kinds or a longer period."
+    },
+    "results": "Results",
+    "personal": "Personal",
+    "sources": "Sources",
+    "leg": {
+      "memory": {
+        "project": "Memories",
+        "user": "Personal memories"
+      },
+      "answer": {
+        "project": "Shared Answers",
+        "user": "Your Answers"
+      }
+    },
+    "status": {
+      "ok": "OK",
+      "degraded": "Words only",
+      "skipped": "Skipped",
+      "failed": "Failed"
+    },
+    "reasons": {
+      "permission": "no access",
+      "disabled": "turned off",
+      "unavailable": "not available here",
+      "model_unavailable": "no embedding model",
+      "deadline": "took too long"
+    },
+    "timeline": "Timeline by {{period}}",
+    "timelineLabel": "Timeline",
+    "byKind": "Matches by kind",
+    "bucketCount_one": "{{count}} match",
+    "bucketCount_other": "{{count}} matches",
+    "undated": "Undated (code)"
   }
 }

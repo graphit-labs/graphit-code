@@ -74,6 +74,11 @@ See the [architecture](../architecture/README.md) for how the parts fit.
 const head = (doc: Doc) => ({ slug: doc.slug, title: doc.title, updated_at: ns(doc.minutes), source_path: doc.source_path })
 const of = (body: Parameters<typeof projectOf>[0]) => docs[projectOf(body)] ?? []
 
+/** A project's pages (slug, title, minutes since the last change), for the unified search mock. */
+export function docRecords(project: string): Array<{ slug: string; title: string; body: string; minutes: number }> {
+  return docs[project] ?? []
+}
+
 export const docsHandlers = [
   http.post(
     '/api/knowledge/heads',

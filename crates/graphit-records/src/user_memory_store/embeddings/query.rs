@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    corpus::Corpus,
     memory_store::{
         embeddings::{SourceOwner, query as shared_query, source_at},
         lexical_search::HistoryView,
@@ -19,15 +20,37 @@ impl NativeUserMemoryStore {
         options: MemorySemanticSearchOptions,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemorySemanticSearchRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_semantic_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query_vector,
+            options,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_semantic_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query_vector: &[f32],
+        options: MemorySemanticSearchOptions,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<UserMemorySemanticSearchRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         if query_vector.len() != identity.dimensions().get() as usize
             || query_vector.iter().any(|v| !v.is_finite())
         {
             return Err(MemoryStoreError::Invalid("Memory query vector"));
         }
         let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeUserMemoryStore::capture_embeddings(original, admission, identity, limits)
-                .await?
+            NativeUserMemoryStore::capture_embeddings_in(
+                corpus, original, admission, identity, limits,
+            )
+            .await?
         else {
             return Ok(UserMemorySemanticSearchRead::NoCorpus);
         };
@@ -46,10 +69,32 @@ impl NativeUserMemoryStore {
         options: MemorySemanticSearchOptions,
         limits: MemoryStoreReadLimits,
     ) -> Result<(UserMemorySemanticSearchRead, EmbeddingCoverage), MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_semantic_covered_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query_vector,
+            options,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_semantic_covered_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query_vector: &[f32],
+        options: MemorySemanticSearchOptions,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<(UserMemorySemanticSearchRead, EmbeddingCoverage), MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         let UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeUserMemoryStore::capture_embeddings(original, admission, identity, limits)
-                .await?
+            NativeUserMemoryStore::capture_embeddings_in(
+                corpus, original, admission, identity, limits,
+            )
+            .await?
         else {
             return Ok((
                 UserMemorySemanticSearchRead::NoCorpus,
@@ -87,6 +132,7 @@ impl UserMemoryEmbeddingCorpus {
         let before = || self.check_read(original, admission);
         let ranked = shared_query::rank_groups(
             &shared_query::EmbeddingScan {
+                corpus: read.corpus,
                 pin: &read.pin,
                 original,
                 owner: SourceOwner::User(&read.owner),
@@ -114,9 +160,17 @@ impl UserMemoryEmbeddingCorpus {
         let mut hits = Vec::new();
         for score in scores.into_iter().take(options.top_k.get()) {
             before()?;
-            let chain = store::chain(&read.pin, original, &read.owner, score.id, limits, &before)
-                .await?
-                .ok_or(MemoryStoreError::IncompleteCorpus)?;
+            let chain = store::chain(
+                read.corpus,
+                &read.pin,
+                original,
+                &read.owner,
+                score.id,
+                limits,
+                &before,
+            )
+            .await?
+            .ok_or(MemoryStoreError::IncompleteCorpus)?;
             if source_at(HistoryView::User(&chain), score.revision.get()).is_none() {
                 return Err(MemoryStoreError::IncompleteCorpus);
             }

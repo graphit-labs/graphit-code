@@ -82,6 +82,8 @@ fn fixture_with_launch(
         Permission::WriteMemory,
         Permission::MutateModule(Module::Knowledge),
         Permission::MutateModule(Module::Ast),
+        Permission::Read(Module::Answer),
+        Permission::MutateModule(Module::Answer),
     ])
     .copied()
     .collect();
@@ -553,6 +555,7 @@ async fn actual_role_socket_catalogue_native_reads_writes_and_lexical_search() {
             Permission::Read(Module::Knowledge),
             Permission::Read(Module::Ast),
             Permission::Read(Module::Hub),
+            Permission::Read(Module::Answer),
         ],
         Duration::from_secs(90),
     );
@@ -576,6 +579,8 @@ async fn actual_role_socket_catalogue_native_reads_writes_and_lexical_search() {
             Permission::Read(Module::Memory),
             Permission::WriteMemory,
             Permission::WriteOwnTask,
+            Permission::Read(Module::Answer),
+            Permission::MutateModule(Module::Answer),
         ],
         Duration::from_secs(90),
     );
@@ -650,6 +655,56 @@ line2","references":[{"target":{"type":"task","id":task_id},"relation":"supports
     )
     .await;
     assert_eq!(history["revisions"].as_array().unwrap().len(), 1);
+    // Roles keep project Answers: the Scribe writes, the Scout reads, nobody shares.
+    assert!(scribe_tools.iter().any(|t| t.name == "graphit_answer_save"));
+    assert!(
+        !scribe_tools
+            .iter()
+            .any(|t| t.name == "graphit_answer_share")
+    );
+    assert!(!scout_tools.iter().any(|t| t.name == "graphit_answer_save"));
+    let keep = json!({"question":"Why Nebula?","document":"Nebula keeps literal lines."});
+    assert_eq!(
+        call(&scout, "graphit_answer_save", keep.clone(), true).await["error"]["code"],
+        "authentication_or_permission_denied"
+    );
+    let answer = call(&scribe, "graphit_answer_save", keep, false).await;
+    assert_eq!(answer["scope"], "project", "{answer}");
+    let fixed = call(
+        &scribe,
+        "graphit_answer_save",
+        json!({"id":answer["id"],"replacement":{"quote":{"text":"literal"},"text":"exact"}}),
+        false,
+    )
+    .await;
+    assert_eq!(fixed["revision"], 2, "{fixed}");
+    let read = call(
+        &scout,
+        "graphit_answer_get",
+        json!({"id":answer["id"]}),
+        false,
+    )
+    .await;
+    assert_eq!(read["answer"]["document"], "Nebula keeps exact lines.");
+    assert_eq!(read["answer"]["origin"]["kind"], "agent");
+    let found = call(
+        &scout,
+        "graphit_answer_search",
+        json!({"text":"Nebula"}),
+        false,
+    )
+    .await;
+    assert_eq!(found["hits"][0]["id"], answer["id"], "{found}");
+    assert_eq!(
+        call(
+            &scout,
+            "graphit_answer_search",
+            json!({"scope":"user"}),
+            true
+        )
+        .await["error"]["code"],
+        "user_scope_unavailable"
+    );
     seed_knowledge(&server, &raw).await;
     let task_search = call(
         &scout,
@@ -694,6 +749,68 @@ line2","references":[{"target":{"type":"task","id":task_id},"relation":"supports
     assert_eq!(heads["heads"][0]["slug"], "native-guide");
     let ast = call(&scout, "graphit_ast_source", json!({"path":"raw"}), false).await;
     assert_eq!(ast["result"]["source"], "actual native payload");
+    // `search` runs each leg as the role's own call: the run's project only, and what the
+    // role's grant does not read is skipped.
+    let leg = |value: &Value, kind: &str, scope: &str| {
+        value["legs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|leg| leg["kind"] == kind && leg["scope"] == scope)
+            .cloned()
+            .unwrap_or_else(|| panic!("{kind}/{scope}: {value}"))
+    };
+    let recalled = call(
+        &scout,
+        "graphit_search",
+        json!({"text":"Nebula","mode":"fts"}),
+        false,
+    )
+    .await;
+    let found: Vec<_> = recalled["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| (hit["kind"].clone(), hit["id"].clone()))
+        .collect();
+    for expected in [
+        (json!("task"), task_id.clone()),
+        (json!("memory"), memory_id.clone()),
+        (json!("answer"), answer["id"].clone()),
+    ] {
+        assert!(found.contains(&expected), "{expected:?}: {recalled}");
+    }
+    for (kind, scope) in [
+        ("task", "project"),
+        ("memory", "project"),
+        ("answer", "project"),
+    ] {
+        assert_eq!(leg(&recalled, kind, scope)["status"], "ok", "{recalled}");
+    }
+    assert_eq!(leg(&recalled, "memory", "user")["reason"], "unavailable");
+    assert_eq!(leg(&recalled, "answer", "user")["reason"], "unavailable");
+    let tracked = call(
+        &tracker,
+        "graphit_search",
+        json!({"text":"Nebula","mode":"fts"}),
+        false,
+    )
+    .await;
+    assert_eq!(
+        leg(&tracked, "memory", "project")["reason"],
+        "permission",
+        "{tracked}"
+    );
+    assert_eq!(
+        leg(&tracked, "answer", "project")["reason"],
+        "permission",
+        "{tracked}"
+    );
+    assert_eq!(
+        leg(&tracked, "task", "project")["status"],
+        "ok",
+        "{tracked}"
+    );
     server.0.auth.issuer().close_run(scout_run).unwrap();
     assert!(scout.list_all_tools().await.is_err());
     assert_eq!(

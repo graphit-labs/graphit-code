@@ -463,3 +463,171 @@ async fn compiled_hook_artifact_installs_runs_from_githooks_updates_and_removes(
         (Ok(()), stopped) => stopped,
     }
 }
+
+const MCP_SERVER: &str = r#"# /// script
+# requires-python = ">=3.8"
+# dependencies = []
+# ///
+"""Echo tools, first release."""
+import json
+import sys
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    if message["method"] == "initialize":
+        result = {"protocolVersion": message["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "echo", "version": "1"}}
+    else:
+        result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"#;
+
+/// Whether this project records an installation of the MCP artifact `id`.
+fn recorded(f: &Fixture, id: &str) -> Result<bool> {
+    let listed = f
+        .command()
+        .args(["--project-version", "main"])
+        .args(["hub", "search", "--type", "mcp"])
+        .output()?;
+    if !listed.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&listed.stderr).into_owned()).into());
+    }
+    Ok(String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{id}\"")))
+}
+
+/// A server folder with its lock, written by the real uv in the fixture's own cache.
+fn mcp_server_source(f: &Fixture, name: &str, script: &str) -> Result<std::path::PathBuf> {
+    let source = f._temp.path().join(name);
+    fs::create_dir(&source)?;
+    let source = fs::canonicalize(source)?;
+    fs::write(source.join("server.py"), script)?;
+    let locked = Command::new("uv")
+        .args(["lock", "--quiet", "--script"])
+        .arg(source.join("server.py"))
+        .env("UV_CACHE_DIR", f._temp.path().join(".cache/uv"))
+        .status()?;
+    assert!(locked.success());
+    Ok(source)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compiled_mcp_server_artifact_syncs_before_it_installs_updates_and_removes() -> Result {
+    let f = Fixture::new().await?;
+    for module in [
+        "agents",
+        "hooks",
+        "memory",
+        "task",
+        "ast",
+        "knowledge",
+        "embedding",
+        "dream",
+    ] {
+        ConfigStore::global(&f.paths)?.set(
+            ConfigKey::new(&format!("modules.{module}"))?,
+            json!(false),
+            Duration::from_secs(5),
+            &Cancellation::default(),
+        )?;
+    }
+    let source = mcp_server_source(&f, "canonical-echo", MCP_SERVER)?;
+    // The lock was written for other metadata: `uv sync --locked` refuses it.
+    let broken = mcp_server_source(&f, "canonical-broken", MCP_SERVER)?;
+    fs::write(
+        broken.join("server.py"),
+        MCP_SERVER.replace(">=3.8", ">=3.9"),
+    )?;
+    let producer = ProjectIdentityStore::at(&f.projects[1])
+        .load()?
+        .ok_or("producer identity")?
+        .id()
+        .to_string();
+    let root = f.projects[0]
+        .root()
+        .to_str()
+        .ok_or("project UTF8")?
+        .to_owned();
+    let folders = f.projects[0]
+        .root()
+        .join(f.paths.brand().directory())
+        .join("mcp");
+    let codex = f.projects[0].root().join(".codex/config.toml");
+    let entry = |name: &str| {
+        fs::read_to_string(&codex).is_ok_and(|text| text.contains(&format!("[mcp_servers.{name}]")))
+    };
+    let daemon = f.daemon(&["--project-version", "main"]).await?;
+    let result: Result = async {
+        let install = |source: &std::path::Path, id: &str| -> Result<std::process::Output> {
+            Ok(f.command().args(["--project-version", "main"])
+                .args(["hub", "install-local", "--source-dir", source.to_str().ok_or("UTF8")?,
+                    "--producer", &producer, "--kind", "mcp", "--id", id, "--version", VERSION,
+                    "--project-dir", &root, "--agent", "codex"])
+                .output()?)
+        };
+        // A failed sync writes nothing: no folder, no entry, no record.
+        let failed = install(&broken, "fixture/broken")?;
+        assert!(!failed.status.success());
+        let failure = String::from_utf8_lossy(&failed.stdout).into_owned()
+            + &String::from_utf8_lossy(&failed.stderr);
+        assert!(failure.contains("--locked"), "{failure}");
+        assert!(!folders.join("broken").exists());
+        assert!(!entry("broken"));
+        assert!(!recorded(&f, "fixture/broken")?);
+
+        let installed = install(&source, "fixture/echo")?;
+        assert!(installed.status.success(), "{}", String::from_utf8_lossy(&installed.stderr));
+        let echo = folders.join("echo");
+        assert_eq!(fs::read_to_string(echo.join("server.py"))?, MCP_SERVER);
+        assert!(echo.join("server.py.lock").is_file());
+        assert!(entry("echo"));
+        assert!(recorded(&f, "fixture/echo")?);
+        // The installed folder has its environment: the agent's command starts it offline.
+        let mut run = f.command_output(false).args(["mcp", "run", "echo"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        {
+            use std::io::Write as _;
+            let mut stdin = run.stdin.take().ok_or("stdin")?;
+            writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))?;
+        }
+        let ran = run.wait_with_output()?;
+        assert!(String::from_utf8_lossy(&ran.stdout).contains("\"echo\""),
+            "{}", String::from_utf8_lossy(&ran.stderr));
+
+        // Sync stages the new release, syncs it and swaps it in.
+        let second = MCP_SERVER.replace("first release", "second release");
+        fs::write(source.join("server.py"), &second)?;
+        success(&f, &["hub", "sync", "--project-dir", &root, "--agent", "codex"])?;
+        assert_eq!(fs::read_to_string(echo.join("server.py"))?, second);
+        // A release whose sync fails leaves the installed one.
+        fs::write(source.join("server.py"), second.replace(">=3.8", ">=3.9"))?;
+        let refused = f.command().args(["--project-version", "main"])
+            .args(["hub", "sync", "--project-dir", &root, "--agent", "codex"]).output()?;
+        let refusal = String::from_utf8_lossy(&refused.stdout).into_owned()
+            + &String::from_utf8_lossy(&refused.stderr);
+        assert!(refusal.contains("--locked"), "{refusal}");
+        assert_eq!(fs::read_to_string(echo.join("server.py"))?, second);
+        let leftovers: Vec<_> = fs::read_dir(&folders)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<io::Result<_>>()?;
+        assert_eq!(leftovers, ["echo"]);
+        fs::write(source.join("server.py"), &second)?;
+
+        let project = format!("{root}@main");
+        let removed = catalog_call(&f.paths, "graphit_hub_install",
+            json!({"action":"remove","type":"mcp","id":"fixture/echo","version":VERSION,"project":project})).await?;
+        assert_ne!(removed.is_error, Some(true), "{removed:?}");
+        assert!(!folders.exists());
+        assert!(!entry("echo"));
+        assert!(!recorded(&f, "fixture/echo")?);
+        assert_eq!(fs::read_to_string(source.join("server.py"))?, second);
+        Ok(())
+    }.await;
+    let stopped = daemon.stop("-TERM").await;
+    match (result, stopped) {
+        (Err(primary), Err(cleanup)) => {
+            Err(io::Error::other(format!("{primary}; daemon cleanup: {cleanup}")).into())
+        }
+        (Err(primary), _) => Err(primary),
+        (Ok(()), stopped) => stopped,
+    }
+}

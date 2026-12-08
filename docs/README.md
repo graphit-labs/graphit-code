@@ -13,9 +13,11 @@ New here? Start with [Getting started](guides/getting-started.md).
 |---|---|
 | [Getting started](guides/getting-started.md) | install, initialize a project and check that it works |
 | [Agent integration](guides/agents-integration.md) | connect Claude Code, Codex, Copilot, Cursor, Antigravity, Kiro and 20 more agents, or any MCP client |
+| [Search](guides/search.md) | search tasks, sessions, memories, Answers, docs and code at once, by date or as a timeline |
 | [Code investigation (AST)](guides/code-investigation.md) | search code, query the code graph and read source |
 | [Knowledge](guides/knowledge.md) | turn your docs into a searchable wiki |
 | [Memory](guides/memory.md) | keep decisions and corrections across sessions |
+| [Answers](guides/answers.md) | keep, fix, search and share explanations, including every Live search answer |
 | [Tasks](guides/tasks.md) | track agent work in sessions and tasks |
 | [Hub](guides/hub.md) | share skills, agents, rules, MCP servers and indexed contexts |
 | [Configuration](guides/configuration.md) | change settings, modules, indexed files and Git hooks |
@@ -28,7 +30,7 @@ New here? Start with [Getting started](guides/getting-started.md).
 
 ## Reference
 
-- [MCP tools](guides/mcp_tools_reference.md) — the 23 agent tools, with examples.
+- [MCP tools](guides/mcp_tools_reference.md) — the 29 agent tools, with examples.
 - [CLI](reference/cli.md) — every command, grouped by purpose.
 - [Configuration keys](reference/configuration-keys.md) — settings and defaults.
 - [AST profile fields](reference/ast-profiles.md) — YAML schema of language profiles.

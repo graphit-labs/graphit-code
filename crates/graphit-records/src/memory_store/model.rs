@@ -1,5 +1,6 @@
 use super::MemoryStoreError;
 use crate::{
+    answer_store::model::{AnswerHead, AnswerShare, AnswerTurn},
     memory_attributes::{MemoryAttributes, MemoryClass},
     reference_projection::ReferenceTargetKind,
 };
@@ -112,6 +113,27 @@ impl std::ops::DerefMut for FencedCreateMemory {
         &mut self.input
     }
 }
+/// Corpus-specific head data. Memory records have none; [`crate::corpus::Corpus::validate`]
+/// enforces which corpus may carry which extension.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordExtension {
+    #[default]
+    None,
+    Answer(Box<AnswerHead>),
+}
+impl RecordExtension {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+/// Corpus-specific description of one revision, persisted with the revision operation only.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordAnnotation {
+    AnswerTurn(Box<AnswerTurn>),
+    AnswerShare(Box<AnswerShare>),
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Memory {
@@ -128,6 +150,8 @@ pub struct Memory {
     pub updated_by: String,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "RecordExtension::is_none")]
+    pub extension: RecordExtension,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CreationMemory {
@@ -191,6 +215,12 @@ pub struct UpdateMemory {
     pub important: Option<bool>,
     pub tags: Option<Vec<String>>,
     pub references: Option<Vec<MemoryReference>>,
+    /// Replaces the corpus extension; Memory updates never carry one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<RecordExtension>,
+    /// Describes this revision only; it is persisted with the revision, never in the head.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub annotation: Option<RecordAnnotation>,
 }
 /// A persisted update operation. The attempt fields are a Dream (fenced) precondition and
 /// key; ordinary user updates get them filled by the store from the current revision.
@@ -508,6 +538,10 @@ pub(crate) struct StoredUpdate {
     important: Option<bool>,
     tags: Option<Vec<String>>,
     references: Option<Vec<MemoryReference>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extension: Option<RecordExtension>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    annotation: Option<RecordAnnotation>,
 }
 impl From<MemoryUpdate> for StoredUpdate {
     fn from(v: MemoryUpdate) -> Self {
@@ -523,6 +557,8 @@ impl From<MemoryUpdate> for StoredUpdate {
             important: c.important,
             tags: c.tags,
             references: c.references,
+            extension: c.extension,
+            annotation: c.annotation,
         }
     }
 }
@@ -540,6 +576,8 @@ impl From<StoredUpdate> for MemoryUpdate {
                 important: v.important,
                 tags: v.tags,
                 references: v.references,
+                extension: v.extension,
+                annotation: v.annotation,
             },
         }
     }
@@ -903,6 +941,7 @@ pub(super) mod kind_codec {
             "session" => Ok(ReferenceTargetKind::Session),
             "memory" => Ok(ReferenceTargetKind::Memory),
             "knowledge" => Ok(ReferenceTargetKind::Knowledge),
+            "answer" => Ok(ReferenceTargetKind::Answer),
             _ => Err(serde::de::Error::custom("unknown reference kind")),
         }
     }
@@ -913,6 +952,7 @@ pub(crate) fn kind(v: ReferenceTargetKind) -> &'static str {
         ReferenceTargetKind::Session => "session",
         ReferenceTargetKind::Memory => "memory",
         ReferenceTargetKind::Knowledge => "knowledge",
+        ReferenceTargetKind::Answer => "answer",
     }
 }
 
@@ -941,6 +981,7 @@ mod browser_serialization {
     use super::*;
     fn memory() -> Memory {
         Memory {
+            extension: Default::default(),
             id: MemoryId::new(NonZeroU128::new(1).unwrap()),
             revision: 1,
             title: "Initial".into(),
@@ -1027,6 +1068,8 @@ mod browser_serialization {
                 idempotency_key: "update".into(),
                 reason: "Selected".into(),
                 change: UpdateMemory {
+                    annotation: Default::default(),
+                    extension: Default::default(),
                     title: None,
                     body: None,
                     classification: Some(MemoryClass::Correction),

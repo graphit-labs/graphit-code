@@ -137,6 +137,8 @@ pub fn input(_key: &str) -> CreateMemory {
 }
 pub fn update(_key: &str, _revision: u64) -> UpdateMemory {
     UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: None,
         body: Some("topaz revised body".into()),
         classification: None,

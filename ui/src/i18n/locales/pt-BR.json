@@ -64,7 +64,27 @@
     "publication_source_not_found": "Estes arquivos não estão em .graphit/artifacts nesta versão do projeto.",
     "required_by_power": "Um power instalado ainda lista este artefato. Remova o power, ou atualize-o para uma versão sem ele, antes.",
     "required_by_broker": "O Broker exige este artefato em todos os projetos, então ele continua instalado.",
-    "unknown_provider": "Esse provedor não está configurado nesta máquina."
+    "unknown_provider": "Esse provedor não está configurado nesta máquina.",
+    "answer_not_found": "Esta Resposta não existe mais.",
+    "answer_changed": "Esta Resposta mudou desde que você a abriu. Leia de novo e tente outra vez.",
+    "quote_ambiguous": "Esse trecho aparece mais de uma vez. Selecione um trecho maior.",
+    "not_sharer": "Só quem compartilhou esta Resposta pode descompartilhá-la.",
+    "answer_conflict": "Outra Resposta já usa este id.",
+    "answer_limit": "A Resposta é grande demais.",
+    "answer_module_unavailable": "Respostas ainda não estão disponíveis para esta conta.",
+    "answer_busy": "O agente ainda está refinando esta Resposta. Espere ele terminar.",
+    "refine_conflict": "Este refinamento já foi iniciado com outras palavras.",
+    "refine_not_found": "Este refinamento terminou.",
+    "user_scope_unavailable": "Respostas pessoais não estão disponíveis aqui.",
+    "project_unavailable": "Escolha um projeto primeiro.",
+    "project_access_denied": "Você não tem acesso a este projeto.",
+    "text_required": "Digite algo para buscar.",
+    "invalid_since": "O início do período não é uma data válida.",
+    "invalid_until": "O fim do período não é uma data válida.",
+    "since_after_until": "O período começa depois de terminar.",
+    "invalid_limit": "Foram pedidos resultados demais.",
+    "search_unavailable": "A busca não está disponível agora.",
+    "invalid_output": "A resposta do agente não veio no formato esperado; nada mudou."
   },
   "nav": {
     "label": "Principal",
@@ -79,7 +99,9 @@
     "more": "Mais",
     "collapse": "Recolher menu",
     "expand": "Expandir menu",
-    "live": "Busca ao vivo"
+    "live": "Busca ao vivo",
+    "answers": "Respostas",
+    "search": "Busca"
   },
   "project": {
     "switch": "Projeto: {{name}}. Trocar de projeto",
@@ -146,7 +168,9 @@
     "hintOpen": "abrir",
     "hintClose": "fechar",
     "memories": "Memórias",
-    "docs": "Documentação"
+    "docs": "Documentação",
+    "answers": "Respostas",
+    "searchAll": "Buscar tudo por “{{query}}”"
   },
   "status": {
     "open": "Aberta",
@@ -1135,7 +1159,9 @@
       "deadline": "O agente demorou demais e foi interrompido.",
       "limit": "A resposta era longa demais para guardar.",
       "unavailable": "O CLI do agente não está mais disponível nesta máquina.",
-      "cancelled": "A busca foi interrompida."
+      "cancelled": "A busca foi interrompida.",
+      "answer_changed": "A Resposta mudou enquanto o agente trabalhava, e a mudança dele não se aplica mais.",
+      "invalid_output": "A resposta do agente não veio no formato esperado; nada mudou."
     },
     "gone": {
       "title": "Esta busca terminou",
@@ -1161,7 +1187,9 @@
       "references": "Seguiu as referências de",
       "projects": "Listou os projetos",
       "hub_search": "Buscou no Hub"
-    }
+    },
+    "savedAsAnswer": "Salva como Resposta",
+    "answerNotSaved": "Esta resposta não pôde ser salva como Resposta."
   },
   "agent": {
     "default": "Agente padrão",
@@ -1179,5 +1207,243 @@
     "opening": "Abrindo a página de entrada…",
     "none": "Nenhum Broker está configurado para este Graphit.",
     "failed": "A entrada não começou"
+  },
+  "answers": {
+    "title": "Respostas",
+    "about": "Explicações que vale a pena guardar. Cada resposta da Busca ao vivo fica salva aqui; refine uma selecionando um trecho e compartilhe as boas com o projeto.",
+    "back": "Respostas",
+    "scope": "De quem são as Respostas",
+    "tabs": {
+      "mine": "Minhas",
+      "shared": "Compartilhadas",
+      "document": "Documento",
+      "history_one": "Histórico ({{count}} revisão)",
+      "history_other": "Histórico ({{count}} revisões)"
+    },
+    "search": "Buscar Respostas",
+    "sharedIn": "Compartilhadas com todos que podem ler {{project}} ({{version}}).",
+    "listLabel": "Respostas",
+    "revisions_one": "{{count}} revisão",
+    "revisions_other": "{{count}} revisões",
+    "sharedBy": "Compartilhada por",
+    "updatedBy": "Atualizada por",
+    "view": "Resposta",
+    "scopeLabel": {
+      "user": "Só você",
+      "project": "Compartilhada com o projeto"
+    },
+    "empty": {
+      "filtered": "Nenhuma Resposta corresponde",
+      "user": {
+        "title": "Ainda não há Respostas",
+        "body": "Cada resposta da Busca ao vivo fica aqui, e os agentes salvam as explicações que você pede para guardar."
+      },
+      "project": {
+        "title": "Nada compartilhado ainda",
+        "body": "Compartilhe uma das suas Respostas para que todos que podem ler este projeto a vejam."
+      }
+    },
+    "origin": {
+      "live": "Busca ao vivo",
+      "agent": "Salva por {{agent}}",
+      "cli": "Linha de comando",
+      "ui": "Interface web"
+    },
+    "intent": {
+      "correct": "Corrigir",
+      "clarify": "Esclarecer",
+      "expand": "Expandir",
+      "ask": "Perguntar",
+      "edit": "Editar"
+    },
+    "selection": {
+      "label": "Refinar o trecho selecionado",
+      "hint": "Selecione um trecho para corrigir, esclarecer ou expandir, ou para perguntar sobre ele."
+    },
+    "thread": {
+      "title": "Conversa",
+      "question": "Pergunta",
+      "openLive": "Abrir a Busca ao vivo",
+      "madeRevision": "Salva como revisão {{revision}}.",
+      "shared": "Compartilhada com o projeto por",
+      "unshared": "Devolvida às Respostas pessoais por",
+      "noRefine": "Refinar precisa do seu agente padrão, que não pode rodar aqui."
+    },
+    "composer": {
+      "label": "Refinar esta Resposta",
+      "intent": "O que fazer",
+      "passage": "Trecho",
+      "dropPassage": "Refinar a Resposta inteira",
+      "whole": "Sobre a Resposta inteira. Selecione um trecho para trabalhar em parte dela.",
+      "instruction": "Instrução",
+      "hint": {
+        "correct": "O que está errado, e o que é certo?",
+        "clarify": "O que não está claro?",
+        "expand": "O que deve ser acrescentado?",
+        "ask": "Sua pergunta sobre ela"
+      },
+      "send": "Enviar",
+      "busy": "O agente está trabalhando…"
+    },
+    "refine": {
+      "working": "O agente está trabalhando nisso…",
+      "done": "Salva como revisão {{revision}}",
+      "failed": "A Resposta não foi alterada",
+      "gone": "Este refinamento não está mais sendo acompanhado. Recarregue para ver a Resposta.",
+      "errors": {
+        "answer_changed": "A Resposta mudou enquanto o agente trabalhava, e a mudança dele não se aplica mais. Leia de novo e tente outra vez.",
+        "invalid_output": "A resposta do agente não veio no formato esperado; nada mudou. Tente de novo.",
+        "native": "O agente falhou. Verifique se ele roda em um terminal e está com login.",
+        "deadline": "O agente demorou demais e foi interrompido.",
+        "unavailable": "O agente não está disponível.",
+        "cancelled": "O refinamento foi interrompido.",
+        "unknown": "O refinamento falhou."
+      }
+    },
+    "history": {
+      "title": "Revisões",
+      "none": "Nenhuma revisão.",
+      "revision": "Revisão {{revision}}",
+      "asked": "Pedido:",
+      "sameText": "O texto não mudou.",
+      "diff": "Mudanças no texto",
+      "added": "Adicionado",
+      "removed": "Removido",
+      "change": {
+        "created": "Criada",
+        "updated": "Referências alteradas",
+        "deleted": "Excluída",
+        "shared": "Compartilhada",
+        "unshared": "Descompartilhada"
+      }
+    },
+    "share": {
+      "action": "Compartilhar",
+      "title": "Compartilhar com o projeto?",
+      "impact": "Ela vai, com o histórico e a conversa, para {{project}} ({{version}}), onde todos que podem ler o projeto a veem. Ela sai das suas Respostas.",
+      "confirm": "Compartilhar",
+      "done": "Compartilhada com {{project}}",
+      "failed": "A Resposta não foi compartilhada"
+    },
+    "unshare": {
+      "action": "Descompartilhar",
+      "title": "Devolver às suas Respostas?",
+      "impact": "Ela sai de {{project}} ({{version}}) e volta às suas Respostas pessoais, com todas as revisões feitas enquanto estava compartilhada.",
+      "confirm": "Descompartilhar",
+      "done": "Devolvida às suas Respostas",
+      "failed": "A Resposta não foi descompartilhada"
+    },
+    "delete": {
+      "title": "Excluir esta Resposta?",
+      "impact": {
+        "user": "Ela some das suas Respostas. O histórico é mantido.",
+        "project": "Ela some para todos que podem ler este projeto. O histórico é mantido."
+      },
+      "confirm": "Excluir",
+      "done": "Resposta excluída",
+      "failed": "A Resposta não foi excluída"
+    },
+    "reload": "Ler de novo",
+    "gone": {
+      "title": "Esta Resposta não existe mais",
+      "body": "Ela pode ter sido excluída por um agente ou em outra janela.",
+      "shared": "Esta Resposta agora está compartilhada",
+      "sharedBody": "Ela foi movida para o projeto, com o histórico.",
+      "openShared": "Abrir a Resposta compartilhada",
+      "unshared": "Esta Resposta não está mais compartilhada",
+      "unsharedBody": "Ela voltou às Respostas pessoais de quem a compartilhou.",
+      "openUnshared": "Abrir nas suas Respostas"
+    }
+  },
+  "search": {
+    "title": "Busca",
+    "about": "Tudo o que o Graphit guarda, de uma vez: tarefas e sessões, memórias, Respostas, docs e código, deste projeto e seus.",
+    "label": "Buscar em tudo",
+    "placeholder": "Buscar tarefas, memórias, Respostas, docs e código…",
+    "kinds": "Tipos",
+    "kind": {
+      "task": "Tarefas",
+      "session": "Sessões",
+      "memory": "Memórias",
+      "answer": "Respostas",
+      "knowledge": "Docs",
+      "ast": "Código"
+    },
+    "scope": "De quem são os registros",
+    "scopes": {
+      "all": "Todos",
+      "project": "Este projeto",
+      "user": "Pessoais"
+    },
+    "period": "Período",
+    "spans": {
+      "any": "Qualquer data",
+      "7d": "Últimos 7 dias",
+      "30d": "Últimos 30 dias",
+      "90d": "Últimos 90 dias",
+      "365d": "Último ano",
+      "custom": "Entre datas…"
+    },
+    "since": "De",
+    "until": "Até",
+    "sort": "Ordem",
+    "sorts": {
+      "relevance": "Mais relevantes",
+      "recent": "Mais recentes",
+      "timeline": "Linha do tempo"
+    },
+    "bucket": "Agrupar por",
+    "periods": {
+      "auto": "Automático",
+      "day": "Dia",
+      "week": "Semana",
+      "month": "Mês"
+    },
+    "mode": "Correspondência",
+    "modes": {
+      "hybrid": "Palavras e significado",
+      "fts": "Palavras",
+      "semantic": "Significado"
+    },
+    "start": {
+      "title": "Busque em tudo de uma vez",
+      "body": "Digite algumas palavras. Filtre por tipo e período, ou veja os resultados numa linha do tempo."
+    },
+    "empty": {
+      "title": "Nada encontrado",
+      "body": "Tente outras palavras, mais tipos ou um período maior."
+    },
+    "results": "Resultados",
+    "personal": "Pessoal",
+    "sources": "Fontes",
+    "leg": {
+      "memory": {
+        "project": "Memórias",
+        "user": "Memórias pessoais"
+      },
+      "answer": {
+        "project": "Respostas compartilhadas",
+        "user": "Suas Respostas"
+      }
+    },
+    "status": {
+      "ok": "OK",
+      "degraded": "Só palavras",
+      "skipped": "Ignorada",
+      "failed": "Falhou"
+    },
+    "reasons": {
+      "permission": "sem acesso",
+      "disabled": "desligada",
+      "unavailable": "indisponível aqui",
+      "model_unavailable": "sem modelo de embeddings",
+      "deadline": "demorou demais"
+    },
+    "timeline": "Linha do tempo por {{period}}",
+    "timelineLabel": "Linha do tempo",
+    "byKind": "Resultados por tipo",
+    "bucketCount_one": "{{count}} resultado",
+    "bucketCount_other": "{{count}} resultados",
+    "undated": "Sem data (código)"
   }
 }

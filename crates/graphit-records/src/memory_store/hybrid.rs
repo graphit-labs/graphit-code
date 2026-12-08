@@ -11,12 +11,12 @@ use super::{
     lexical_search::{self, RankedLexicalMatch},
     native, nonblank,
 };
+use crate::corpus::Corpus;
 use graphit_auth::Principal;
-use graphit_core::{embedding_coverage::EmbeddingCoverage, file_io::SnapshotContext};
+use graphit_core::{embedding_coverage::EmbeddingCoverage, file_io::SnapshotContext, rank::rrf};
 use graphit_data::lance_branch_store::JsonFtsIndexState;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
     num::{NonZeroU64, NonZeroUsize},
     sync::Arc,
 };
@@ -31,6 +31,7 @@ pub struct MemoryHybridSearchOptions {
 /// Prepared literal input only; it contains neither authority nor a captured pin.
 #[derive(Debug)]
 pub struct MemoryHybridQuery {
+    corpus: Corpus,
     expanded: String,
     options: MemoryHybridSearchOptions,
 }
@@ -40,13 +41,26 @@ impl MemoryHybridQuery {
         options: MemoryHybridSearchOptions,
         limits: MemoryStoreReadLimits,
     ) -> Result<Self, MemoryStoreError> {
+        Self::new_in(Corpus::Memory, text, options, limits)
+    }
+    /// A query over `corpus`, whose lexical paths it expands.
+    pub fn new_in(
+        corpus: Corpus,
+        text: &str,
+        options: MemoryHybridSearchOptions,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<Self, MemoryStoreError> {
         if let Some(tag) = &options.filter.tag {
             nonblank(tag)?;
         }
         Ok(Self {
-            expanded: lexical_search::expand(text, limits.max_query_bytes.get())?,
+            corpus,
+            expanded: lexical_search::expand(corpus, text, limits.max_query_bytes.get())?,
             options,
         })
+    }
+    pub fn corpus(&self) -> Corpus {
+        self.corpus
     }
     pub(crate) fn into_parts(
         self,
@@ -104,45 +118,34 @@ pub(crate) struct Fused {
     pub(crate) semantic: Option<MemoryHybridSemanticMatch>,
     pub(crate) score: f64,
 }
-fn rank_score(index: usize) -> Result<f64, MemoryStoreError> {
-    let rank = index
-        .checked_add(1)
-        .ok_or(MemoryStoreError::Invalid("hybrid rank overflow"))?;
-    Ok(1.0 / (60.0 + rank as f64))
-}
+/// The shared reciprocal rank fusion (k = 60) of the lexical and semantic rankings.
 pub(crate) fn fuse(
     lexical: Vec<RankedLexicalMatch>,
     semantic: Vec<Score>,
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Vec<Fused>, MemoryStoreError> {
-    let mut union: HashMap<MemoryId, Fused> = HashMap::new();
-    for (rank, matched) in lexical.into_iter().enumerate() {
+    enum Match {
+        Lexical(MemoryHybridLexicalMatch),
+        Semantic(MemoryHybridSemanticMatch),
+    }
+    let mut lexical_list = Vec::with_capacity(lexical.len());
+    for matched in lexical {
         before()?;
-        let entry = union.entry(matched.id).or_insert(Fused {
-            id: matched.id,
-            lexical: None,
-            semantic: None,
-            score: 0.0,
-        });
-        if entry.lexical.is_none() {
-            entry.lexical = Some(MemoryHybridLexicalMatch {
+        lexical_list.push((
+            matched.id,
+            Match::Lexical(MemoryHybridLexicalMatch {
                 matched_revision: matched.matched_revision,
                 location: matched.location,
                 score: matched.score,
-            });
-            entry.score += rank_score(rank)?;
-        }
+            }),
+        ));
     }
-    for (rank, matched) in semantic.into_iter().enumerate() {
+    let mut semantic_list = Vec::with_capacity(semantic.len());
+    for matched in semantic {
         before()?;
-        let entry = union.entry(matched.id).or_insert(Fused {
-            id: matched.id,
-            lexical: None,
-            semantic: None,
-            score: 0.0,
-        });
-        if entry.semantic.is_none() {
-            entry.semantic = Some(MemoryHybridSemanticMatch {
+        semantic_list.push((
+            matched.id,
+            Match::Semantic(MemoryHybridSemanticMatch {
                 matched_revision: matched.revision,
                 location: if matched.current {
                     MemoryMatchLocation::Current
@@ -152,12 +155,24 @@ pub(crate) fn fuse(
                     }
                 },
                 distance: matched.distance,
-            });
-            entry.score += rank_score(rank)?;
-        }
+            }),
+        ));
     }
-    let mut ranked: Vec<_> = union.into_values().collect();
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    let ranked = rrf::fuse([lexical_list, semantic_list])
+        .into_iter()
+        .map(|mut fused| Fused {
+            id: fused.id,
+            lexical: match fused.take(0) {
+                Some(Match::Lexical(matched)) => Some(matched),
+                _ => None,
+            },
+            semantic: match fused.take(1) {
+                Some(Match::Semantic(matched)) => Some(matched),
+                _ => None,
+            },
+            score: fused.score,
+        })
+        .collect();
     before()?;
     Ok(ranked)
 }
@@ -170,7 +185,27 @@ impl NativeMemoryStore {
         query_vector: &[f32],
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryHybridSearchRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_hybrid_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query,
+            query_vector,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_hybrid_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query: MemoryHybridQuery,
+        query_vector: &[f32],
+        limits: MemoryStoreReadLimits,
+    ) -> Result<MemoryHybridSearchRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         query.check(limits)?;
         if query_vector.len() != identity.dimensions().get() as usize
             || query_vector.iter().any(|v| !v.is_finite())
@@ -178,7 +213,8 @@ impl NativeMemoryStore {
             return Err(MemoryStoreError::Invalid("Memory query vector"));
         }
         let super::MemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeMemoryStore::capture_embeddings(original, admission, identity, limits).await?
+            NativeMemoryStore::capture_embeddings_in(corpus, original, admission, identity, limits)
+                .await?
         else {
             return Ok(MemoryHybridSearchRead::NoCorpus);
         };
@@ -197,9 +233,30 @@ impl NativeMemoryStore {
         query_vector: &[f32],
         limits: MemoryStoreReadLimits,
     ) -> Result<(MemoryHybridSearchRead, EmbeddingCoverage), MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_hybrid_covered_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query,
+            query_vector,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_hybrid_covered_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query: MemoryHybridQuery,
+        query_vector: &[f32],
+        limits: MemoryStoreReadLimits,
+    ) -> Result<(MemoryHybridSearchRead, EmbeddingCoverage), MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         let super::MemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeMemoryStore::capture_embeddings(original, admission, identity, limits).await?
+            NativeMemoryStore::capture_embeddings_in(corpus, original, admission, identity, limits)
+                .await?
         else {
             return Ok((
                 MemoryHybridSearchRead::NoCorpus,
@@ -221,6 +278,9 @@ impl super::MemoryEmbeddingCorpus {
         query_vector: &[f32],
     ) -> Result<MemoryHybridSearchRead, MemoryStoreError> {
         self.check_read(original, admission)?;
+        if query.corpus != self.corpus() {
+            return Err(MemoryStoreError::Invalid("hybrid query corpus"));
+        }
         let limits = self.state.limits;
         let (expanded, options) = query.into_parts(limits)?;
         if query_vector.len() != self.state.identity.dimensions().get() as usize
@@ -246,6 +306,7 @@ impl super::MemoryEmbeddingCorpus {
                 .await?;
         let ranked = super::embeddings::query::rank_groups(
             &EmbeddingScan {
+                corpus: self.corpus(),
                 pin: &read.pin,
                 original,
                 owner: SourceOwner::Project(generation.project_id),
@@ -279,6 +340,7 @@ impl super::MemoryEmbeddingCorpus {
         for matched in fused.into_iter().take(options.top_k.get()) {
             before()?;
             let chain = history::chain(
+                self.corpus(),
                 &read.pin,
                 original,
                 matched.id,
@@ -380,6 +442,5 @@ mod tests {
             ties.iter().map(|r| r.id).collect::<Vec<_>>(),
             vec![id(1), id(3)]
         );
-        assert!(rank_score(usize::MAX).is_err());
     }
 }

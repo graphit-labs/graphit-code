@@ -61,7 +61,7 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     .unwrap() else {
         panic!("actual index publication");
     };
-    let capture = acquire(ctx.snapshot(), &write, false)
+    let capture = acquire(crate::corpus::Corpus::Memory, ctx.snapshot(), &write, false)
         .await
         .unwrap()
         .unwrap();
@@ -70,7 +70,7 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     let pending = capture
         .pin
         .prepare_merge(
-            vec![rows::batch(&failed, write_limits()).unwrap()],
+            vec![rows::batch(crate::corpus::Corpus::Memory, &failed, write_limits()).unwrap()],
             vec!["row_key".into()],
         )
         .await
@@ -79,7 +79,7 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
     capture
         .pin
         .prepare_merge(
-            vec![rows::batch(&foreign, write_limits()).unwrap()],
+            vec![rows::batch(crate::corpus::Corpus::Memory, &foreign, write_limits()).unwrap()],
             vec!["row_key".into()],
         )
         .await
@@ -88,7 +88,7 @@ async fn real_stale_sdk_delta_retains_cause_key_and_authorized_unresolved() {
         .await
         .unwrap();
     let before = || {
-        native::check_write(ctx.snapshot(), &write)?;
+        native::check_write(crate::corpus::Corpus::Memory, ctx.snapshot(), &write)?;
         ctx.snapshot().check()?;
         Ok(())
     };
@@ -153,7 +153,7 @@ async fn real_confirmed_delta_then_cancel_keeps_history_and_fresh_found_without_
     .unwrap() else {
         panic!("actual index publication");
     };
-    let capture = acquire(ctx.snapshot(), &write, false)
+    let capture = acquire(crate::corpus::Corpus::Memory, ctx.snapshot(), &write, false)
         .await
         .unwrap()
         .unwrap();
@@ -161,7 +161,7 @@ async fn real_confirmed_delta_then_cancel_keeps_history_and_fresh_found_without_
     let pending = capture
         .pin
         .prepare_merge(
-            vec![rows::batch(&confirmed, write_limits()).unwrap()],
+            vec![rows::batch(crate::corpus::Corpus::Memory, &confirmed, write_limits()).unwrap()],
             vec!["row_key".into()],
         )
         .await
@@ -174,7 +174,7 @@ async fn real_confirmed_delta_then_cancel_keeps_history_and_fresh_found_without_
         if checks.get() == 2 {
             cancel.cancel();
         }
-        native::check_write(ctx.snapshot(), &write)?;
+        native::check_write(crate::corpus::Corpus::Memory, ctx.snapshot(), &write)?;
         ctx.snapshot().check()?;
         Ok(())
     };
@@ -214,7 +214,7 @@ async fn old_heads_pin_stays_complete_after_other_actor_publication() {
         NativeMemoryStore::create(ctx.snapshot(), &write, authored("first"), write_limits())
             .await
             .unwrap();
-    let old = native::read_pin(ctx.snapshot(), &read)
+    let old = native::read_pin(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)
         .await
         .unwrap()
         .unwrap();
@@ -236,13 +236,19 @@ async fn old_heads_pin_stays_complete_after_other_actor_publication() {
     .unwrap();
     assert_ne!(first.updated_by, second.updated_by);
     let before = || {
-        native::check_read(ctx.snapshot(), &read)?;
+        native::check_read(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)?;
         ctx.snapshot().check()?;
         Ok(())
     };
-    let heads = read::collect_heads(&old.pin, ctx.snapshot(), head_limits(), before)
-        .await
-        .unwrap();
+    let heads = read::collect_heads(
+        crate::corpus::Corpus::Memory,
+        &old.pin,
+        ctx.snapshot(),
+        head_limits(),
+        before,
+    )
+    .await
+    .unwrap();
     assert_eq!(heads.len(), 1);
     assert_eq!(heads[0].id, first.id);
     let MemoryHeadRead::Published { generation, heads } =
@@ -268,7 +274,7 @@ async fn late_cancel_discards_partial_heads() {
                 .await
                 .unwrap();
         }
-        let capture = native::read_pin(ctx.snapshot(), &read)
+        let capture = native::read_pin(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)
             .await
             .unwrap()
             .unwrap();
@@ -280,14 +286,20 @@ async fn late_cancel_discards_partial_heads() {
             if checks.get() == 5 {
                 cancel.cancel();
             }
-            native::check_read(ctx.snapshot(), &read)?;
+            native::check_read(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)?;
             ctx.snapshot().check()?;
             Ok(())
         };
         assert!(
-            read::collect_heads(&capture.pin, ctx.snapshot(), limits, before)
-                .await
-                .is_err()
+            read::collect_heads(
+                crate::corpus::Corpus::Memory,
+                &capture.pin,
+                ctx.snapshot(),
+                limits,
+                before
+            )
+            .await
+            .is_err()
         );
         assert_eq!(checks.get(), 5);
     }
@@ -306,7 +318,7 @@ async fn embedding_stream_boundaries_recheck_cancel() {
                     .await
                     .unwrap();
             }
-            let capture = native::read_pin(ctx.snapshot(), &read)
+            let capture = native::read_pin(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)
                 .await
                 .unwrap()
                 .unwrap();
@@ -318,7 +330,7 @@ async fn embedding_stream_boundaries_recheck_cancel() {
                 if checks.get() == 5 {
                     cancel.cancel();
                 }
-                native::check_read(ctx.snapshot(), &read)?;
+                native::check_read(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)?;
                 ctx.snapshot().check()?;
                 Ok(())
             };
@@ -327,6 +339,7 @@ async fn embedding_stream_boundaries_recheck_cancel() {
             let result = if semantic {
                 crate::memory_store::embeddings::query::rank_groups(
                     &crate::memory_store::embeddings::query::EmbeddingScan {
+                        corpus: crate::corpus::Corpus::Memory,
                         pin: &capture.pin,
                         original: ctx.snapshot(),
                         owner,
@@ -348,6 +361,7 @@ async fn embedding_stream_boundaries_recheck_cancel() {
                 .map(|_| ())
             } else {
                 crate::memory_store::embeddings::capture::discover_ids(
+                    crate::corpus::Corpus::Memory,
                     &capture.pin,
                     ctx.snapshot(),
                     owner,
@@ -373,20 +387,30 @@ fn projected_schema_rejects_nullability_metadata_and_budget_overflow() {
         charge(&mut total, 1, usize::MAX, "overflow"),
         Err(MemoryStoreError::Limit("overflow"))
     ));
-    let mut fields = rows::head_schema()
+    let mut fields = rows::head_schema(crate::corpus::Corpus::Memory)
         .fields()
         .iter()
         .map(|f| f.as_ref().clone())
         .collect::<Vec<_>>();
     fields[0] = arrow_schema::Field::new("record_id", arrow_schema::DataType::Utf8, true);
-    let bad = arrow_array::RecordBatch::new_empty(Arc::new(
-        arrow_schema::Schema::new_with_metadata(fields, rows::head_schema().metadata().clone()),
-    ));
-    assert!(rows::validate_schema(&bad, &rows::head_schema()).is_err());
+    let bad =
+        arrow_array::RecordBatch::new_empty(Arc::new(arrow_schema::Schema::new_with_metadata(
+            fields,
+            rows::head_schema(crate::corpus::Corpus::Memory)
+                .metadata()
+                .clone(),
+        )));
+    assert!(
+        rows::validate_schema(&bad, &rows::head_schema(crate::corpus::Corpus::Memory,)).is_err()
+    );
     let bad = arrow_array::RecordBatch::new_empty(Arc::new(arrow_schema::Schema::new(
-        rows::head_schema().fields().clone(),
+        rows::head_schema(crate::corpus::Corpus::Memory)
+            .fields()
+            .clone(),
     )));
-    assert!(rows::validate_schema(&bad, &rows::head_schema()).is_err());
+    assert!(
+        rows::validate_schema(&bad, &rows::head_schema(crate::corpus::Corpus::Memory,)).is_err()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -410,7 +434,7 @@ async fn exact_authored_and_encoded_batch_limits_pass_and_first_excess_fails() {
         input_budget(ctx.snapshot(), &creation.input, input_bytes - 1),
         Err(MemoryStoreError::Limit(_))
     ));
-    let batch = rows::batch(&creation, write_limits()).unwrap();
+    let batch = rows::batch(crate::corpus::Corpus::Memory, &creation, write_limits()).unwrap();
     let maximum = (0..batch.num_rows())
         .map(|row| {
             batch
@@ -424,10 +448,10 @@ async fn exact_authored_and_encoded_batch_limits_pass_and_first_excess_fails() {
         .unwrap();
     let mut limits = write_limits();
     limits.max_row_bytes = NonZeroUsize::new(maximum).unwrap();
-    rows::batch(&creation, limits).unwrap();
+    rows::batch(crate::corpus::Corpus::Memory, &creation, limits).unwrap();
     limits.max_row_bytes = NonZeroUsize::new(maximum - 1).unwrap();
     assert!(matches!(
-        rows::batch(&creation, limits),
+        rows::batch(crate::corpus::Corpus::Memory, &creation, limits),
         Err(MemoryStoreError::Limit(_))
     ));
 }
@@ -446,7 +470,7 @@ async fn catalogue_pin_is_stable_and_late_request_cancellation_returns_no_prefix
     )
     .await
     .unwrap();
-    let old = native::read_pin(ctx.snapshot(), &read)
+    let old = native::read_pin(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)
         .await
         .unwrap()
         .unwrap();
@@ -460,12 +484,13 @@ async fn catalogue_pin_is_stable_and_late_request_cancellation_returns_no_prefix
     .unwrap();
     let project_id = native::project_id(read.project().unwrap().scope).unwrap();
     let before = || {
-        native::check_read(ctx.snapshot(), &read)?;
+        native::check_read(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)?;
         ctx.snapshot().check()?;
         Ok(())
     };
     assert_eq!(
         crate::memory_store::catalogue::collect(
+            crate::corpus::Corpus::Memory,
             &old.pin,
             ctx.snapshot(),
             project_id,
@@ -485,11 +510,12 @@ async fn catalogue_pin_is_stable_and_late_request_cancellation_returns_no_prefix
         if checks.get() == 5 {
             cancel.cancel();
         }
-        native::check_read(ctx.snapshot(), &read)?;
+        native::check_read(crate::corpus::Corpus::Memory, ctx.snapshot(), &read)?;
         ctx.snapshot().check()?;
         Ok(())
     };
     let result = crate::memory_store::catalogue::collect(
+        crate::corpus::Corpus::Memory,
         &old.pin,
         ctx.snapshot(),
         project_id,
@@ -520,6 +546,7 @@ fn mutation_event(
 ) -> MemoryRevision {
     let before = creation.memory.clone();
     let after = crate::memory_store::revision::derive(
+        crate::corpus::Corpus::Memory,
         original,
         creation.project_id,
         &before,
@@ -551,7 +578,7 @@ async fn actual_stale_revision_sdk_delta_preserves_recovery_key_and_current_chai
         .unwrap()
         .unwrap()
         .creation;
-    let capture = acquire(ctx.snapshot(), &write, false)
+    let capture = acquire(crate::corpus::Corpus::Memory, ctx.snapshot(), &write, false)
         .await
         .unwrap()
         .unwrap();
@@ -560,7 +587,15 @@ async fn actual_stale_revision_sdk_delta_preserves_recovery_key_and_current_chai
     let pending = capture
         .pin
         .prepare_merge(
-            vec![rows::mutation_batch(&creation, &failed, write_limits()).unwrap()],
+            vec![
+                rows::mutation_batch(
+                    crate::corpus::Corpus::Memory,
+                    &creation,
+                    &failed,
+                    write_limits(),
+                )
+                .unwrap(),
+            ],
             vec!["row_key".into()],
         )
         .await
@@ -569,7 +604,15 @@ async fn actual_stale_revision_sdk_delta_preserves_recovery_key_and_current_chai
     capture
         .pin
         .prepare_merge(
-            vec![rows::mutation_batch(&creation, &foreign, write_limits()).unwrap()],
+            vec![
+                rows::mutation_batch(
+                    crate::corpus::Corpus::Memory,
+                    &creation,
+                    &foreign,
+                    write_limits(),
+                )
+                .unwrap(),
+            ],
             vec!["row_key".into()],
         )
         .await
@@ -578,7 +621,7 @@ async fn actual_stale_revision_sdk_delta_preserves_recovery_key_and_current_chai
         .await
         .unwrap();
     let before = || {
-        native::check_write(ctx.snapshot(), &write)?;
+        native::check_write(crate::corpus::Corpus::Memory, ctx.snapshot(), &write)?;
         ctx.snapshot().check()?;
         Ok(())
     };
@@ -610,7 +653,7 @@ async fn confirmed_revision_then_cancel_keeps_event_and_fresh_reobservation_is_r
         .unwrap()
         .unwrap()
         .creation;
-    let capture = acquire(ctx.snapshot(), &write, false)
+    let capture = acquire(crate::corpus::Corpus::Memory, ctx.snapshot(), &write, false)
         .await
         .unwrap()
         .unwrap();
@@ -618,7 +661,15 @@ async fn confirmed_revision_then_cancel_keeps_event_and_fresh_reobservation_is_r
     let pending = capture
         .pin
         .prepare_merge(
-            vec![rows::mutation_batch(&creation, &event, write_limits()).unwrap()],
+            vec![
+                rows::mutation_batch(
+                    crate::corpus::Corpus::Memory,
+                    &creation,
+                    &event,
+                    write_limits(),
+                )
+                .unwrap(),
+            ],
             vec!["row_key".into()],
         )
         .await
@@ -630,7 +681,7 @@ async fn confirmed_revision_then_cancel_keeps_event_and_fresh_reobservation_is_r
         if checks.get() == 2 {
             cancel.cancel();
         }
-        native::check_write(ctx.snapshot(), &write)?;
+        native::check_write(crate::corpus::Corpus::Memory, ctx.snapshot(), &write)?;
         ctx.snapshot().check()?;
         Ok(())
     };
@@ -663,6 +714,7 @@ fn revision_patch_no_change_clock_and_overflow_are_explicit() {
     let id = MemoryId::new(NonZeroU128::new(1).unwrap());
     let project = "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap();
     let mut before = Memory {
+        extension: Default::default(),
         id,
         revision: 1,
         title: "Title".into(),
@@ -686,6 +738,7 @@ fn revision_patch_no_change_clock_and_overflow_are_explicit() {
     }
     assert!(matches!(
         crate::memory_store::revision::derive(
+            crate::corpus::Corpus::Memory,
             ctx.snapshot(),
             project,
             &before,
@@ -697,12 +750,28 @@ fn revision_patch_no_change_clock_and_overflow_are_explicit() {
     ));
     let op = mutation("revision", 1);
     assert!(matches!(
-        crate::memory_store::revision::derive(ctx.snapshot(), project, &before, &op, &actor, 9),
+        crate::memory_store::revision::derive(
+            crate::corpus::Corpus::Memory,
+            ctx.snapshot(),
+            project,
+            &before,
+            &op,
+            &actor,
+            9
+        ),
         Err(MemoryStoreError::Invalid("backward Memory clock"))
     ));
     before.revision = u64::MAX;
     assert!(matches!(
-        crate::memory_store::revision::derive(ctx.snapshot(), project, &before, &op, &actor, 10),
+        crate::memory_store::revision::derive(
+            crate::corpus::Corpus::Memory,
+            ctx.snapshot(),
+            project,
+            &before,
+            &op,
+            &actor,
+            10
+        ),
         Err(MemoryStoreError::Invalid("Memory revision overflow"))
     ));
     before.reference_generation = u64::MAX;
@@ -713,6 +782,7 @@ fn revision_patch_no_change_clock_and_overflow_are_explicit() {
     });
     assert!(matches!(
         crate::memory_store::revision::derive(
+            crate::corpus::Corpus::Memory,
             ctx.snapshot(),
             project,
             &before,

@@ -239,7 +239,7 @@ async fn sts(
     }
     let scope = input["scope"].as_str().expect("scoped STSv3 request");
     let module = input["module"].as_str().expect("physical STSv3 module");
-    assert!(matches!(module, "memory" | "task"));
+    assert!(matches!(module, "memory" | "task" | "answer"));
     let owner = if scope == "project" {
         "project_id"
     } else {
@@ -268,6 +268,8 @@ fn startup_with_remote(allow_remote: bool) -> StartupPolicy {
         Permission::CoordinateTask,
         Permission::Read(Module::Memory),
         Permission::WriteMemory,
+        Permission::Read(Module::Answer),
+        Permission::MutateModule(Module::Answer),
         Permission::ReadUser,
         Permission::MutateUser,
         Permission::ManageAuthProfiles,
@@ -596,7 +598,7 @@ impl Client {
             .projects
             .iter()
         {
-            for module in ["memory", "task"] {
+            for module in ["memory", "task", "answer"] {
                 assert!(
                     !paths
                         .project_runtime(*project_id, &[module, "index.lance"])
@@ -977,10 +979,10 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
         .unwrap();
     assert_eq!(found["native"]["state"], "published");
     assert_eq!(found["native"]["hits"][0]["current"]["id"], id);
-    assert_eq!(
-        b.index_memory(0, true, "project").await["lexical"]["state"],
-        "published"
-    );
+    let indexed = b.index_memory(0, true, "project").await;
+    assert_eq!(indexed["lexical"]["state"], "published");
+    // Answers are indexed too; this project has none yet.
+    assert_eq!(indexed["answers"]["lexical"]["state"], "no_corpus");
     assert_eq!(
         a.memory(
             "memory_search",
@@ -1109,9 +1111,17 @@ async fn independent_consumers_share_s3_revisions_sessions_history_and_versions(
         calls,
         "valid STS sessions must be reused"
     );
-    assert!(broker.state.requests.lock().unwrap().iter().all(
-        |v| v["scope"] == "project" && matches!(v["module"].as_str(), Some("memory" | "task"))
-    ));
+    // The explicit index also maintains the project's Answers (module on, writer holds it).
+    assert!(
+        broker
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|v| v["scope"] == "project"
+                && matches!(v["module"].as_str(), Some("memory" | "task" | "answer")))
+    );
     for client in [&a, &b, &restarted] {
         client.assert_no_local_tables();
         client.server.shutdown().await.unwrap();

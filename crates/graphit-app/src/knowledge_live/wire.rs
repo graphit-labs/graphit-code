@@ -60,6 +60,10 @@ pub enum FailureCode {
     CleanupIncomplete,
     Limit,
     Corrupt,
+    /// An Answer refinement: the Answer changed under it and the change no longer applies.
+    AnswerChanged,
+    /// An Answer refinement: the agent's output was not the requested blocks; nothing changed.
+    InvalidOutput,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +83,19 @@ pub struct KnownTerminal {
     pub joined: bool,
     pub clean: bool,
     pub persisted: bool,
+    /// The Answer a completed turn was saved as; recorded once with the terminal events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerLink>,
+}
+
+/// Where a completed turn's answer was saved: the caller's USER Answer and its revision, or
+/// `saved: false` when saving failed (the turn itself still succeeded).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerLink {
+    pub answer_id: Option<String>,
+    pub revision: Option<u64>,
+    pub saved: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +183,27 @@ pub enum EventData {
         joined: bool,
         clean: bool,
     },
+    /// The completed turn was saved as an Answer (`saved: false`: saving failed).
+    Answer {
+        answer_id: Option<String>,
+        revision: Option<u64>,
+        saved: bool,
+    },
+    /// An Answer refinement wrote `revision` of `answer_id`; `reply` is the agent's reply.
+    Refined {
+        answer_id: String,
+        revision: u64,
+        reply: String,
+    },
+}
+impl From<AnswerLink> for EventData {
+    fn from(link: AnswerLink) -> Self {
+        Self::Answer {
+            answer_id: link.answer_id,
+            revision: link.revision,
+            saved: link.saved,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

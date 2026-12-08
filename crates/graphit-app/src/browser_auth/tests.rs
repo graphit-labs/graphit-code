@@ -577,7 +577,7 @@ async fn project_access(
     assert_eq!(value.as_object().unwrap().len(), 3);
     assert!(matches!(
         value["module"].as_str(),
-        Some("task" | "memory" | "knowledge" | "ast" | "hub")
+        Some("task" | "memory" | "knowledge" | "ast" | "hub" | "answer")
     ));
     assert!(matches!(value["action"].as_str(), Some("read" | "write")));
     if s.hold_project.load(Ordering::Acquire) {
@@ -1061,6 +1061,9 @@ mod knowledge;
 
 #[cfg(target_os = "linux")]
 mod user_memory;
+
+#[cfg(target_os = "linux")]
+mod answer;
 
 #[cfg(target_os = "linux")]
 mod broker_mcp;

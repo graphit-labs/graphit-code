@@ -509,6 +509,7 @@ async fn replay_tail_fence_bounded_queue_and_unpersisted_terminal_are_independen
             joined: true,
             clean: true,
             persisted: false,
+            answer: None,
         };
         {
             let slot = live.slot(&access, &created.id).unwrap();
@@ -708,6 +709,7 @@ async fn fresh_mutation_reconciles_known_cancelled_turn_without_reviving_origina
             joined: true,
             clean: true,
             persisted: false,
+            answer: None,
         });
     }
     cancellation.cancel();

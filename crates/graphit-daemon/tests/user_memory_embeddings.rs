@@ -205,6 +205,7 @@ async fn actual_user_gemma_rpc_index_query_identity_and_partial_effects() {
     // The existing model consumer fixture derives an empty schema from the real
     // codec and actual model output. The probe is sliced away before SDK creation.
     let schema_memory = Memory {
+        extension: Default::default(),
         id: "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap(),
         revision: 1,
         title: "schema probe".into(),

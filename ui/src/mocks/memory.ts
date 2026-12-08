@@ -60,6 +60,11 @@ export function resetMemories() {
   db = seed()
 }
 
+/** A project's memories (by project id) or the personal ones (`user`), for the unified search mock. */
+export function memoryRecords(key: string): Memory[] {
+  return db[key] ?? []
+}
+
 type Input = { id?: string; text?: string; classification?: string; tag?: string; mandatory?: boolean; important?: boolean; filter?: Input } & Partial<Memory>
 
 function matches(m: Memory, filter: Input = {}) {

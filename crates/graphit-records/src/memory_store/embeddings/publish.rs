@@ -6,7 +6,7 @@ use super::{
     MemoryEmbeddingCorpus, SourceOwner, capture, encode_memory_embedding_row, metadata,
     prepare_memory_embedding_document, source_at, validate_source,
 };
-use crate::memory_store::lexical_search::HistoryView;
+use crate::{corpus::Corpus, memory_store::lexical_search::HistoryView};
 use arrow_array::{Float32Array, ListArray, RecordBatch};
 use futures::TryStreamExt;
 use graphit_auth::Principal;
@@ -70,7 +70,8 @@ impl NativeMemoryStore {
         batch: Vec<MemoryEmbeddingAttachment>,
         limits: MemoryStoreWriteLimits,
     ) -> Result<MemoryEmbeddingAttachOutcome, MemoryStoreError> {
-        native::check_write(original, admission)?;
+        let corpus = capture.corpus();
+        native::check_write(corpus, original, admission)?;
         original.check()?;
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
@@ -90,7 +91,7 @@ impl NativeMemoryStore {
         let mut grouped = BTreeMap::new();
         let mut unique = HashSet::new();
         for attachment in batch {
-            native::check_write(original, admission)?;
+            native::check_write(corpus, original, admission)?;
             let key = (attachment.memory_id, attachment.revision.get());
             if !unique.insert(key) {
                 return Err(MemoryStoreError::Invalid(
@@ -123,7 +124,7 @@ impl NativeMemoryStore {
                 .or_insert_with(Vec::new)
                 .push(attachment);
         }
-        let writer = write::acquire(original, admission, false)
+        let writer = write::acquire(corpus, original, admission, false)
             .await?
             .ok_or(MemoryStoreError::IncompleteCorpus)?;
         if writer.storage.corpus_key(writer.pin.corpus_uri())
@@ -138,13 +139,14 @@ impl NativeMemoryStore {
             ));
         }
         let before = || {
-            native::check_write(original, admission)?;
+            native::check_write(corpus, original, admission)?;
             original.check()?;
             Ok::<_, MemoryStoreError>(())
         };
         before()?;
         // Validate physical rows to EOF before preparing any publication.
         capture::discover_ids(
+            corpus,
             &writer.pin,
             original,
             SourceOwner::Project(project_id),
@@ -154,11 +156,20 @@ impl NativeMemoryStore {
         .await?;
         let mut updates = Vec::new();
         for (id, attachments) in grouped {
-            let chain = history::chain(&writer.pin, original, id, project_id, limits.read, &before)
-                .await?
-                .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
+            let chain = history::chain(
+                corpus,
+                &writer.pin,
+                original,
+                id,
+                project_id,
+                limits.read,
+                &before,
+            )
+            .await?
+            .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
             let existing = existing_rows(
                 &super::query::EmbeddingScan {
+                    corpus,
                     pin: &writer.pin,
                     original,
                     owner: SourceOwner::Project(project_id),
@@ -208,23 +219,33 @@ impl NativeMemoryStore {
         admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
-        native::check_write(original, admission)?;
+        Self::resolve_embeddings_in(Corpus::Memory, original, admission, key).await
+    }
+    pub(crate) async fn resolve_embeddings_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        key: &DeltaRecoveryKey,
+    ) -> Result<DeltaResolution, MemoryStoreError> {
+        native::check_write(corpus, original, admission)?;
         let project = admission.project()?;
         let branch = project.version.lance_branch();
         let physical = (!branch.is_empty()).then_some(branch.as_str());
         let selected = native::selection(
-            crate::memory_store::native::storage(admission).await?,
+            corpus,
+            native::storage(corpus, admission).await?,
             project.scope,
         )?;
         if key.corpus_uri() != selected.uri() || key.physical_branch() != physical {
             return Err(BranchError::RecoveryBinding.into());
         }
-        let Some(writer) = write::acquire_selected(original, admission, selected).await? else {
-            native::check_write(original, admission)?;
+        let Some(writer) = write::acquire_selected(corpus, original, admission, selected).await?
+        else {
+            native::check_write(corpus, original, admission)?;
             return Ok(DeltaResolution::Unresolved);
         };
         let before = || {
-            native::check_write(original, admission)?;
+            native::check_write(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         before()?;
@@ -267,14 +288,14 @@ pub(crate) async fn existing_rows(
             .map_err(StoreError::from)?;
         before()?;
         let Some(batch) = batch else { break };
-        rows::validate_schema(&batch, scan.owner.schema().as_ref())?;
+        rows::validate_schema(&batch, scan.owner.schema(scan.corpus).as_ref())?;
         for row in 0..batch.num_rows() {
             before()?;
 
             if !keys.insert(rows::text(&batch, 0, row)?.to_owned()) {
                 return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
             }
-            if scan.owner.decode(&batch, row, scan.original)?
+            if scan.owner.decode(scan.corpus, &batch, row, scan.original)?
                 || rows::text(&batch, 1, row)? != "embedding"
             {
                 continue;
@@ -326,7 +347,7 @@ mod tests {
             .join("index.lance")
             .to_string_lossy()
             .into_owned();
-        let schema = rows::schema();
+        let schema = rows::schema(Corpus::Memory);
         graphit_data::lance_module_store::LanceModuleStore::create(
             &uri,
             Arc::clone(&schema),
@@ -342,6 +363,7 @@ mod tests {
     fn row() -> RecordBatch {
         // Synthetic derived row: this fixture isolates the actual commit/result boundary.
         let memory = super::super::super::Memory {
+            extension: Default::default(),
             id: "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap(),
             revision: 1,
             title: "literal title".into(),

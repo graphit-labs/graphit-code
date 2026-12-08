@@ -50,6 +50,7 @@ pub enum ReferenceTargetKind {
     Session,
     Memory,
     Knowledge,
+    Answer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,6 +161,7 @@ fn project_reference<'text>(
         "session" => ReferenceTargetKind::Session,
         "memory" => ReferenceTargetKind::Memory,
         "knowledge" => ReferenceTargetKind::Knowledge,
+        "answer" => ReferenceTargetKind::Answer,
         _ => return Err(E::UnknownTargetType),
     };
     if candidate.id.is_empty() {

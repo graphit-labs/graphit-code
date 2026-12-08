@@ -32,6 +32,10 @@ pub(super) enum Operation {
     AstNeighborhood,
     GitStatus,
     GitDiff,
+    /// An Answer read: `{operation, input}` of the shared Answer executor.
+    Answer,
+    /// An Answer save or delete.
+    AnswerWrite,
 }
 impl Operation {
     pub fn hub(self) -> bool {
@@ -73,10 +77,13 @@ impl Operation {
                 | Self::KnowledgeLog
         )
     }
+    pub fn answer(self) -> bool {
+        matches!(self, Self::Answer | Self::AnswerWrite)
+    }
     pub fn write(self) -> bool {
         matches!(
             self,
-            Self::MemoryInsert | Self::MemoryUpdate | Self::MemoryDelete
+            Self::MemoryInsert | Self::MemoryUpdate | Self::MemoryDelete | Self::AnswerWrite
         )
     }
 }
@@ -328,6 +335,20 @@ pub(super) fn translate(
                     Operation::KnowledgeReferences
                 }
                 _ => return Err("invalid_kind"),
+            }
+        }
+        catalog::ANSWER_SEARCH
+        | catalog::ANSWER_GET
+        | catalog::ANSWER_SAVE
+        | catalog::ANSWER_DELETE => {
+            // `scope` was taken above: a role reads and writes its project's Answers only.
+            let (operation, _, input) = catalog::answer_input(entry.name, args, "project")?;
+            out.insert("operation".into(), operation.into());
+            out.insert("input".into(), input);
+            if matches!(entry.name, catalog::ANSWER_SAVE | catalog::ANSWER_DELETE) {
+                Operation::AnswerWrite
+            } else {
+                Operation::Answer
             }
         }
         catalog::MODULE_SKILL => {

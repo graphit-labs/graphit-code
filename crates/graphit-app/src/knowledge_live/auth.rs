@@ -62,6 +62,10 @@ impl<'a> Access<'a> {
     pub(crate) fn scope(&self) -> &PublicationScope {
         &self.scope
     }
+    /// The admitted caller, whose USER scope keeps the session's Answers.
+    pub(crate) fn principal(&self) -> &Principal {
+        &self.principal
+    }
     pub(crate) fn read(&self) -> io::Result<()> {
         self.original.check()?;
         if self.user {

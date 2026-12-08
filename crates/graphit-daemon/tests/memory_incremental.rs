@@ -161,6 +161,8 @@ async fn project_batches_are_searchable_before_completion_and_resume_without_rei
         .unwrap();
     assert_eq!(resumed, 1);
     let mut flags = UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: None,
         body: None,
         classification: None,
@@ -405,6 +407,8 @@ async fn project_query_keeps_its_snapshot_when_source_changes_during_inference()
                         write,
                         memory.id,
                         UpdateMemory {
+                            annotation: Default::default(),
+                            extension: Default::default(),
                             title: None,
                             body: Some("changed".into()),
                             classification: None,
@@ -494,6 +498,8 @@ async fn user_query_keeps_its_snapshot_when_source_changes_during_inference() {
                         write,
                         memory.id,
                         UpdateMemory {
+                            annotation: Default::default(),
+                            extension: Default::default(),
                             title: None,
                             body: Some("changed".into()),
                             classification: None,
@@ -537,4 +543,191 @@ async fn user_query_keeps_its_snapshot_when_source_changes_during_inference() {
         panic!("published")
     };
     assert_eq!(hits[0].current.revision, 2);
+}
+
+fn answer_identity() -> MemoryEmbeddingIdentity {
+    MemoryEmbeddingIdentity::new(
+        [17; 32],
+        NonZeroU32::new(2).unwrap(),
+        graphit_records::corpus::ANSWER_DOCUMENT_RECIPE.into(),
+    )
+    .unwrap()
+}
+fn new_answer(question: &str) -> graphit_records::answer_store::NewAnswer {
+    graphit_records::answer_store::NewAnswer {
+        question: question.into(),
+        document: format!("{question}: the answer"),
+        title: None,
+        origin: graphit_records::answer_store::model::AnswerOrigin::Cli,
+        references: None,
+    }
+}
+
+/// The identity's recipe picks the corpus: an Answer identity embeds Answers only, under the
+/// Answer write permission; a Memory identity never sees them.
+#[tokio::test]
+async fn project_answer_identity_indexes_only_answers_under_answer_writes() {
+    use graphit_records::answer_store::NativeAnswerStore;
+    let cancel = Cancellation::default();
+    let ctx = project::request(&cancel);
+    let f = project::Fixture::new(&ctx, "main");
+    let issuer = f.issuer();
+    let write = f.principal(&issuer);
+    NativeMemoryStore::create(
+        ctx.snapshot(),
+        &write,
+        CreateMemory {
+            title: "memory".into(),
+            body: "a memory document".into(),
+            attributes: graphit_records::memory_attributes::MemoryAttributes {
+                classification: graphit_records::memory_attributes::MemoryClass::Fact,
+                mandatory: false,
+                important: false,
+            },
+            tags: vec![],
+            references: None,
+        },
+        project::write_limits(),
+    )
+    .await
+    .unwrap();
+    let answer = NativeAnswerStore::create(
+        ctx.snapshot(),
+        &write,
+        new_answer("Which corpus?"),
+        project::write_limits(),
+    )
+    .await
+    .unwrap();
+    let batch = RpcLimits::new(131072, 8, 65536, 16).unwrap();
+    let index = |identity: MemoryEmbeddingIdentity, principal: graphit_auth::Principal| {
+        let ctx = &ctx;
+        async move {
+            let model =
+                MemoryEmbeddingModel::new(ctx.snapshot(), identity, Duration::from_secs(30))
+                    .unwrap();
+            let mut texts = Vec::new();
+            let result = model
+                .index(
+                    &principal,
+                    project::read_limits(),
+                    project::write_limits(),
+                    batch,
+                    |operation| {
+                        let count = operation.texts.len();
+                        texts.extend(operation.texts);
+                        async move { Ok::<_, io::Error>(vec![vec![1., 0.]; count]) }
+                    },
+                )
+                .await;
+            (result.map(|_| ()).map_err(|error| error.cause), texts)
+        }
+    };
+    let (result, texts) = index(answer_identity(), write.clone()).await;
+    result.unwrap();
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains("Which corpus?"));
+    let (result, texts) = index(identity(), write.clone()).await;
+    result.unwrap();
+    assert_eq!(texts.len(), 1);
+    assert!(!texts[0].contains("Which corpus?"));
+    let found = NativeAnswerStore::search_semantic(
+        ctx.snapshot(),
+        &write,
+        answer_identity(),
+        &[1., 0.],
+        NonZeroUsize::new(4).unwrap(),
+        project::read_limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].answer.id, answer.id);
+    // Memory writers without Answer writes cannot index Answers.
+    let memory_only = f.role(
+        &issuer,
+        graphit_hub::native::Role::Coordinator,
+        &[
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Memory),
+            graphit_auth::Permission::WriteMemory,
+            graphit_auth::Permission::Read(graphit_core::module_settings::Module::Answer),
+        ],
+    );
+    let (result, texts) = index(answer_identity(), memory_only).await;
+    assert!(matches!(
+        result,
+        Err(graphit_daemon::model_service::MemoryEmbeddingCause::Store(error))
+            if matches!(*error, MemoryStoreError::Auth(_))
+    ));
+    assert!(texts.is_empty());
+}
+
+#[tokio::test]
+async fn user_answer_identity_indexes_only_user_answers() {
+    use graphit_auth::Permission;
+    use graphit_core::module_settings::Module;
+    use graphit_records::answer_store::NativeUserAnswerStore;
+    let cancel = Cancellation::default();
+    let ctx = user::request(&cancel);
+    let f = user::Fixture::with_permissions(
+        &ctx,
+        &[
+            Permission::ReadUser,
+            Permission::Read(Module::Memory),
+            Permission::MutateUser,
+            Permission::WriteMemory,
+            Permission::Read(Module::Answer),
+            Permission::MutateModule(Module::Answer),
+        ],
+    )
+    .await;
+    let principal = f.incoming(&ctx).await;
+    NativeUserMemoryStore::create(
+        ctx.snapshot(),
+        &principal,
+        user::input("memory"),
+        user::write_limits(),
+    )
+    .await
+    .unwrap();
+    let answer = NativeUserAnswerStore::create(
+        ctx.snapshot(),
+        &principal,
+        new_answer("Private question"),
+        user::write_limits(),
+    )
+    .await
+    .unwrap();
+    let model =
+        MemoryEmbeddingModel::new(ctx.snapshot(), answer_identity(), Duration::from_secs(30))
+            .unwrap();
+    let mut texts = Vec::new();
+    model
+        .index_user(
+            &principal,
+            user::read_limits(),
+            user::write_limits(),
+            RpcLimits::new(131072, 8, 65536, 16).unwrap(),
+            |operation| {
+                let count = operation.texts.len();
+                texts.extend(operation.texts);
+                async move { Ok::<_, io::Error>(vec![vec![0., 1.]; count]) }
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(texts.len(), 1);
+    assert!(texts[0].contains("Private question"));
+    let found = NativeUserAnswerStore::search_semantic(
+        ctx.snapshot(),
+        &principal,
+        answer_identity(),
+        &[0., 1.],
+        NonZeroUsize::new(4).unwrap(),
+        user::read_limits(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.hits.len(), 1);
+    assert_eq!(found.hits[0].answer.id, answer.id);
 }

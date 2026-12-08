@@ -25,6 +25,10 @@ pub(crate) const PROJECTS: &str = "graphit_projects";
 pub(crate) const LIST: &str = "graphit_knowledge_list";
 pub(crate) const GET: &str = "graphit_knowledge_get";
 pub(crate) const SEARCH: &str = "graphit_knowledge_search";
+/// The one search over every source the run may read.
+pub(crate) const SEARCH_ALL: &str = "graphit_search";
+/// The asker's saved Answers, read-only.
+pub(crate) const ANSWERS: [&str; 2] = ["graphit_answer_search", "graphit_answer_get"];
 
 /// The Source resolver supplies this association from the selected installation.
 /// Both fields are data; every call authorizes its own reads.
@@ -57,12 +61,16 @@ pub(crate) enum Error {
     Read(reference_explorer::Failure),
     Knowledge(foreground_knowledge::Failure),
     Live(LiveError),
+    Answer(crate::foreground_answers::Failure),
     ContextChanged,
 }
 impl Error {
     pub(crate) fn response(&self) -> CallToolResult {
         let code = match self {
             Self::ContextChanged => "context_changed",
+            Self::Answer(failure) => {
+                return crate::mcp_output::typed_error(failure.body());
+            }
             Self::Read(error) => error.response().1,
             Self::Knowledge(error) => match error {
                 foreground_knowledge::Failure::Semantic(error) => {
@@ -311,18 +319,40 @@ pub(crate) async fn call(
     if serde_json::to_vec(&input)?.len() > context.resources.policy.content.max_input_bytes {
         return Err(invalid("invalid_arguments"));
     }
-    let Value::Object(mut args) = input else {
+    let Value::Object(args) = input else {
         return Err(invalid("invalid_arguments"));
     };
     let brand = graphit_core::brand::Brand::default();
-    crate::agent_catalog::find(&brand, crate::agent_catalog::Surface::Live, &call.name)
-        .ok_or_else(|| invalid("unknown_live_tool"))?
-        .check(&args)
-        .map_err(invalid)?;
+    let entry = crate::agent_catalog::find(&brand, crate::agent_catalog::Surface::Live, &call.name)
+        .ok_or_else(|| invalid("unknown_live_tool"))?;
+    entry.check(&args).map_err(invalid)?;
+    if entry.name == crate::agent_catalog::SEARCH {
+        return Box::pin(search(&context, &stored, args)).await;
+    }
+    call_entry(&context, &stored, entry, args).await
+}
+
+/// One catalogue call other than `search`, with arguments the entry accepted.
+async fn call_entry(
+    context: &CallContext<'_>,
+    stored: &ReadContextsSnapshot,
+    entry: &'static crate::agent_catalog::Entry,
+    mut args: Args,
+) -> Result<CallToolResult, Error> {
+    let brand = graphit_core::brand::Brand::default();
+    let name = brand
+        .mcp_tool_name(&[entry.name])
+        .map_err(|_| invalid("unknown_live_tool"))?;
     let project = text(&mut args, "project")?;
     // The session's selection already says where a context is published.
     args.remove("published");
-    if is_ast_tool(call.name.as_ref()) {
+    if matches!(
+        entry.name,
+        crate::agent_catalog::ANSWER_SEARCH | crate::agent_catalog::ANSWER_GET
+    ) {
+        return answer(context, stored, entry.name, args).await;
+    }
+    if is_ast_tool(&name) {
         let selection = match project {
             Some(project) => context.project(&project, "ast")?,
             None => match context.ast {
@@ -330,8 +360,8 @@ pub(crate) async fn call(
                 _ => return Err(invalid("project_required")),
             },
         };
-        let input = ast::legacy_input(call.name.as_ref(), selection, args)?;
-        let value = Box::pin(ast::read(&context, &stored, call.name.as_ref(), input)).await?;
+        let input = ast::legacy_input(&name, selection, args)?;
+        let value = Box::pin(ast::read(context, stored, &name, input)).await?;
         let current = context.check()?;
         if current.contexts != stored.contexts {
             return Err(Error::ContextChanged);
@@ -347,7 +377,7 @@ pub(crate) async fn call(
     let wanted = project
         .map(|project| context.project(&project, "knowledge"))
         .transpose()?;
-    let command = match call.name.as_ref() {
+    let command = match name.as_str() {
         PROJECTS => Command::Viewer,
         LIST => match text(&mut args, "view")?.as_deref() {
             None | Some("heads") => Command::Heads,
@@ -407,7 +437,7 @@ pub(crate) async fn call(
         original: context.original,
         access: context.access,
         live: context.live,
-        stored: &stored,
+        stored,
         model: context.model,
     };
     let default = crate::live_agent_contexts::project_selection(&context.session.project);
@@ -452,6 +482,127 @@ pub(crate) async fn call(
     Ok(crate::mcp_output::typed(value))
 }
 
+/// Answer reads for the signed-in user: private ones by default, or the session project's
+/// shared ones (`scope: project`), each admitted by the Broker per call.
+async fn answer(
+    context: &CallContext<'_>,
+    stored: &ReadContextsSnapshot,
+    name: &str,
+    args: Args,
+) -> Result<CallToolResult, Error> {
+    let (operation, scope, input) =
+        crate::agent_catalog::answer_input(name, args, "user").map_err(invalid)?;
+    let scope = if scope == "project" {
+        crate::foreground_answers::Scope::Project
+    } else {
+        crate::foreground_answers::Scope::User
+    };
+    let project = &context.session.project;
+    let selection = crate::task_server::request::Selection {
+        project_dir: None,
+        project_id: Some(
+            project
+                .project_id
+                .parse()
+                .map_err(|_| invalid("invalid_project"))?,
+        ),
+        project_version: Some(project.project_version.clone()),
+    };
+    let arguments = crate::task_server::request::Arguments {
+        selection,
+        input: Some(input),
+    };
+    let mut value = Box::pin(context.resources.server.broker_answer(
+        arguments,
+        operation,
+        scope,
+        context.principal,
+        context.backend,
+        context.original,
+    ))
+    .await
+    .map_err(Error::Answer)?;
+    let current = context.check()?;
+    if current.contexts != stored.contexts {
+        return Err(Error::ContextChanged);
+    }
+    crate::task_server::browser::codec::check_response(
+        &value,
+        context.resources.policy.content.max_output_bytes,
+    )?;
+    crate::agent_catalog::encode_cursors(&mut value);
+    Ok(crate::mcp_output::typed(value))
+}
+
+/// `search` for the Live run: the session project's Knowledge and selected code, and the
+/// asker's own and the project's shared Answers. Memory and Task are not Live tools, so those
+/// legs are reported as skipped.
+async fn search(
+    context: &CallContext<'_>,
+    stored: &ReadContextsSnapshot,
+    args: Args,
+) -> Result<CallToolResult, Error> {
+    use crate::unified_search::{self as unified, Caller, Leg};
+    use futures_util::future::BoxFuture;
+    struct LiveLegs<'a, 'b> {
+        context: &'a CallContext<'b>,
+        stored: &'a ReadContextsSnapshot,
+        ast: bool,
+    }
+    impl Caller for LiveLegs<'_, '_> {
+        fn skip(&self, leg: Leg) -> Option<&'static str> {
+            let entry = leg.entry();
+            let code = leg.kind == crate::agent_catalog::input::SearchKind::Ast;
+            (!entry.on(crate::agent_catalog::Surface::Live) || (code && !self.ast))
+                .then_some("unavailable")
+        }
+        fn version(&self) -> Option<String> {
+            Some(self.context.session.project.project_version.clone())
+        }
+        fn call(
+            &self,
+            entry: &'static crate::agent_catalog::Entry,
+            args: Args,
+        ) -> BoxFuture<'_, Result<Value, Value>> {
+            Box::pin(async move {
+                let result = match call_entry(self.context, self.stored, entry, args).await {
+                    Ok(result) => result,
+                    Err(error) => error.response(),
+                };
+                let value = result.structured_content.unwrap_or(Value::Null);
+                if result.is_error == Some(true) {
+                    Err(value)
+                } else {
+                    Ok(value)
+                }
+            })
+        }
+    }
+    let request = unified::Request::parse(&args, jiff::Timestamp::now()).map_err(invalid)?;
+    let legs = LiveLegs {
+        context,
+        stored,
+        ast: context.has_ast(stored)?,
+    };
+    let deadline = context
+        .original
+        .snapshot()
+        .required_deadline()
+        .map_err(|_| invalid("deadline"))?;
+    let value = unified::run(&legs, &request, deadline).await;
+    let current = context.check()?;
+    if current.contexts != stored.contexts {
+        return Err(Error::ContextChanged);
+    }
+    let bytes = crate::task_server::browser::codec::encode_response(
+        &value,
+        context.resources.policy.content.max_output_bytes,
+    )?;
+    Ok(crate::mcp_output::typed(serde_json::from_slice::<Value>(
+        &bytes,
+    )?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,12 +611,12 @@ mod tests {
     fn live_catalog_requires_exact_known_sets() {
         let base = catalog();
         let complete = potential_catalog();
-        assert_eq!(base.len(), 4);
-        assert_eq!(complete.len(), 8);
+        assert_eq!(base.len(), 7);
+        assert_eq!(complete.len(), 11);
         let names = |tools: &[Tool]| tools.iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
         let complete_names = names(&complete);
         assert!(catalog_from_names(complete_names.iter().rev().map(String::as_str)).is_some());
-        assert!(catalog_from_names(complete_names.iter().take(7).map(String::as_str)).is_none());
+        assert!(catalog_from_names(complete_names.iter().take(10).map(String::as_str)).is_none());
         let mut duplicate = names(&base);
         duplicate[3] = duplicate[0].clone();
         assert!(catalog_from_names(duplicate.iter().map(String::as_str)).is_none());

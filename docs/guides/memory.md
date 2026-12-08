@@ -52,7 +52,8 @@ graphit memory delete <id>
 
 `save` without `--id` creates a record; with `--id` it changes only the fields you pass. It prints
 `{id, revision}`. Search modes are `fts` (default), `semantic` and `hybrid`;
-`graphit memory index [--refresh]` rebuilds the search index if needed.
+`graphit memory index [--refresh]` rebuilds the search index if needed, and the Answers index too
+when the Answer module is enabled (reported under `answers`).
 
 ## In the web UI
 

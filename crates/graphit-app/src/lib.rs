@@ -1,4 +1,7 @@
 //! Public App producers; shared CLI routing belongs to the application owner.
+// Answer reads nest Lance (DataFusion) futures deeply enough that proving them `Send` in the
+// unit tests exceeds the default trait recursion limit, as the integration tests already do.
+#![recursion_limit = "256"]
 
 // Reclaim freed pages after background jobs, including native malloc/new users.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -7,6 +10,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 pub(crate) mod agent_catalog;
 mod agent_service;
+mod answer_refine;
 pub mod ast_export_entry;
 mod ast_parser_resources;
 mod ast_profile_loader;
@@ -25,6 +29,7 @@ pub mod daemon_launcher;
 mod embedding_metadata;
 pub mod embedding_service;
 mod feature_prompts;
+mod foreground_answers;
 mod foreground_ast_sources;
 mod foreground_dream;
 mod foreground_knowledge;
@@ -65,6 +70,7 @@ mod live_agent_contexts;
 mod live_agent_preparation;
 mod live_agent_read;
 mod live_agent_tools;
+mod live_answers;
 mod live_local;
 mod live_project_selections;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -73,6 +79,7 @@ pub mod local_model_downloads;
 pub mod managed_role_run;
 pub mod managed_roles;
 pub(crate) mod mcp_output;
+pub mod mcp_server;
 pub mod mcp_source;
 pub mod memory_index_entry;
 pub mod model_provision;
@@ -97,6 +104,7 @@ pub mod task_server;
 #[cfg(target_os = "linux")]
 pub mod tray_entry;
 pub mod ui_entry;
+mod unified_search;
 
 pub mod admin_auth;
 pub mod auth_active;

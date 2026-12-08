@@ -88,6 +88,20 @@ over HTTP, and `scripts/test-record-storage-s3.py` exercises Task/Memory on an S
 endpoint. They are not part of `cargo xtask tests`. The web UI is tested with Vitest and Testing
 Library against the mock API (`make ui-test`).
 
+`scripts/check-answers-broker.sh` checks Answers over Broker storage on one machine: MinIO (with
+STS) in a `gt-ans-minio` container, a real Broker (SQLite, project access, presence and a fake
+OpenAI-compatible embeddings upstream) and a daemon in Broker mode with web sign-in and
+`live_search`. Three people sign in through the Broker's login page: one saves a private Answer
+(rows land under `v1/installations/<installation>/users/<namespace>/corpora/answer`) and shares
+it (rows under `v1/projects/<project>/corpora/answer`, the private copy tombstoned), one with
+`answer:read` reads it and finds it with `/api/search`, one without is refused (and the search
+reports the Answer leg skipped for permission), and the sharer unshares it back. It removes what
+it created; `MINIO_IMAGE` reuses a local image with `minio` and `mc` instead of building one:
+
+```bash
+BROKER_BIN=…/graphit-broker GRAPHIT_BIN=target/debug/graphit scripts/check-answers-broker.sh
+```
+
 ## Updating generated files
 
 - MCP schemas: `GRAPHIT_UPDATE_MCP_SCHEMAS=1` with the

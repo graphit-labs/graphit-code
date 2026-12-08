@@ -65,8 +65,9 @@ backlinks.
 
 ## Git snapshots
 
-Task and project Memory follow the Git history of the checkout (`git_records.rs`,
-`graphit-data/src/lance_branch_store/git_refs.rs`, `graphit-app/src/git_records.rs`):
+Task, project Memory and shared (project) Answers follow the Git history of the checkout
+(`git_records.rs`, `graphit-data/src/lance_branch_store/git_refs.rs`,
+`graphit-app/src/git_records.rs`):
 
 | Git event | Effect |
 |---|---|
@@ -76,7 +77,11 @@ Task and project Memory follow the Git history of the checkout (`git_records.rs`
 | rewrite, reference-transaction | follow amended, rebased and new branches |
 
 Hooks are registered with `graphit git install` when Task or Memory is enabled; `graphit git
-snapshot|restore` run the same steps by hand. User memory is not versioned.
+snapshot|restore` run the same steps by hand. User memory and private Answers are not versioned.
+Answers take part only when the Answer module is enabled; a commit snapshotted before that has no
+Answer snapshot, so checking it out leaves the working Answers as they are, while uncommitted
+Answer edits block a destructive checkout like Memory edits. Whether a commit has a snapshot is
+decided by Task and Memory alone.
 
 ## Dream
 

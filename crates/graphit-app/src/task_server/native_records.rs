@@ -28,14 +28,33 @@ pub(crate) async fn http(
         #[serde(default)]
         selection: super::request::Selection,
         input: Value,
-        #[serde(default)]
-        scope: crate::memory_index_entry::Scope,
+        scope: Option<crate::memory_index_entry::Scope>,
     }
     let input: Input = match serde_json::from_slice(&body) {
         Ok(value) => value,
         Err(_) => return failure(StatusCode::BAD_REQUEST, "invalid_arguments"),
     };
-    if input.scope == crate::memory_index_entry::Scope::User
+    if operation.starts_with("answer_") {
+        // Answers default to the caller's private USER scope; a selection names the project
+        // to share into, read or write.
+        let scope = match input.scope {
+            Some(crate::memory_index_entry::Scope::Project) => {
+                crate::foreground_answers::Scope::Project
+            }
+            _ => crate::foreground_answers::Scope::User,
+        };
+        let arguments = Arguments {
+            selection: input.selection,
+            input: Some(input.input),
+        };
+        return answer(&server, &headers, credential, arguments, &operation, scope).await;
+    }
+    let input = Input {
+        scope: Some(input.scope.unwrap_or_default()),
+        ..input
+    };
+    let scope = input.scope.unwrap_or_default();
+    if scope == crate::memory_index_entry::Scope::User
         && (input.selection.project_dir.is_some()
             || input.selection.project_id.is_some()
             || input.selection.project_version.is_some())
@@ -45,7 +64,7 @@ pub(crate) async fn http(
             "user_scope_rejects_project_selection",
         );
     }
-    if input.scope == crate::memory_index_entry::Scope::User && !operation.starts_with("memory_") {
+    if scope == crate::memory_index_entry::Scope::User && !operation.starts_with("memory_") {
         return failure(StatusCode::BAD_REQUEST, "user_scope_requires_memory");
     }
     let Some(query) = query(&operation, input.input) else {
@@ -78,7 +97,7 @@ pub(crate) async fn http(
             input: Some(serde_json::to_value(parsed).expect("typed Memory query")),
         }
     };
-    let user = input.scope == crate::memory_index_entry::Scope::User;
+    let user = scope == crate::memory_index_entry::Scope::User;
     let cancel = Cancellation::default();
     struct Cancel(Cancellation);
     impl Drop for Cancel {
@@ -135,6 +154,137 @@ pub(crate) async fn http(
         });
     }
     // Preserve receipts for confirmed writes even when delivery is cancelled.
+    tokio::select! {
+        result=&mut receive=>return result.unwrap_or_else(|_|failure(StatusCode::INTERNAL_SERVER_ERROR,"native_job_failed")),
+        ()=server.0.stop.cancelled()=>{},
+        ()=tokio::time::sleep_until(deadline.into())=>{},
+    }
+    cancel.cancel();
+    receive
+        .await
+        .unwrap_or_else(|_| failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired"))
+}
+
+/// `graphit answer refine`: start (or rejoin, by `turn_id`) a refinement and wait for it up to
+/// half the request deadline. A refinement still running answers its status with
+/// `timed_out: true`; the CLI asks again with the same `turn_id` until it finishes.
+async fn refine(
+    server: &TaskServer,
+    mut arguments: Arguments,
+    scope: crate::foreground_answers::Scope,
+    caller: &Principal,
+    user: Option<Principal>,
+    original: &RequestContext<'_>,
+) -> Response {
+    if let Some(Value::Object(input)) = &mut arguments.input {
+        input.entry("scope").or_insert_with(|| json!(scope));
+    }
+    let job = match server.local_refine(arguments, caller, user, original).await {
+        Ok(job) => job,
+        Err(error) => return error.into_response(),
+    };
+    let until = Instant::now() + server.0.policy.timeout / 2;
+    let finished = tokio::select! {
+        finished = job.wait(until) => finished,
+        () = server.0.stop.cancelled() => false,
+    };
+    if !finished {
+        let mut status = job.status();
+        status["timed_out"] = json!(true);
+        return Json(status).into_response();
+    }
+    match job.failure() {
+        Some(failure) => failure.into_response(),
+        None => Json(job.status()).into_response(),
+    }
+}
+
+/// One Answer operation for a runtime or Local caller, run like the other native operations:
+/// on the server's job set, within the policy deadline, receipts kept after a cancelled
+/// delivery. The JSON delivery header marks a CLI caller; others are agents.
+async fn answer(
+    server: &TaskServer,
+    headers: &HeaderMap,
+    credential: Credential,
+    arguments: Arguments,
+    operation: &str,
+    scope: crate::foreground_answers::Scope,
+) -> Response {
+    use graphit_records::answer_store::model::AnswerOrigin;
+    let origin = if headers
+        .get(crate::mcp_output::JSON_HEADER)
+        .is_some_and(|value| value.as_bytes() == b"json")
+    {
+        AnswerOrigin::Cli
+    } else {
+        AnswerOrigin::Agent {
+            binding: server.0.policy.binding.as_str().to_owned(),
+            session_id: None,
+        }
+    };
+    let cancel = Cancellation::default();
+    struct Cancel(Cancellation);
+    impl Drop for Cancel {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+    let _guard = Cancel(cancel.clone());
+    let original_cancel = cancel.clone();
+    let owner = server.clone();
+    let operation = operation.to_owned();
+    let deadline = Instant::now() + server.0.policy.timeout;
+    let handle = Handle::current();
+    let (send, mut receive) = oneshot::channel();
+    {
+        let mut jobs = server.0.jobs.lock().await;
+        while let Some(result) = jobs.try_join_next() {
+            if result.is_err() {
+                return failure(StatusCode::INTERNAL_SERVER_ERROR, "native_job_failed");
+            }
+        }
+        jobs.spawn_blocking(move || {
+            let result = handle.block_on(async {
+                let Ok(original) =
+                    RequestContext::new(owner.0.policy.content, &original_cancel, deadline)
+                else {
+                    return failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired");
+                };
+                let issuer = owner.0.auth.issuer();
+                let Ok(caller) = credential.authenticate(issuer) else {
+                    return failure(StatusCode::FORBIDDEN, "authentication_or_permission_denied");
+                };
+                // A Broker-mode runtime reaches its USER scope as the verified Broker account.
+                let user = match crate::foreground_user_memory::native_verifier(
+                    issuer,
+                    &caller,
+                    owner.0.native_verifiers.as_deref(),
+                )
+                .await
+                {
+                    Ok(Some(verifier)) => issuer
+                        .authenticate_native(&caller, &verifier, &original)
+                        .await
+                        .ok(),
+                    Ok(None) => None,
+                    Err(_) => None,
+                };
+                if operation == "answer_refine" {
+                    return refine(&owner, arguments, scope, &caller, user, &original).await;
+                }
+                match owner
+                    .local_answer(
+                        arguments, &operation, scope, &caller, user, origin, &original,
+                    )
+                    .await
+                {
+                    Ok(value) => Json(value).into_response(),
+                    Err(error) => error.into_response(),
+                }
+            });
+            let _ = send.send(result);
+        });
+    }
     tokio::select! {
         result=&mut receive=>return result.unwrap_or_else(|_|failure(StatusCode::INTERNAL_SERVER_ERROR,"native_job_failed")),
         ()=server.0.stop.cancelled()=>{},

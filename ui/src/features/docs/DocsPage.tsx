@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { BookOpen, ChevronLeft, ChevronRight, FileText, MessageCircleQuestion, MousePointerClick, Search, SearchX } from 'lucide-react'
 import { useDocHeads, useDocPage, useDocSearch, useFeature } from '@/api/queries'
 import type { KnowledgeHead } from '@/api/schemas'
-import { Markdown } from '@/components/markdown'
+import { InlineMarkdown, Markdown } from '@/components/markdown'
 import { BackLink } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -115,7 +115,7 @@ function DocIndex({ selected, className }: { selected?: string; className?: stri
                     className="block px-4 py-3 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-accent-soft/60"
                   >
                     <span className="block font-medium">{hit.title}</span>
-                    {hit.preview && <span className="mt-0.5 line-clamp-2 text-sm text-fg-muted">{hit.preview.text}</span>}
+                    {hit.preview && <InlineMarkdown className="mt-0.5 line-clamp-2 text-sm text-fg-muted">{hit.preview.text}</InlineMarkdown>}
                   </Link>
                 </li>
               ))}

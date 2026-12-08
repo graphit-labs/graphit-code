@@ -1268,6 +1268,8 @@ async fn verify_hosted_record_references(probe: Option<std::path::PathBuf>) {
         MemorySeed::Update(
             created.id,
             UpdateMemory {
+                annotation: Default::default(),
+                extension: Default::default(),
                 title: Some("Revised foreground memory".into()),
                 body: Some("The revised body preserves creation and history.".into()),
                 classification: None,
@@ -1688,12 +1690,18 @@ async fn verify_hosted_record_references(probe: Option<std::path::PathBuf>) {
                 "project_task",
                 "project_memory",
                 "project_knowledge",
+                "project_answer",
                 "user_memory",
                 "imported_knowledge"
             ]
         );
         assert_eq!(all["incoming_complete"], false);
-        assert!(sources.iter().all(|s| s["native"] != json!("no_corpus")));
+        // No Answer was saved, and this Web user may not read its own Answers, so that source
+        // is left out instead of refusing the whole view.
+        assert!(
+            sources.iter().all(|s| (s["native"] == json!("no_corpus"))
+                == (s["source"]["kind"] == "project_answer"))
+        );
         let first = record_read(
             &client,
             &origin,

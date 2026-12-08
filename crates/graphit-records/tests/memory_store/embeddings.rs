@@ -16,6 +16,7 @@ fn identity(config: u8, dimensions: u32) -> MemoryEmbeddingIdentity {
 }
 fn source() -> Memory {
     Memory {
+        extension: Default::default(),
         id: "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap(),
         revision: 1,
         title: " título \n".into(),

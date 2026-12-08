@@ -13,6 +13,7 @@ pub enum TaskReferenceKind {
     Session,
     Memory,
     Knowledge,
+    Answer,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -118,6 +119,7 @@ pub(super) fn authored(
                         kernel::ReferenceTargetKind::Session => TaskReferenceKind::Session,
                         kernel::ReferenceTargetKind::Memory => TaskReferenceKind::Memory,
                         kernel::ReferenceTargetKind::Knowledge => TaskReferenceKind::Knowledge,
+                        kernel::ReferenceTargetKind::Answer => TaskReferenceKind::Answer,
                     },
                     scope: match r.scope {
                         kernel::LogicalScope::Project(id) => TaskReferenceScope::Project(id),
@@ -965,6 +967,7 @@ impl TaskReferenceTarget {
                     TaskReferenceKind::Session => "session",
                     TaskReferenceKind::Memory => "memory",
                     TaskReferenceKind::Knowledge => "knowledge",
+                    TaskReferenceKind::Answer => "answer",
                 },
                 id: &self.id,
                 scope: Some(scope),

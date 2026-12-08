@@ -154,6 +154,7 @@ pub async fn publish_native_documents_with_authored_references(
                             ReferenceTargetKind::Knowledge => {
                                 KnowledgeReferenceTargetKind::Knowledge
                             }
+                            ReferenceTargetKind::Answer => KnowledgeReferenceTargetKind::Answer,
                         },
                         scope: match r.scope {
                             LogicalScope::Project(id) => KnowledgeReferenceScope::Project(id),

@@ -230,7 +230,7 @@ async fn no_corpus_publication() {
     assert_eq!(
         log(&journal)
             .lines()
-            .filter(|line| *line == "live_mcp_four_tools_joined")
+            .filter(|line| *line == "live_mcp_tools_joined")
             .count(),
         1
     );

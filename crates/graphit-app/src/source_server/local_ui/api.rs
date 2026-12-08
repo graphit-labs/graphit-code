@@ -14,6 +14,12 @@ pub(super) fn capabilities(ui: &LocalUi, mode: &Mode) -> Value {
     // Live and Dream run the default agent; when it cannot, `agent` says why in words and
     // names the agents that can.
     let agent = ui.live.agent();
+    // Answers need the record service and the module; refining one also runs the default agent.
+    let answers = tasks.is_some()
+        && ui
+            .source
+            .module_enabled(graphit_core::module_settings::Module::Answer);
+    let answer_refine = answers && agent.available;
     json!({
         "mode": if local { "local" } else { "broker" },
         "agent": agent,
@@ -26,6 +32,8 @@ pub(super) fn capabilities(ui: &LocalUi, mode: &Mode) -> Value {
             "task_write": local && tasks.is_some(),
             "memory_write": tasks.is_some(),
             "semantic_search": semantic,
+            "answers": answers,
+            "answer_refine": answer_refine,
         },
     })
 }
@@ -142,7 +150,16 @@ pub(super) async fn with_actors(response: Response, ui: &LocalUi) -> Response {
     Json(value).into_response()
 }
 
-const ACTOR_FIELDS: [&str; 5] = ["owner", "actor", "created_by", "updated_by", "deleted_by"];
+const ACTOR_FIELDS: [&str; 7] = [
+    "owner",
+    "actor",
+    "created_by",
+    "updated_by",
+    "deleted_by",
+    // Answer revisions, thread entries and shares.
+    "by",
+    "shared_by",
+];
 
 pub(super) fn annotate_actors(value: &mut Value, known: &[(ulid::Ulid, graphit_auth::KnownActor)]) {
     fn collect(value: &Value, found: &mut std::collections::BTreeSet<String>) {

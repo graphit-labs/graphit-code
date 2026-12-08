@@ -192,6 +192,8 @@ fn permission_codes_stay_byte_compatible() {
             Permission::MutateModule(Module::Knowledge),
             32 + Module::Knowledge as u16,
         ),
+        (Permission::Read(Module::Answer), 12),
+        (Permission::MutateModule(Module::Answer), 44),
         (Permission::WriteMemory, 64),
         (Permission::WriteOwnTask, 65),
         (Permission::WriteFencedMemory, 66),
@@ -214,6 +216,45 @@ fn permission_codes_stay_byte_compatible() {
         assert_eq!(permission.code(), Ok(code));
     }
     assert!(Permission::MutateModule(Module::Memory).code().is_err());
+}
+
+#[test]
+fn permission_codes_are_unique() {
+    let fixed = [
+        Permission::WriteMemory,
+        Permission::WriteOwnTask,
+        Permission::WriteFencedMemory,
+        Permission::InspectGit,
+        Permission::CoordinateTask,
+        Permission::Delegate,
+        Permission::WriteTask,
+        Permission::ReadUser,
+        Permission::MutateUser,
+        Permission::Configure,
+        Permission::ManageAuthProfiles,
+        Permission::ManageAccessGrants,
+        Permission::ManageCache,
+        Permission::External(ExternalEffect::NativeLaunch),
+        Permission::External(ExternalEffect::HookExecution),
+        Permission::External(ExternalEffect::RemoteRequest),
+        Permission::External(ExternalEffect::PublishedFilesystem),
+    ];
+    let all = Module::ALL
+        .into_iter()
+        .flat_map(|m| [Permission::Read(m), Permission::MutateModule(m)])
+        .chain(fixed);
+    let mut seen = std::collections::HashMap::new();
+    for permission in all {
+        if let Ok(code) = permission.code() {
+            assert!(
+                seen.insert(code, permission).is_none(),
+                "{permission:?} reuses code {code}"
+            );
+        }
+    }
+    assert!(seen.contains_key(&12) && seen.contains_key(&44));
+    // Module codes stay inside their ranges.
+    assert!(Module::ALL.len() <= 32);
 }
 
 #[test]
@@ -244,6 +285,7 @@ fn broker_admissions_keep_only_the_approved_write() {
         Permission::WriteFencedMemory,
         Permission::MutateUser,
         Permission::MutateModule(Module::Knowledge),
+        Permission::MutateModule(Module::Answer),
     ];
     let mut base = vec![Permission::ReadUser, Permission::Read(Module::Memory)];
     base.extend(writes);
@@ -259,6 +301,10 @@ fn broker_admissions_keep_only_the_approved_write() {
     let write = principal.admitted(f.project(0), Permission::WriteMemory);
     assert!(write.has(Permission::WriteMemory));
     assert!(writes[1..].iter().all(|other| !write.has(*other)));
+
+    let answer = principal.admitted(f.project(0), Permission::MutateModule(Module::Answer));
+    assert!(answer.has(Permission::MutateModule(Module::Answer)));
+    assert!(writes[..4].iter().all(|other| !answer.has(*other)));
     // The unscoped principal keeps its own permissions.
     assert!(writes.iter().all(|write| principal.has(*write)));
 }
@@ -604,10 +650,8 @@ fn broker_sessions_use_their_broker_for_models_and_the_local_provider_is_gone() 
     ));
 }
 
-/// Under an active Broker provider every model call of the installation goes to the Broker.
-#[test]
-fn broker_provider_serves_installation_models_without_local_fallback() {
-    let f = fixture(&[]);
+/// An active Broker provider whose installation profile is signed in.
+fn signed_in_broker(f: &Fixture) {
     let expires_at = (SystemTime::now() + Duration::from_secs(3600))
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -644,6 +688,13 @@ fn broker_provider_serves_installation_models_without_local_fallback() {
             doc.activate("alice")
         })
         .unwrap();
+}
+
+/// Under an active Broker provider every model call of the installation goes to the Broker.
+#[test]
+fn broker_provider_serves_installation_models_without_local_fallback() {
+    let f = fixture(&[]);
+    signed_in_broker(&f);
     let installation = f.issuer.installation_principal();
     let embedding = f
         .issuer
@@ -671,5 +722,72 @@ fn broker_provider_serves_installation_models_without_local_fallback() {
             config.validate_ai_services().is_ok(),
             matches!(service, AiService::Disabled)
         );
+    }
+}
+
+/// Remote record storage is a remote request: the installation's own callers need the
+/// external permission (a role inherits its parent's); Broker users need only their bearer.
+#[test]
+fn remote_record_storage_requires_the_remote_request_permission() {
+    let remote = Permission::External(ExternalEffect::RemoteRequest);
+    for parent_remote in [true, false] {
+        let mut runtime = vec![
+            Permission::ManageAccessGrants,
+            Permission::Read(Module::Memory),
+        ];
+        if parent_remote {
+            runtime.push(remote);
+        }
+        let f = fixture(&runtime);
+        signed_in_broker(&f);
+        let owner = f.issuer.installation_principal();
+        let scout = f.tool_role(Role::Scout, &[Permission::Read(Module::Memory)]);
+        let issued = f
+            .issuer
+            .issue_role(
+                &owner,
+                &scout,
+                f.project(0),
+                &[Permission::Read(Module::Memory)],
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let role = f
+            .issuer
+            .verify_role(issued.bearer.expose_for_transport())
+            .unwrap();
+        for principal in [&owner, &role] {
+            let service = f.issuer.service(principal, ServicePurpose::RecordStorage);
+            if parent_remote {
+                assert_eq!(service.unwrap().mode(), ServiceMode::BrokerNative);
+            } else {
+                assert!(matches!(
+                    service,
+                    Err(ServiceUseError::Auth(AuthError::Denied))
+                ));
+            }
+        }
+        // The role still cannot be granted the effect itself.
+        assert!(
+            f.issuer
+                .issue_role(
+                    &owner,
+                    &scout,
+                    f.project(0),
+                    &[remote],
+                    Duration::from_secs(60)
+                )
+                .is_err()
+        );
+        for web in [true, false] {
+            let session = broker_session(&f, web);
+            assert_eq!(
+                f.issuer
+                    .service(&session, ServicePurpose::RecordStorage)
+                    .unwrap()
+                    .mode(),
+                ServiceMode::BrokerIncoming
+            );
+        }
     }
 }

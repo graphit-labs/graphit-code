@@ -474,6 +474,8 @@ async fn web_live_create_prepare_run_retry_busy_load_cancel_and_logout() {
             Permission::MutateUser,
             Permission::Read(Module::Knowledge),
             Permission::MutateModule(Module::Knowledge),
+            Permission::Read(Module::Answer),
+            Permission::MutateModule(Module::Answer),
         ]),
         true,
     );
@@ -560,7 +562,7 @@ async fn web_live_create_prepare_run_retry_busy_load_cancel_and_logout() {
     assert_eq!(
         log(&journal)
             .lines()
-            .filter(|line| *line == "live_mcp_four_tools_joined")
+            .filter(|line| *line == "live_mcp_tools_joined")
             .count(),
         1
     );
@@ -610,6 +612,17 @@ async fn web_live_create_prepare_run_retry_busy_load_cancel_and_logout() {
     assert_eq!(done["data"]["outcome"], "completed");
     assert_eq!(done["data"]["joined"], true);
     assert_eq!(done["data"]["clean"], true);
+    // The completed turn is the Web user's Answer, linked once in the journal.
+    let linked: Vec<_> = completed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["data"]["type"] == "answer")
+        .collect();
+    assert_eq!(linked.len(), 1, "{completed}");
+    assert_eq!(linked[0]["turn_id"], "http-live");
+    assert_eq!(linked[0]["data"]["saved"], true, "{completed}");
+    assert_eq!(linked[0]["data"]["revision"], 1);
     let next = json!({"turn_id":"http-second","text":PROMPT});
     assert_eq!(
         request(
@@ -1125,7 +1138,7 @@ async fn installed_reader_keeps_display_updates_and_rejects_changed_source() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn web_live_ast_catalog_prepare_ready_send_uses_actual_main_mcp_eight_tools() {
+async fn web_live_ast_catalog_prepare_ready_send_uses_actual_main_mcp_ast_tools() {
     let (issuer, first) = Fixture::start_issuer().await;
     let (_storage, foreground, tasks, sources, raw, selected) =
         crate::foreground_source::foreground_memory_jobs_tests::live_ast_search_fixture(
@@ -1349,7 +1362,7 @@ async fn web_live_ast_catalog_prepare_ready_send_uses_actual_main_mcp_eight_tool
     assert_eq!(
         observed
             .lines()
-            .filter(|line| *line == "live_mcp_eight_tools_joined")
+            .filter(|line| *line == "live_mcp_ast_tools_joined")
             .count(),
         1
     );

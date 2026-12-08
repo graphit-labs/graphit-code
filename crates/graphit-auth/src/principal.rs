@@ -239,11 +239,12 @@ impl Principal {
     /// A Broker project admission for `need`: this principal in `project`, granted `need`,
     /// without the base write permissions the Broker did not approve for this project.
     pub(crate) fn admitted(&self, project: ProjectSelection<'_>, need: Permission) -> Self {
-        const WRITES: [Permission; 4] = [
+        const WRITES: [Permission; 5] = [
             Permission::WriteMemory,
             Permission::WriteFencedMemory,
             Permission::MutateUser,
             Permission::MutateModule(Module::Knowledge),
+            Permission::MutateModule(Module::Answer),
         ];
         let mut principal = self.in_project(project);
         principal

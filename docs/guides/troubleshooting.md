@@ -1,6 +1,6 @@
 ---
 title: "Troubleshooting"
-description: "Fixes for common installation, daemon, agent, indexing, search, sign-in and Git hook problems."
+description: "Fixes for common installation, daemon, agent, indexing, search, sign-in, MCP server artifact and Git hook problems."
 ---
 
 # Troubleshooting
@@ -82,6 +82,17 @@ are used.
 | A project is denied | Your Broker account lacks access to it; ask the Broker admin. |
 | Permission change not visible | Tokens are valid until they expire; wait or sign in again. |
 | S3 errors | Check the provider (`graphit provider show`), credentials and bucket access. |
+
+## MCP server artifacts
+
+| Problem | Fix |
+|---|---|
+| `uv is not on PATH` (code `uv_missing`) | Server artifacts run through [uv](https://docs.astral.sh/uv/getting-started/installation/). Install it (`curl -LsSf https://astral.sh/uv/install.sh \| sh`, `winget install --id=astral-sh.uv` or `brew install uv`) where the daemon and the agent can find it on `PATH`, then retry. Nothing was installed. |
+| Install or update fails in `uv sync … --locked --no-build` | The lock does not match `server.py`, a package has no wheel for this machine, or PyPI was unreachable. Nothing changed: the old release (if any) stays. Fix the artifact (`uv lock --script server.py`, wheels only) and publish a new version, or retry once the network is back. |
+| Publish refuses the server | The error names the check: a missing or stale lock (`uv lock --script server.py`), another file in the folder, no docstring or PEP 723 block, a server that exits or does not answer `initialize`/`tools/list` within a minute (its stderr is quoted), or one that lists no tools. |
+| `not publishable: no agent of this project runs it` | Run `graphit mcp add <name>`, then publish. |
+| Entries for one name differ between agents | Make every agent's entry exactly `graphit mcp run <name>` (no extra arguments or environment), or rename the other server. |
+| The agent cannot start the server | `graphit mcp run <name>` needs the folder in `.graphit/mcp/<name>` or `~/.graphit/mcp/<name>`; the first run without an environment syncs it, which needs the network once. |
 
 ## Git hooks
 

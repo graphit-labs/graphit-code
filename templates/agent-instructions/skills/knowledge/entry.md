@@ -12,6 +12,7 @@ Find the pages that cover the question, read them, and check what they say again
 
 | Need | Tool |
 | --- | --- |
+| Find pages together with the code, memories and tasks on the topic | `{{ mcp_tool_search }}` |
 | Find pages by topic (`mode`: fts, semantic or hybrid) | `{{ mcp_tool_knowledge_search }}` |
 | Read a page by `slug`, or by its source `path`; `lines` limits the range | `{{ mcp_tool_knowledge_get }}` |
 | List pages (`view: heads`), lint findings (`lint`) or recent syncs (`log`) | `{{ mcp_tool_knowledge_list }}` |

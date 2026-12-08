@@ -3,6 +3,7 @@ use super::*;
 mod content_selection;
 pub(super) mod lifecycle;
 mod listing;
+mod mcp_server;
 pub(super) mod power;
 pub(super) mod required;
 mod templates;
@@ -644,6 +645,20 @@ async fn install_one(
         return Err(io::ErrorKind::NotFound.into());
     }
     if input.global {
+        // A server MCP's folder is synced before its record, outside the registry lock; a
+        // content read only caches it.
+        if !matches!(operation, Operation::RemoteContent(_)) {
+            mcp_server::install_global(
+                state,
+                &source,
+                previous
+                    .as_ref()
+                    .map(|old| old.original_source.directory().as_path()),
+                request,
+                outcome,
+            )?;
+        }
+        before()?;
         let mut writer = registry.writer(
             request
                 .snapshot()
@@ -735,6 +750,7 @@ async fn install_one(
         owner,
         request,
         &before,
+        outcome,
     );
     match result {
         Ok(publication) => {
@@ -791,6 +807,7 @@ pub(super) fn publish(
     owner: Option<Owner>,
     request: &RequestContext<'_>,
     check: &dyn Fn() -> io::Result<()>,
+    effects: &mut Value,
 ) -> io::Result<PublicationOutcome> {
     let (display, expected) = metadata;
     check()?;
@@ -880,6 +897,47 @@ pub(super) fn publish(
         Ok(writer)
     };
 
+    if source.artifact_type() == ArtifactType::Mcp {
+        // The record's conflicts are checked before the folder is touched.
+        let previous = {
+            let writer = writer()?;
+            let target = InstallationTarget::for_artifact(binding, source.artifact_type());
+            writer
+                .snapshot()
+                .get_for_consumer(
+                    &graphit_hub::registry::consumer_for_artifact(
+                        writer.consumer().clone(),
+                        source.artifact_type(),
+                    ),
+                    source.artifact_type(),
+                    source.id().as_str(),
+                )
+                .and_then(|artifact| {
+                    artifact
+                        .installations
+                        .iter()
+                        .find(|entry| entry.target == target)
+                })
+                .map(|old| old.original_source.directory().as_path().to_owned())
+        };
+        let record = || -> io::Result<PublicationOutcome> {
+            let mut writer = writer()?;
+            check()?;
+            writer
+                .publish_mcp_server(projection(), display)
+                .map_err(|error| publication_failure(*error))
+        };
+        return mcp_server::install(
+            state,
+            &input,
+            source,
+            coordinator,
+            previous.as_deref(),
+            (request, check),
+            &record,
+            effects,
+        );
+    }
     if matches!(
         source.artifact_type(),
         ArtifactType::Command | ArtifactType::Workflow
@@ -1148,12 +1206,17 @@ fn failure(code: &str) -> CallToolResult {
     crate::mcp_output::typed_error(json!({"status":"error","code":code}))
 }
 fn operation_failure(error: io::Error) -> CallToolResult {
+    let mut result = coded_failure(&error);
+    crate::mcp_server::annotate(&mut result, &error);
+    result
+}
+fn coded_failure(error: &io::Error) -> CallToolResult {
     let local = error
         .get_ref()
         .and_then(|cause| cause.downcast_ref::<FileEffectFailure>())
         .is_some_and(|effect| effect.outcome["source"] == "local");
-    let refusal = refusal_code(&error);
-    let unknown = crate::remote_file_install::find_unknown_provider(&error);
+    let refusal = refusal_code(error);
+    let unknown = crate::remote_file_install::find_unknown_provider(error);
     let code = match error.kind() {
         _ if unknown.is_some() => "unknown_provider",
         io::ErrorKind::PermissionDenied if refusal.is_some() => refusal.unwrap_or_default(),

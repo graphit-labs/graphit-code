@@ -63,6 +63,7 @@ fn input(scope: &UserMemoryScopeId) -> CreateMemory {
 }
 fn memory(input: &CreateMemory) -> Memory {
     Memory {
+        extension: Default::default(),
         id: MemoryId::new(NonZeroU128::new(1).unwrap()),
         revision: 1,
         title: input.title.clone(),
@@ -83,6 +84,8 @@ fn update(body: Option<&str>, refs: Option<Vec<MemoryReference>>) -> MemoryMutat
         idempotency_key: "update".into(),
         reason: " Literal reason ".into(),
         change: UpdateMemory {
+            annotation: Default::default(),
+            extension: Default::default(),
             title: None,
             body: body.map(str::to_owned),
             classification: None,
@@ -106,7 +109,13 @@ fn pure_user_creation_and_snapshot_preserve_literal_references_and_duplicates() 
     assert_eq!(refs[0], refs[1]);
     assert_eq!(refs[0].id, " opaque memory ");
     assert_eq!(refs[0].relation, " literal ");
-    rows::valid_memory_in_scope(request.snapshot(), scope, &memory(&input)).unwrap();
+    rows::valid_memory_in_scope(
+        crate::corpus::Corpus::Memory,
+        request.snapshot(),
+        scope,
+        &memory(&input),
+    )
+    .unwrap();
     let mut absent = input.clone();
     absent.references = None;
     assert!(
@@ -131,8 +140,16 @@ fn pure_user_mutations_preserve_domain_revision_and_independent_reference_genera
     let scope = LogicalScope::User(scope_id.as_str());
     let before = memory(&input(&scope_id));
     let body_change = update(Some("Changed body"), None);
-    revision::validate_in_scope(request.snapshot(), scope, &body_change, 1024).unwrap();
+    revision::validate_in_scope(
+        crate::corpus::Corpus::Memory,
+        request.snapshot(),
+        scope,
+        &body_change,
+        1024,
+    )
+    .unwrap();
     let after = revision::derive_in_scope(
+        crate::corpus::Corpus::Memory,
         request.snapshot(),
         scope,
         &before,
@@ -146,6 +163,7 @@ fn pure_user_mutations_preserve_domain_revision_and_independent_reference_genera
     assert_eq!(after.attributes, before.attributes);
     assert_eq!(before.body, " Body ");
     let cleared = revision::derive_in_scope(
+        crate::corpus::Corpus::Memory,
         request.snapshot(),
         scope,
         &before,
@@ -162,6 +180,7 @@ fn pure_user_mutations_preserve_domain_revision_and_independent_reference_genera
         reason: "promote".into(),
     };
     let promoted = revision::derive_in_scope(
+        crate::corpus::Corpus::Memory,
         request.snapshot(),
         scope,
         &before,
@@ -174,6 +193,7 @@ fn pure_user_mutations_preserve_domain_revision_and_independent_reference_genera
     assert_eq!(promoted.reference_generation, 1);
     assert!(matches!(
         revision::derive_in_scope(
+            crate::corpus::Corpus::Memory,
             request.snapshot(),
             scope,
             &promoted,
@@ -184,6 +204,7 @@ fn pure_user_mutations_preserve_domain_revision_and_independent_reference_genera
         Err(MemoryStoreError::NoChange)
     ));
     let deleted = revision::derive_in_scope(
+        crate::corpus::Corpus::Memory,
         request.snapshot(),
         scope,
         &before,
@@ -201,6 +222,7 @@ fn pure_user_mutations_preserve_domain_revision_and_independent_reference_genera
     assert_eq!(deleted.attributes, before.attributes);
     assert!(matches!(
         revision::derive_in_scope(
+            crate::corpus::Corpus::Memory,
             request.snapshot(),
             scope,
             &before,
@@ -222,7 +244,13 @@ fn pure_user_scope_preserves_original_errors_and_rejects_invalid_input_before_de
     input.references.as_mut().unwrap()[0].context = Some("invalid memory context".into());
     assert!(write::validate_input_in_scope(request.snapshot(), scope, &input).is_err());
     assert!(matches!(
-        revision::validate_in_scope(request.snapshot(), scope, &update(Some("changed"), None), 1,),
+        revision::validate_in_scope(
+            crate::corpus::Corpus::Memory,
+            request.snapshot(),
+            scope,
+            &update(Some("changed"), None),
+            1,
+        ),
         Err(MemoryStoreError::Limit("mutation input bytes"))
     ));
     cancel.cancel();
@@ -232,6 +260,7 @@ fn pure_user_scope_preserves_original_errors_and_rejects_invalid_input_before_de
     ));
     assert!(matches!(
         revision::validate_in_scope(
+            crate::corpus::Corpus::Memory,
             request.snapshot(),
             scope,
             &update(Some("changed"), None),

@@ -26,6 +26,6 @@ pub(crate) use read_contexts::{ReadContext, ReadContexts, ReadContextsSnapshot};
 pub(crate) use service::{HistoryLimits, LiveError, LiveSessionService, generation, timestamp};
 pub(crate) use tail::{TailDelivery, TailMessage};
 pub use wire::{
-    ArtifactSelection, CreateRequest, Event, EventData, FailureCode, KnownTerminal,
+    AnswerLink, ArtifactSelection, CreateRequest, Event, EventData, FailureCode, KnownTerminal,
     ProjectSelection, Replay, ReplayCursor, SendRequest, Session, SessionState, TurnOutcome,
 };

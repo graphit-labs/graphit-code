@@ -17,10 +17,11 @@ pub enum Module {
     Agent,
     Dream,
     DaemonUi,
+    Answer,
 }
 
 impl Module {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Task,
         Self::Memory,
         Self::Ast,
@@ -33,6 +34,7 @@ impl Module {
         Self::Agent,
         Self::Dream,
         Self::DaemonUi,
+        Self::Answer,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -49,6 +51,7 @@ impl Module {
             Self::Agent => "agent",
             Self::Dream => "dream",
             Self::DaemonUi => "daemon_ui",
+            Self::Answer => "answer",
         }
     }
 

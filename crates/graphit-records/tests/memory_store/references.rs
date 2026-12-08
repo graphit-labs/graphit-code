@@ -43,6 +43,8 @@ pub(super) fn query(
 }
 fn patch(_key: &str, _revision: u64) -> UpdateMemory {
     UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: None,
         body: None,
         classification: None,

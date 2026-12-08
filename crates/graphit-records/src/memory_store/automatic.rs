@@ -6,13 +6,16 @@ use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use std::{collections::HashSet, sync::Arc};
 
+/// Automatic (Dream) folds and deletions are Memory-only.
+const CORPUS: crate::corpus::Corpus = crate::corpus::Corpus::Memory;
+
 /// Automatic folds read Memory and write it under the fence.
 fn check_pair(
     original: &Arc<SnapshotContext>,
     admission: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    native::check_read(original, admission)?;
-    native::WritePolicy::Fenced.check(original, admission)
+    native::check_read(CORPUS, original, admission)?;
+    native::WritePolicy::Fenced.check(CORPUS, original, admission)
 }
 
 pub(crate) fn validate_input(
@@ -213,6 +216,7 @@ async fn observe_fold(
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<MemoryFoldReceipt>, MemoryStoreError> {
     let anchor = revision::lookup_attempt(
+        CORPUS,
         pin,
         original,
         admission,
@@ -224,6 +228,7 @@ async fn observe_fold(
     let Some(anchor) = anchor else {
         for member in &input.members {
             if revision::lookup_attempt(
+                CORPUS,
                 pin,
                 original,
                 admission,
@@ -249,6 +254,7 @@ async fn observe_fold(
         input.members.iter().zip(observations)
     {
         let event = revision::lookup_attempt(
+            CORPUS,
             pin,
             original,
             admission,
@@ -302,7 +308,7 @@ fn event(
     before: &Memory,
     operation: MemoryMutation,
 ) -> Result<MemoryRevision, MemoryStoreError> {
-    let after = revision::derive(original, project_id, before, &operation, actor, at)?;
+    let after = revision::derive(CORPUS, original, project_id, before, &operation, actor, at)?;
     Ok(MemoryRevision {
         project_id,
         operation_version: version.to_owned(),
@@ -323,7 +329,7 @@ async fn live_chain(
     limits: MemoryStoreReadLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<history::Chain, MemoryStoreError> {
-    let chain = history::chain(pin, original, member.id, project_id, limits, before)
+    let chain = history::chain(CORPUS, pin, original, member.id, project_id, limits, before)
         .await?
         .filter(|c| !c.deleted)
         .ok_or(MemoryStoreError::NotFound)?;
@@ -347,6 +353,7 @@ impl NativeMemoryStore {
         check_pair(original, admission)?;
         validate_input(original, &input, limits.max_input_bytes.get())?;
         let capture = write::acquire_with_check(
+            CORPUS,
             original,
             admission,
             false,
@@ -408,7 +415,12 @@ impl NativeMemoryStore {
                 &chain.current,
                 delete_operation(&input, member)?,
             )?;
-            batches.push(rows::mutation_batch(&chain.creation, &deletion, limits)?);
+            batches.push(rows::mutation_batch(
+                CORPUS,
+                &chain.creation,
+                &deletion,
+                limits,
+            )?);
             removed.push(effect(&deletion, None));
         }
         let anchor = event(
@@ -428,7 +440,7 @@ impl NativeMemoryStore {
         )?;
         batches.insert(
             0,
-            rows::mutation_batch(&survivor.creation, &anchor, limits)?,
+            rows::mutation_batch(CORPUS, &survivor.creation, &anchor, limits)?,
         );
         before()?;
         let version = commit(&capture, original, admission, batches).await?;
@@ -449,9 +461,10 @@ impl NativeMemoryStore {
     ) -> Result<Option<MemoryFoldReceipt>, MemoryStoreError> {
         check_pair(original, admission)?;
         validate_input(original, &input, limits.max_input_bytes.get())?;
-        let Some(capture) =
-            native::read_pin_with_check(original, admission, || check_pair(original, admission))
-                .await?
+        let Some(capture) = native::read_pin_with_check(CORPUS, original, admission, || {
+            check_pair(original, admission)
+        })
+        .await?
         else {
             check_pair(original, admission)?;
             return Ok(None);
@@ -476,12 +489,14 @@ impl NativeMemoryStore {
         let project_id = native::project_id(project.scope)?;
         let operation = MemoryMutation::AutomaticDelete(input);
         revision::validate(
+            CORPUS,
             original,
             project_id,
             &operation,
             limits.max_input_bytes.get(),
         )?;
         let capture = write::acquire_with_check(
+            CORPUS,
             original,
             admission,
             false,
@@ -495,6 +510,7 @@ impl NativeMemoryStore {
             capture.check(original, admission)
         };
         if let Some(found) = revision::lookup_attempt(
+            CORPUS,
             &capture.pin,
             original,
             admission,
@@ -544,7 +560,7 @@ impl NativeMemoryStore {
             &chain.current,
             operation,
         )?;
-        let batch = rows::mutation_batch(&chain.creation, &event, limits)?;
+        let batch = rows::mutation_batch(CORPUS, &chain.creation, &event, limits)?;
         let version = commit(&capture, original, admission, vec![batch]).await?;
         Ok(AutomaticDeleteOutcome::Deleted(effect(
             &event,
@@ -562,14 +578,16 @@ impl NativeMemoryStore {
         check_pair(original, admission)?;
         let operation = MemoryMutation::AutomaticDelete(input);
         revision::validate(
+            CORPUS,
             original,
             native::project_id(admission.project()?.scope)?,
             &operation,
             limits.max_input_bytes.get(),
         )?;
-        let Some(capture) =
-            native::read_pin_with_check(original, admission, || check_pair(original, admission))
-                .await?
+        let Some(capture) = native::read_pin_with_check(CORPUS, original, admission, || {
+            check_pair(original, admission)
+        })
+        .await?
         else {
             check_pair(original, admission)?;
             return Ok(None);
@@ -580,6 +598,7 @@ impl NativeMemoryStore {
             Ok(())
         };
         let found = revision::lookup_attempt(
+            CORPUS,
             &capture.pin,
             original,
             admission,
@@ -626,7 +645,7 @@ async fn active_count(
         "superseded",
         "tombstone",
     ];
-    let expected = rows::schema().project(&[0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14])?;
+    let expected = rows::schema(CORPUS).project(&[0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14])?;
     let mut scanner = pin.scan();
     scanner
         .filter("kind = 'head' AND superseded = false AND tombstone = false")

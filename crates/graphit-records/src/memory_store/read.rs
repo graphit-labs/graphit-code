@@ -1,4 +1,5 @@
 use super::{native, rows, *};
+use crate::corpus::Corpus;
 use futures::TryStreamExt;
 use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
@@ -6,6 +7,7 @@ use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::Store
 use std::{collections::HashSet, sync::Arc};
 
 pub(super) async fn exact_rows(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     filter: &str,
     original: &Arc<SnapshotContext>,
@@ -13,9 +15,11 @@ pub(super) async fn exact_rows(
     limits: MemoryStoreReadLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Vec<rows::Row>, MemoryStoreError> {
-    Ok(scan_rows(pin, filter, original, project_id, limits, before)
-        .await?
-        .logical)
+    Ok(
+        scan_rows(corpus, pin, filter, original, project_id, limits, before)
+            .await?
+            .logical,
+    )
 }
 
 pub(crate) struct DecodedRows<T> {
@@ -25,6 +29,7 @@ pub(crate) struct DecodedRows<T> {
 type PhysicalRows = DecodedRows<rows::Row>;
 
 pub(super) async fn scan_rows(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     filter: &str,
     original: &Arc<SnapshotContext>,
@@ -35,11 +40,11 @@ pub(super) async fn scan_rows(
     scan_decoded(
         pin,
         filter,
-        rows::schema().as_ref(),
+        rows::schema(corpus).as_ref(),
         original,
         limits,
         before,
-        |batch, row| rows::decode(batch, row, original, project_id),
+        |batch, row| rows::decode(corpus, batch, row, original, project_id),
     )
     .await
 }
@@ -101,6 +106,7 @@ pub(crate) async fn scan_decoded<T>(
 }
 
 pub(super) async fn ensure_id_available(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     id: MemoryId,
     original: &Arc<SnapshotContext>,
@@ -109,7 +115,7 @@ pub(super) async fn ensure_id_available(
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<(), MemoryStoreError> {
     let filter = format!("record_id = {}", native::literal(&id.to_string()));
-    if scan_rows(pin, &filter, original, project_id, limits, before)
+    if scan_rows(corpus, pin, &filter, original, project_id, limits, before)
         .await?
         .has_rows
     {
@@ -125,24 +131,41 @@ impl NativeMemoryStore {
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<MemoryDetail>, MemoryStoreError> {
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::get_in(Corpus::Memory, original, admission, id, limits).await
+    }
+    pub(crate) async fn get_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<Option<MemoryDetail>, MemoryStoreError> {
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(None);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
-        let result = super::history::chain(&capture.pin, original, id, project_id, limits, &before)
-            .await?
-            .filter(|chain| !chain.deleted)
-            .map(|chain| MemoryDetail {
-                memory: chain.current,
-                creation: chain.creation,
-                generation: native::generation(&capture.pin, project_id, project.version.version()),
-            });
+        let result = super::history::chain(
+            corpus,
+            &capture.pin,
+            original,
+            id,
+            project_id,
+            limits,
+            &before,
+        )
+        .await?
+        .filter(|chain| !chain.deleted)
+        .map(|chain| MemoryDetail {
+            memory: chain.current,
+            creation: chain.creation,
+            generation: native::generation(&capture.pin, project_id, project.version.version()),
+        });
         before()?;
         Ok(result)
     }
@@ -152,15 +175,23 @@ impl NativeMemoryStore {
         admission: &Principal,
         limits: MemoryHeadReadLimits,
     ) -> Result<MemoryHeadRead, MemoryStoreError> {
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::observe_heads_in(Corpus::Memory, original, admission, limits).await
+    }
+    pub(crate) async fn observe_heads_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        limits: MemoryHeadReadLimits,
+    ) -> Result<MemoryHeadRead, MemoryStoreError> {
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(MemoryHeadRead::NoCorpus);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
-        let heads = collect_heads(&capture.pin, original, limits, &before).await?;
+        let heads = collect_heads(corpus, &capture.pin, original, limits, &before).await?;
         let project = admission.project()?;
         let generation = native::generation(
             &capture.pin,
@@ -173,6 +204,7 @@ impl NativeMemoryStore {
 }
 
 pub(super) async fn collect_heads(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     limits: MemoryHeadReadLimits,
@@ -203,7 +235,7 @@ pub(super) async fn collect_heads(
         let Some(batch) = batch else {
             break;
         };
-        rows::validate_schema(&batch, &rows::head_schema())?;
+        rows::validate_schema(&batch, &rows::head_schema(corpus))?;
         for row in 0..batch.num_rows() {
             original.check()?;
 

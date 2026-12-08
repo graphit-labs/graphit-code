@@ -7,6 +7,8 @@ const ROLE: [Permission; 2] = [Permission::Read(Module::Memory), Permission::Wri
 
 fn patch(_key: &str, _revision: u64) -> UpdateMemory {
     UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: None,
         body: None,
         classification: None,

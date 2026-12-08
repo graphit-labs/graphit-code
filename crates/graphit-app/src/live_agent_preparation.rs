@@ -396,6 +396,14 @@ impl CapturedHubText {
                         value: InstructionValue::TextList(&knowledge_tools),
                     },
                     InstructionVariable {
+                        name: "live_search_tool",
+                        value: InstructionValue::Text(crate::live_agent_tools::SEARCH_ALL),
+                    },
+                    InstructionVariable {
+                        name: "live_answer_tools",
+                        value: InstructionValue::TextList(&crate::live_agent_tools::ANSWERS),
+                    },
+                    InstructionVariable {
                         name: "live_ast_tools",
                         value: InstructionValue::TextList(ast_tools),
                     },
@@ -419,8 +427,9 @@ impl CapturedHubText {
             read_only: true,
             allows_shell: false,
             // Host approval is confined to the actual readonly MCP catalog.
-            tools: knowledge_tools
-                .iter()
+            tools: std::iter::once(&crate::live_agent_tools::SEARCH_ALL)
+                .chain(knowledge_tools.iter())
+                .chain(crate::live_agent_tools::ANSWERS.iter())
                 .chain(ast_tools.iter())
                 .copied()
                 .map(|name| NativeToolGrant {

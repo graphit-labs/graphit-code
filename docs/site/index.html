@@ -58,7 +58,7 @@
       <section id="top" class="hero">
         <div class="wrap hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow"><span class="dot" aria-hidden="true"></span> v0.3.1 · open source · MIT</p>
+            <p class="eyebrow"><span class="dot" aria-hidden="true"></span> v0.4.0 · open source · MIT</p>
             <h1>Give your coding agents the whole project.</h1>
             <p class="lead">
               Graphit Code indexes your code and docs, keeps memory and work between sessions, and serves all of it
@@ -105,7 +105,7 @@
               you through the CLI and the web UI. Everything stays on your machine unless you add a Broker or S3.
             </p>
           </div>
-          <div class="cards cards-5">
+          <div class="cards cards-6">
             <article class="card">
               <span class="icon" aria-hidden="true">{ }</span>
               <h3>AST</h3>
@@ -145,8 +145,16 @@
                 <svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
               </span>
               <h3>Hub</h3>
-              <p>A versioned catalogue to share skills, agents, rules, commands, MCP servers, Git hooks (shell scripts, or rules your agent checks each commit against), powers that install a set of these together, language profiles, and indexed code or docs that agents can query without the source. A Broker can require artifacts that every project keeps installed.</p>
+              <p>A versioned catalogue to share skills, agents, rules, commands, MCP servers (configs, or a Python server that ships with its uv lock and runs on every agent), Git hooks (shell scripts, or rules your agent checks each commit against), powers that install a set of these together, language profiles, and indexed code or docs that agents can query without the source. A Broker can require artifacts that every project keeps installed.</p>
               <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/hub.md">Hub</a>
+            </article>
+            <article class="card">
+              <span class="icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="m15 15 5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+              </span>
+              <h3>Search</h3>
+              <p>One search over tasks, sessions, memories, Answers, docs and code, ranked together, filtered by date or laid out as a timeline. Agents start every recall with it, and it never reads more than you may.</p>
+              <a class="more" href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/search.md">Search</a>
             </article>
           </div>
         </div>
@@ -168,8 +176,13 @@
               <li>Compare projects, or read a published code index or docs set from the Hub without installing it.</li>
               <li>Works with a local daemon and with a Broker account.</li>
               <li>
-                Agents already connected over MCP run the same job themselves with the <code>live-search</code>
-                and <code>dream</code> prompts, including web agents such as Claude and ChatGPT connected through
+                Every answer is kept as one of your <a href="https://github.com/graphit-labs/graphit-code/blob/main/docs/guides/answers.md">Answers</a>:
+                select a passage and ask the agent to correct, clarify or expand it, search it later, and share the
+                good ones with the project. Agents search them before researching again.
+              </li>
+              <li>
+                Agents already connected over MCP run the same job themselves with the <code>live-search</code>,
+                <code>dream</code> and <code>answer-refine</code> prompts, including web agents such as Claude and ChatGPT connected through
                 a Broker.
               </li>
             </ul>
@@ -194,7 +207,7 @@
             <p class="kicker">Web UI</p>
             <h2>See what your agents see.</h2>
             <p>
-              <code>graphit ui</code> opens the daemon's web UI: Now, Work, Code, Memory, Docs, Live search, Hub and
+              <code>graphit ui</code> opens the daemon's web UI: Now, Work, Code, Memory, Search, Answers, Docs, Live search, Hub and
               Status. It works offline, in English and Brazilian Portuguese, in light and dark, from phone to wide
               screens, with <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> to jump anywhere.
             </p>
@@ -436,7 +449,7 @@ docker compose up -d graphit graphit-worker</code></pre>
             <p class="kicker">Install</p>
             <h2>Up and running in three commands.</h2>
             <p>
-              Release <a href="https://github.com/graphit-labs/graphit-code/releases">v0.3.1 on GitHub Releases</a>
+              Release <a href="https://github.com/graphit-labs/graphit-code/releases">v0.4.0 on GitHub Releases</a>
               has builds for Linux x86-64, macOS Apple Silicon and Windows x86-64. The installer verifies the checksum
               and installs <code>graphit</code>, <code>graphit-model-server</code> and their runtime together.
             </p>

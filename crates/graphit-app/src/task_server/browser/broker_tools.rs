@@ -165,6 +165,35 @@ impl TaskServer {
                     )
                 }
             }
+            catalog::ANSWER_SEARCH
+            | catalog::ANSWER_GET
+            | catalog::ANSWER_SAVE
+            | catalog::ANSWER_DELETE
+            | catalog::ANSWER_SHARE => {
+                let (operation, scope, input) =
+                    catalog::answer_input(tool, args, "user").map_err(failure)?;
+                let operation = if scope == "user" {
+                    match operation {
+                        "answer_list" => "user_answer_list",
+                        "answer_get" => "user_answer_get",
+                        "answer_search" => "user_answer_search",
+                        "answer_save" => "user_answer_save",
+                        "answer_delete" => "user_answer_delete",
+                        "answer_share" => "user_answer_share",
+                        "answer_shares" => "user_answer_shares",
+                        other => other,
+                    }
+                } else {
+                    operation
+                };
+                (
+                    operation,
+                    Arguments {
+                        selection: selection()?,
+                        input: Some(input),
+                    },
+                )
+            }
             _ => return Err(failure("tool_unavailable_for_broker_callers")),
         };
         Box::pin(self.read_broker(arguments, operation, principal, backend, original)).await

@@ -444,6 +444,7 @@ async fn apply_one(
         owner,
         request,
         &current,
+        outcome,
     );
     match result {
         Ok(publication) => {

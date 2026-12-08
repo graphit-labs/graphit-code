@@ -809,9 +809,12 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 .map(|tool| tool.name.as_ref())
                 .collect::<Vec<_>>(),
             vec![
+                live_agent_tools::SEARCH_ALL,
                 live_agent_tools::SEARCH,
                 live_agent_tools::GET,
                 live_agent_tools::LIST,
+                live_agent_tools::ANSWERS[0],
+                live_agent_tools::ANSWERS[1],
                 live_agent_tools::PROJECTS
             ]
         );
@@ -904,8 +907,46 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 assert_eq!(search["selection"]["project_id"], selected_project.id);
             }
         }
+        // `search` reads the Live project's Knowledge and the asker's Answers; Memory and
+        // Task are not Live tools, and no code context is selected here.
+        let unified = value(
+            connection
+                .peer()
+                .call_tool(call(
+                    live_agent_tools::SEARCH_ALL,
+                    json!({"text":"text","mode":"fts"}),
+                ))
+                .await
+                .unwrap(),
+        );
+        let legs = unified["legs"].as_array().unwrap();
+        let status = |kind: &str| {
+            legs.iter()
+                .filter(|leg| leg["kind"] == kind)
+                .map(|leg| leg["status"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(status("knowledge"), ["ok"], "{unified}");
+        for kind in ["task", "session", "memory", "ast"] {
+            assert!(
+                status(kind).iter().all(|s| s == "skipped"),
+                "{kind}: {unified}"
+            );
+        }
+        assert!(
+            unified["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hit| hit["kind"] == "knowledge"),
+            "{unified}"
+        );
         for (tool, input) in [
             (live_agent_tools::LIST, json!({"unknown":true})),
+            (
+                live_agent_tools::SEARCH_ALL,
+                json!({"text":"text","sort":"sideways"}),
+            ),
             (
                 live_agent_tools::SEARCH,
                 json!({"query":"text","mode":"invalid"}),
@@ -953,7 +994,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         let native_client = ().serve((native_read, native_write)).await.unwrap();
         assert_eq!(
             native_client.peer().list_all_tools().await.unwrap().len(),
-            4
+            7
         );
         value(
             native_client
@@ -1009,7 +1050,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 .is_error,
             Some(true)
         );
-        assert_eq!(connection.peer().list_all_tools().await.unwrap().len(), 4);
+        assert_eq!(connection.peer().list_all_tools().await.unwrap().len(), 7);
         assert_eq!(
             connection
                 .peer()

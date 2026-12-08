@@ -386,7 +386,8 @@ impl RoleIssuer {
     }
 
     /// Ask the Broker whether a Web or Incoming user may use `need` in `project`.
-    /// `need` is `Read(module)`, or `WriteMemory`/`WriteFencedMemory`.
+    /// `need` is `Read(module)`, `WriteMemory`/`WriteFencedMemory`, a Task write or
+    /// `MutateModule(Answer)` (shared Answers).
     pub async fn broker_project(
         &self,
         principal: &Principal,
@@ -400,6 +401,7 @@ impl RoleIssuer {
             // Web users and web MCP clients (Incoming) write Memory the same way.
             Permission::WriteMemory | Permission::WriteFencedMemory => (Module::Memory, true),
             Permission::WriteTask | Permission::WriteOwnTask => (Module::Task, true),
+            Permission::MutateModule(Module::Answer) => (Module::Answer, true),
             _ => return Err(AuthError::Denied.into()),
         };
         let identity = match principal.kind() {
@@ -478,6 +480,15 @@ impl RoleIssuer {
         }) {
             return Err(AuthError::Denied);
         }
+        // A role cannot be granted external effects, but its records live where its parent's
+        // do: it inherits the parent's remote-request permission, which remote record
+        // storage requires.
+        let remote = Permission::External(crate::ExternalEffect::RemoteRequest);
+        let permissions = if parent.has(remote) {
+            canonical(&[permissions.as_slice(), &[remote]].concat())?
+        } else {
+            permissions
+        };
         // Validates the project selection exactly as `with_project` does.
         parent.with_project(project)?;
         let expires = Instant::now()

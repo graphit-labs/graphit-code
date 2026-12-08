@@ -129,7 +129,7 @@ async fn live_turns_run_the_default_agent_over_acp_and_continue_its_session() {
     };
     let allowed = || access.read().is_ok();
     let result = live
-        .run_turn(&access, &created.id, &send, service, &allowed, None)
+        .run_turn(&access, &created.id, &send, service, &allowed, None, None)
         .await
         .unwrap();
     assert!(result.persistence_error.is_none());
@@ -137,7 +137,7 @@ async fn live_turns_run_the_default_agent_over_acp_and_continue_its_session() {
     assert_eq!(terminal.outcome, TurnOutcome::Completed, "{terminal:?}");
     assert!(terminal.persisted);
     // A retried turn changes nothing and runs no agent.
-    live.run_turn(&access, &created.id, &send, service, &allowed, None)
+    live.run_turn(&access, &created.id, &send, service, &allowed, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -167,6 +167,7 @@ async fn live_turns_run_the_default_agent_over_acp_and_continue_its_session() {
         },
         service,
         &|| fresh_access.read().is_ok(),
+        None,
         None,
     )
     .await
@@ -240,11 +241,102 @@ async fn a_failing_agent_ends_the_turn_with_its_failure() {
         native.availability.service().unwrap(),
         &|| access.read().is_ok(),
         None,
+        None,
     )
     .await
     .unwrap();
     let terminal = observed_terminal(&fixture, &live, &created.id);
     assert_eq!(terminal.outcome, TurnOutcome::Failed);
     assert_eq!(terminal.error, Some(FailureCode::Native));
+    assert!(live.shutdown(Instant::now() + Duration::from_secs(3)).await);
+}
+
+/// A completed Broker Live turn is kept once as the asker's USER Answer and linked in the
+/// journal; the retried turn adds none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_completed_turn_is_saved_once_as_the_askers_answer() {
+    use graphit_records::answer_store::{AnswerPage, NativeUserAnswerStore};
+    let fixture = crate::source_server::test_fixture::fixture(
+        &[
+            Permission::Read(Module::Knowledge),
+            Permission::MutateModule(Module::Knowledge),
+            Permission::ReadUser,
+            Permission::MutateUser,
+            Permission::Read(Module::Answer),
+            Permission::MutateModule(Module::Answer),
+        ],
+        Brand::default(),
+        NativeBinding::KiroV3,
+    );
+    let read = graphit_records::memory_store::MemoryStoreReadLimits {
+        max_query_bytes: NonZeroUsize::new(4096).unwrap(),
+        batch_rows: std::num::NonZeroU32::new(64).unwrap(),
+    };
+    let answers = crate::live_answers::LiveAnswers {
+        limits: graphit_records::memory_store::MemoryStoreWriteLimits {
+            read,
+            max_input_bytes: NonZeroUsize::new(1 << 20).unwrap(),
+            max_row_bytes: NonZeroUsize::new(1 << 20).unwrap(),
+        },
+        embeddings: None,
+    };
+    let native = NativeHarness::new("acp");
+    let cancel = Cancellation::default();
+    let mut original =
+        RequestContext::new(content(), &cancel, Instant::now() + Duration::from_secs(30)).unwrap();
+    let rendered = rendered_agent(&mut original);
+    let access = Access::service(&fixture.auth, &fixture.raw, &original).unwrap();
+    let live = LiveSessionService::new(limits());
+    let mut asked = request();
+    asked.project.project_id = fixture.projects[0].1.to_string();
+    let created = live.create(&access, asked).unwrap();
+    prepare_agent(&live, &access, &created.id, &native.agent, &rendered);
+    let service = native.availability.service().unwrap();
+    let send = SendRequest {
+        turn_id: "answered-turn".into(),
+        text: PROMPT.into(),
+    };
+    let allowed = || access.read().is_ok();
+    for _ in 0..2 {
+        live.run_turn(
+            &access,
+            &created.id,
+            &send,
+            service,
+            &allowed,
+            None,
+            Some(&answers),
+        )
+        .await
+        .unwrap();
+    }
+    let terminal = observed_terminal(&fixture, &live, &created.id);
+    assert_eq!(terminal.outcome, TurnOutcome::Completed, "{terminal:?}");
+    let link = terminal.answer.expect("answer link");
+    assert!(link.saved && link.revision == Some(1), "{link:?}");
+    let replay = live.observe(&access, &created.id, None).unwrap().replay;
+    let linked: Vec<_> = replay
+        .events
+        .iter()
+        .filter_map(|event| match &event.data {
+            EventData::Answer { answer_id, .. } => Some(answer_id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(linked, std::slice::from_ref(&link.answer_id));
+    let list = NativeUserAnswerStore::list(
+        access.original().snapshot(),
+        access.principal(),
+        AnswerPage {
+            offset: 0,
+            limit: NonZeroUsize::new(10).unwrap(),
+        },
+        read,
+    )
+    .await
+    .unwrap();
+    assert_eq!(list.total, 1);
+    assert_eq!(Some(list.answers[0].id.to_string()), link.answer_id);
+    assert_eq!(list.answers[0].question, PROMPT);
     assert!(live.shutdown(Instant::now() + Duration::from_secs(3)).await);
 }

@@ -6,7 +6,7 @@ use super::{
     MemoryEmbeddingDocument, MemoryEmbeddingIdentity, SourceOwner, metadata,
     prepare_memory_embedding_document, validate_source,
 };
-use crate::memory_store::lexical_search::HistoryView;
+use crate::{corpus::Corpus, memory_store::lexical_search::HistoryView};
 use arrow_array::{Array, Float32Array, ListArray};
 use futures::TryStreamExt;
 use graphit_auth::Principal;
@@ -43,6 +43,10 @@ impl MemoryEmbeddingCorpus {
     pub fn identity(&self) -> &MemoryEmbeddingIdentity {
         &self.state.identity
     }
+    /// The captured corpus, named by the identity's recipe.
+    pub fn corpus(&self) -> Corpus {
+        self.state.identity.corpus()
+    }
 
     /// Whether this captured snapshot contains no Memory IDs.
     /// Independent of whether any revisions still need embeddings.
@@ -55,7 +59,7 @@ impl MemoryEmbeddingCorpus {
         original: &Arc<SnapshotContext>,
         admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        native::check_read(original, admission)?;
+        native::check_read(self.corpus(), original, admission)?;
         let project = admission.project()?;
         if native::project_id(project.scope)? != self.state.generation.project_id
             || project.version.version() != self.state.generation.project_version
@@ -75,11 +79,9 @@ impl MemoryEmbeddingCorpus {
     ) -> Result<(), MemoryStoreError> {
         self.check_read(original, admission)?;
         if self.state.read.storage.transport_expired() {
-            let storage = crate::memory_store::native::storage(admission)
-                .await?
-                .ok_or(MemoryStoreError::Invalid(
-                    "Memory embedding storage changed during capture",
-                ))?;
+            let storage = native::storage(self.corpus(), admission).await?.ok_or(
+                MemoryStoreError::Invalid("Memory embedding storage changed during capture"),
+            )?;
             let renewed = crate::storage::renew_snapshot(
                 original,
                 &self.state.read.pin,
@@ -109,6 +111,7 @@ impl MemoryEmbeddingCorpus {
             let id = self.state.ids[next_id];
             let before = || self.check_read(original, admission);
             let chain = history::chain(
+                self.corpus(),
                 &self.state.read.pin,
                 original,
                 id,
@@ -120,6 +123,7 @@ impl MemoryEmbeddingCorpus {
             .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
             let covered = validated_chain_embeddings(
                 &super::query::EmbeddingScan {
+                    corpus: self.corpus(),
                     pin: &self.state.read.pin,
                     original,
                     owner: SourceOwner::Project(self.state.generation.project_id),
@@ -191,17 +195,30 @@ impl NativeMemoryStore {
         identity: MemoryEmbeddingIdentity,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryEmbeddingCorpusRead, MemoryStoreError> {
-        let Some(read) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::capture_embeddings_in(Corpus::Memory, original, admission, identity, limits).await
+    }
+    pub(crate) async fn capture_embeddings_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<MemoryEmbeddingCorpusRead, MemoryStoreError> {
+        if identity.corpus() != corpus {
+            return Err(MemoryStoreError::Invalid("embedding recipe for corpus"));
+        }
+        let Some(read) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(MemoryEmbeddingCorpusRead::NoCorpus);
         };
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         let ids = discover_ids(
+            corpus,
             &read.pin,
             original,
             SourceOwner::Project(project_id),
@@ -230,6 +247,7 @@ impl NativeMemoryStore {
 }
 
 pub(crate) async fn discover_ids(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     owner: SourceOwner<'_>,
@@ -257,14 +275,14 @@ pub(crate) async fn discover_ids(
         let Some(batch) = batch else {
             break;
         };
-        rows::validate_schema(&batch, owner.schema().as_ref())?;
+        rows::validate_schema(&batch, owner.schema(corpus).as_ref())?;
         for row in 0..batch.num_rows() {
             original.check()?;
 
             if !keys.insert(rows::text(&batch, 0, row)?.to_owned()) {
                 return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
             }
-            owner.decode(&batch, row, original)?;
+            owner.decode(corpus, &batch, row, original)?;
             ids.insert(rows::text(&batch, 2, row)?.parse()?);
         }
     }
@@ -308,14 +326,14 @@ pub(crate) async fn validated_chain_embeddings(
         let Some(batch) = batch else {
             break;
         };
-        rows::validate_schema(&batch, scan.owner.schema().as_ref())?;
+        rows::validate_schema(&batch, scan.owner.schema(scan.corpus).as_ref())?;
         for row in 0..batch.num_rows() {
             scan.original.check()?;
 
             if !keys.insert(rows::text(&batch, 0, row)?.to_owned()) {
                 return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
             }
-            if !scan.owner.decode(&batch, row, scan.original)?
+            if !scan.owner.decode(scan.corpus, &batch, row, scan.original)?
                 && rows::text(&batch, 1, row)? == "embedding"
             {
                 let meta = metadata(&batch, row, scan.owner.layout())?;

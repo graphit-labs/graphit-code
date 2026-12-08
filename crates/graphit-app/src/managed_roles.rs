@@ -661,18 +661,22 @@ pub(crate) fn permissions(role: ManagedRole) -> Vec<Permission> {
             Permission::Read(Module::Ast),
             Permission::Read(Module::Knowledge),
             Permission::Read(Module::Hub),
+            Permission::Read(Module::Answer),
         ],
         ManagedRole::Tracker => vec![
             Permission::Read(Module::Ast),
             Permission::Read(Module::Knowledge),
             Permission::Read(Module::Task),
+            Permission::Read(Module::Answer),
             Permission::InspectGit,
         ],
         ManagedRole::Scribe => vec![
             Permission::Read(Module::Task),
             Permission::Read(Module::Memory),
+            Permission::Read(Module::Answer),
             Permission::WriteMemory,
             Permission::WriteOwnTask,
+            Permission::MutateModule(Module::Answer),
         ],
     }
 }

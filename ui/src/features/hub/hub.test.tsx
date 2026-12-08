@@ -110,6 +110,21 @@ describe('Hub: find', () => {
     expect(within(detail).getByText('Review the current diff for correctness, then style.')).toBeInTheDocument()
   })
 
+  it('opens an MCP server artifact at its server.py', async () => {
+    renderApp('/hub/catalog')
+    const detail = await openResult(/Tickets server/)
+    // Source is highlighted token by token, so the text is read across elements.
+    await waitFor(() => expect(detail).toHaveTextContent('server = MCPServer("tickets")'))
+    expect(within(detail).getByRole('textbox', { name: 'File in the package' })).toHaveValue('server.py')
+  })
+
+  it('opens a config-only MCP artifact at its mcp.json', async () => {
+    renderApp('/hub/catalog')
+    const detail = await openResult(/GitHub config/)
+    await waitFor(() => expect(detail).toHaveTextContent('"command":"github-mcp"'))
+    expect(within(detail).getByRole('textbox', { name: 'File in the package' })).toHaveValue('mcp.json')
+  })
+
   it('says when a file is not in the package', async () => {
     const user = userEvent.setup()
     renderApp('/hub/catalog')

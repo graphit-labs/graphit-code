@@ -1,5 +1,6 @@
 //! Direct Memory tools for a principal holding `WriteFencedMemory`.
 use super::{native::WritePolicy, revision, *};
+use crate::corpus::Corpus;
 use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
@@ -67,14 +68,20 @@ mod tests {
             )
             .await
             .unwrap();
-            let capture =
-                write::acquire_with_policy(ctx.snapshot(), &write, false, WritePolicy::Fenced)
-                    .await
-                    .unwrap()
-                    .unwrap();
+            let capture = write::acquire_with_policy(
+                Corpus::Memory,
+                ctx.snapshot(),
+                &write,
+                false,
+                WritePolicy::Fenced,
+            )
+            .await
+            .unwrap()
+            .unwrap();
             let before = || capture.check(ctx.snapshot(), &write);
             let project_id = native::project_id(write.project().unwrap().scope).unwrap();
             let chain = history::chain(
+                Corpus::Memory,
                 &capture.pin,
                 ctx.snapshot(),
                 initial.id,
@@ -96,6 +103,7 @@ mod tests {
             let operation = FencedMemoryMutation::Update(attempt.clone()).into_mutation();
             let actor = write::actor(&write).unwrap();
             let after = revision::derive(
+                Corpus::Memory,
                 ctx.snapshot(),
                 project_id,
                 &initial,
@@ -115,7 +123,15 @@ mod tests {
             let pending = capture
                 .pin
                 .prepare_merge(
-                    vec![rows::mutation_batch(&chain.creation, &event, write_limits()).unwrap()],
+                    vec![
+                        rows::mutation_batch(
+                            Corpus::Memory,
+                            &chain.creation,
+                            &event,
+                            write_limits(),
+                        )
+                        .unwrap(),
+                    ],
                     vec!["row_key".into()],
                 )
                 .await
@@ -203,33 +219,39 @@ mod tests {
             .unwrap();
             let selected = std::path::Path::new("memory").join("index.lance");
             let uri = native::uri(&f.project, &selected).unwrap();
-            let version =
-                graphit_data::lance_module_store::LanceModuleStore::open(&uri, rows::schema())
-                    .await
-                    .unwrap()
-                    .snapshot()
-                    .version();
-            let checks = Cell::new(0);
-            let error = match native::read_pin_with_check(ctx.snapshot(), &read, || {
-                checks.set(checks.get() + 1);
-                if checks.get() == 2 {
-                    cancel.cancel();
-                }
-                native::check_read(ctx.snapshot(), &read)
-            })
+            let version = graphit_data::lance_module_store::LanceModuleStore::open(
+                &uri,
+                rows::schema(Corpus::Memory),
+            )
             .await
-            {
-                Err(error) => error,
-                Ok(_) => panic!("late invalidation must not deliver a record snapshot"),
-            };
+            .unwrap()
+            .snapshot()
+            .version();
+            let checks = Cell::new(0);
+            let error =
+                match native::read_pin_with_check(Corpus::Memory, ctx.snapshot(), &read, || {
+                    checks.set(checks.get() + 1);
+                    if checks.get() == 2 {
+                        cancel.cancel();
+                    }
+                    native::check_read(Corpus::Memory, ctx.snapshot(), &read)
+                })
+                .await
+                {
+                    Err(error) => error,
+                    Ok(_) => panic!("late invalidation must not deliver a record snapshot"),
+                };
             assert_eq!(checks.get(), 2);
             assert!(matches!(error, MemoryStoreError::Request(_)));
             assert_eq!(
-                graphit_data::lance_module_store::LanceModuleStore::open(&uri, rows::schema())
-                    .await
-                    .unwrap()
-                    .snapshot()
-                    .version(),
+                graphit_data::lance_module_store::LanceModuleStore::open(
+                    &uri,
+                    rows::schema(Corpus::Memory)
+                )
+                .await
+                .unwrap()
+                .snapshot()
+                .version(),
                 version
             );
         }
@@ -275,6 +297,7 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         revision::mutate(
+            Corpus::Memory,
             original,
             admission,
             id,
@@ -294,6 +317,7 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         revision::mutate(
+            Corpus::Memory,
             original,
             admission,
             id,
@@ -312,10 +336,12 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         Self::create_with_policy(
+            Corpus::Memory,
             original,
             admission,
             Some(input.idempotency_key),
             input.input,
+            RecordExtension::None,
             limits,
             WritePolicy::Fenced,
         )
@@ -331,6 +357,7 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         revision::mutate(
+            Corpus::Memory,
             original,
             admission,
             id,
@@ -350,6 +377,7 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         revision::mutate(
+            Corpus::Memory,
             original,
             admission,
             id,

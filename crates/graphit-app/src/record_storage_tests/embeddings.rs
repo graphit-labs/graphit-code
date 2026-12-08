@@ -380,3 +380,160 @@ async fn background_embedding_consumer_uses_remote_table_and_reuses_published_ve
     a.server.shutdown().await.unwrap();
     b.server.shutdown().await.unwrap();
 }
+
+/// Shared Answers use their own remote table: one installation saves and embeds one, an
+/// independent installation reads, searches and queries it from S3, and no local table appears.
+#[tokio::test]
+#[ignore = "requires explicit local S3/temporary-STS fixture; no external account"]
+async fn answers_use_their_own_remote_table_across_installations() {
+    use graphit_records::{
+        answer_store::{AnswerGetOptions, NativeAnswerStore, NewAnswer, model::AnswerOrigin},
+        corpus::ANSWER_DOCUMENT_RECIPE,
+    };
+    let broker = Broker::start(S3Fixture::load()).await;
+    let a = Client::new(&broker, None);
+    let b = Client::new(&broker, Some(&a));
+    let principal = |client: &Client| {
+        let snapshot = client
+            .server
+            .record_snapshot()
+            .unwrap_or_else(|_| panic!("selected project"));
+        let (paths, id, version) = &snapshot.projects[0];
+        let scope = PublicationScope::project(paths, *id).unwrap();
+        client
+            .server
+            .0
+            .auth
+            .issuer()
+            .authenticate_runtime(&client.raw)
+            .unwrap()
+            .with_project(ProjectSelection {
+                scope: &scope,
+                version,
+            })
+            .unwrap()
+    };
+    let (writer, reader) = (principal(&a), principal(&b));
+    let policy = &a.server.0.policy;
+    let cancel = Cancellation::default();
+    let request = RequestContext::service(policy.content, &cancel).unwrap();
+    let read_limits = MemoryStoreReadLimits {
+        batch_rows: NonZeroU32::new(4).unwrap(),
+        max_query_bytes: NonZeroUsize::new(policy.content.max_input_bytes).unwrap(),
+    };
+    let write_limits = MemoryStoreWriteLimits {
+        read: read_limits,
+        max_input_bytes: NonZeroUsize::new(policy.content.max_input_bytes).unwrap(),
+        max_row_bytes: NonZeroUsize::new(policy.content.max_input_bytes).unwrap(),
+    };
+    let saved = NativeAnswerStore::create(
+        request.snapshot(),
+        &writer,
+        NewAnswer {
+            question: "Where do shared answers live?".into(),
+            document: "In their own remote answer table.".into(),
+            title: None,
+            origin: AnswerOrigin::Cli,
+            references: None,
+        },
+        write_limits,
+    )
+    .await
+    .unwrap();
+    let read = NativeAnswerStore::get(
+        request.snapshot(),
+        &reader,
+        saved.id,
+        AnswerGetOptions {
+            history: true,
+            thread: true,
+        },
+        read_limits,
+    )
+    .await
+    .unwrap()
+    .expect("the other installation reads the shared Answer");
+    assert_eq!(read.answer.document, saved.document);
+    assert_eq!(read.thread.unwrap().len(), 1);
+    let lexical = NativeAnswerStore::search_lexical(
+        request.snapshot(),
+        &reader,
+        "remote",
+        NonZeroUsize::new(4).unwrap(),
+        read_limits,
+    )
+    .await
+    .unwrap();
+    assert_eq!(lexical.hits[0].answer.id, saved.id);
+
+    let identity = MemoryEmbeddingIdentity::new(
+        [29; 32],
+        NonZeroU32::new(2).unwrap(),
+        ANSWER_DOCUMENT_RECIPE.into(),
+    )
+    .unwrap();
+    let model =
+        MemoryEmbeddingModel::new(request.snapshot(), identity.clone(), policy.timeout).unwrap();
+    let indexed =
+        model
+            .index(
+                &writer,
+                read_limits,
+                write_limits,
+                RpcLimits::new(65536, 2, 32768, 16).unwrap(),
+                |operation| async move {
+                    Ok::<_, io::Error>(vec![vec![1.0, 0.0]; operation.texts.len()])
+                },
+            )
+            .await
+            .unwrap();
+    assert!(matches!(
+        indexed,
+        MemoryEmbeddingIndexRead::Complete {
+            last_attachment: Some(_),
+            ..
+        }
+    ));
+    let semantic = NativeAnswerStore::search_semantic(
+        request.snapshot(),
+        &reader,
+        identity,
+        &[1.0, 0.0],
+        NonZeroUsize::new(4).unwrap(),
+        read_limits,
+    )
+    .await
+    .unwrap();
+    assert!(semantic.semantic_unavailable.is_none());
+    assert_eq!(semantic.hits[0].answer.id, saved.id);
+    // Memory's remote table, if any, holds none of it.
+    if let MemoryEmbeddingCorpusRead::Published(memory) = NativeMemoryStore::capture_embeddings(
+        request.snapshot(),
+        &reader,
+        MemoryEmbeddingIdentity::new(
+            [29; 32],
+            NonZeroU32::new(2).unwrap(),
+            MEMORY_DOCUMENT_RECIPE.into(),
+        )
+        .unwrap(),
+        read_limits,
+    )
+    .await
+    .unwrap()
+    {
+        assert!(memory.is_empty());
+    }
+    assert!(
+        broker
+            .state
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| { request["scope"] == "project" && request["module"] == "answer" })
+    );
+    a.assert_no_local_tables();
+    b.assert_no_local_tables();
+    a.server.shutdown().await.unwrap();
+    b.server.shutdown().await.unwrap();
+}

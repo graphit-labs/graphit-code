@@ -207,6 +207,7 @@ pub(crate) fn convert_authored_references<'a>(
                         ReferenceTargetKind::Session => KnowledgeReferenceTargetKind::Session,
                         ReferenceTargetKind::Memory => KnowledgeReferenceTargetKind::Memory,
                         ReferenceTargetKind::Knowledge => KnowledgeReferenceTargetKind::Knowledge,
+                        ReferenceTargetKind::Answer => KnowledgeReferenceTargetKind::Answer,
                     },
                     scope: match r.scope {
                         LogicalScope::Project(id) => KnowledgeReferenceScope::Project(id),

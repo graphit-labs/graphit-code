@@ -18,7 +18,7 @@ import { errorMessage } from '@/lib/errors'
 import { ContextReader } from './ContextReader'
 import { FileView } from './FileView'
 import { AskLive, BindingSelect, KindBadge } from './kinds'
-import { mainFile, POWER_MANIFEST, powerMembers, publishError, useBinding, type Installed } from './lib'
+import { MCP_SERVER_FILE, POWER_MANIFEST, powerMembers, previewFile, publishError, useBinding, type Installed } from './lib'
 
 /**
  * One shared artifact: what it is, its versions, and the two ways to use it. Code indexes and
@@ -238,12 +238,15 @@ function InstallFile({ listing, version, installed }: { listing: Listing; versio
 }
 
 function RemotePreview({ listing, version }: { listing: Listing; version: string }) {
-  const [path, setPath] = useState(mainFile(listing.artifact_type, listing.id))
+  const [chosen, setPath] = useState<string>()
+  // An MCP server artifact opens its program; the same read serves the preview once it is open.
+  const server = useRemoteFile(listing.artifact_type === 'mcp' ? listing : undefined, version, MCP_SERVER_FILE)
+  const path = chosen ?? previewFile(listing.artifact_type, listing.id, server) ?? MCP_SERVER_FILE
   const read = useRemoteFile(listing, version, path)
   return (
     <div className="grid gap-3">
       {listing.artifact_type === 'power' && <RemoteMembers listing={listing} version={version} />}
-      <FileView path={path} onPath={setPath} read={read} />
+      <FileView key={path} path={path} onPath={setPath} read={read} />
     </div>
   )
 }

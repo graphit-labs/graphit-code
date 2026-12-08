@@ -3,7 +3,7 @@ use super::super::{
     MemoryStoreReadLimits, NativeMemoryStore, history, native, rows,
 };
 use super::{MemoryEmbeddingIdentity, SourceOwner, metadata, source_at, validate_source};
-use crate::memory_store::lexical_search::HistoryView;
+use crate::{corpus::Corpus, memory_store::lexical_search::HistoryView};
 use arrow_array::ListArray;
 use futures::TryStreamExt;
 use graphit_auth::Principal;
@@ -78,14 +78,35 @@ impl NativeMemoryStore {
         options: MemorySemanticSearchOptions,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemorySemanticSearchRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_semantic_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query_vector,
+            options,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_semantic_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query_vector: &[f32],
+        options: MemorySemanticSearchOptions,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<MemorySemanticSearchRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         if query_vector.len() != identity.dimensions().get() as usize
             || query_vector.iter().any(|v| !v.is_finite())
         {
             return Err(MemoryStoreError::Invalid("Memory query vector"));
         }
         let super::MemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeMemoryStore::capture_embeddings(original, admission, identity, limits).await?
+            NativeMemoryStore::capture_embeddings_in(corpus, original, admission, identity, limits)
+                .await?
         else {
             return Ok(MemorySemanticSearchRead::NoCorpus);
         };
@@ -104,9 +125,30 @@ impl NativeMemoryStore {
         options: MemorySemanticSearchOptions,
         limits: MemoryStoreReadLimits,
     ) -> Result<(MemorySemanticSearchRead, EmbeddingCoverage), MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_semantic_covered_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query_vector,
+            options,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_semantic_covered_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query_vector: &[f32],
+        options: MemorySemanticSearchOptions,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<(MemorySemanticSearchRead, EmbeddingCoverage), MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         let super::MemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeMemoryStore::capture_embeddings(original, admission, identity, limits).await?
+            NativeMemoryStore::capture_embeddings_in(corpus, original, admission, identity, limits)
+                .await?
         else {
             return Ok((
                 MemorySemanticSearchRead::NoCorpus,
@@ -126,9 +168,19 @@ impl NativeMemoryStore {
         identity: MemoryEmbeddingIdentity,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<EmbeddingCoverage>, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::embedding_coverage_in(Corpus::Memory, original, admission, identity, limits).await
+    }
+    pub(crate) async fn embedding_coverage_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<Option<EmbeddingCoverage>, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         let super::MemoryEmbeddingCorpusRead::Published(corpus) =
-            NativeMemoryStore::capture_embeddings(original, admission, identity, limits).await?
+            NativeMemoryStore::capture_embeddings_in(corpus, original, admission, identity, limits)
+                .await?
         else {
             return Ok(None);
         };
@@ -139,6 +191,7 @@ impl NativeMemoryStore {
         let before = || corpus.check_read(original, admission);
         let ranked = rank_groups(
             &EmbeddingScan {
+                corpus: corpus.corpus(),
                 pin: &read.pin,
                 original,
                 owner: SourceOwner::Project(corpus.state.generation.project_id),
@@ -195,6 +248,7 @@ impl super::MemoryEmbeddingCorpus {
         let before = || self.check_read(original, admission);
         let ranked = rank_groups(
             &EmbeddingScan {
+                corpus: self.corpus(),
                 pin: &read.pin,
                 original,
                 owner: SourceOwner::Project(project_id),
@@ -222,9 +276,17 @@ impl super::MemoryEmbeddingCorpus {
         let mut hits = Vec::new();
         for score in scores.into_iter().take(options.top_k.get()) {
             before()?;
-            let chain = history::chain(&read.pin, original, score.id, project_id, limits, &before)
-                .await?
-                .ok_or(MemoryStoreError::IncompleteCorpus)?;
+            let chain = history::chain(
+                self.corpus(),
+                &read.pin,
+                original,
+                score.id,
+                project_id,
+                limits,
+                &before,
+            )
+            .await?
+            .ok_or(MemoryStoreError::IncompleteCorpus)?;
             if source_at(HistoryView::Project(&chain), score.revision.get()).is_none() {
                 return Err(MemoryStoreError::IncompleteCorpus);
             }
@@ -251,6 +313,7 @@ impl super::MemoryEmbeddingCorpus {
 }
 
 pub(crate) struct EmbeddingScan<'a> {
+    pub corpus: Corpus,
     pub pin: &'a graphit_data::lance_branch_store::BranchSnapshot,
     pub original: &'a Arc<SnapshotContext>,
     pub owner: SourceOwner<'a>,
@@ -298,79 +361,81 @@ pub(crate) async fn rank_groups(
     let mut unavailable = None;
     let mut coverage = EmbeddingCoverage::default();
     let check_cpu = || Ok(scan.original.check()?);
-    let mut consume = |id,
-                       batches: Vec<arrow_array::RecordBatch>|
-     -> Result<(), MemoryStoreError> {
-        let mut keys = HashSet::new();
-        let mut score = |chain: HistoryView<'_>| -> Result<(), MemoryStoreError> {
-            let eligible =
-                filter.matches(chain.current()) && (!chain.deleted() || include_deleted_history);
-            let result = score_batches(scan, &batches, chain, identity, query, eligible)?;
-            if let Some(reason) = result.1 {
-                unavailable.get_or_insert(reason);
+    let mut consume =
+        |id, batches: Vec<arrow_array::RecordBatch>| -> Result<(), MemoryStoreError> {
+            let mut keys = HashSet::new();
+            let mut score = |chain: HistoryView<'_>| -> Result<(), MemoryStoreError> {
+                let eligible = filter.matches(chain.current())
+                    && (!chain.deleted() || include_deleted_history);
+                let result = score_batches(scan, &batches, chain, identity, query, eligible)?;
+                if let Some(reason) = result.1 {
+                    unavailable.get_or_insert(reason);
+                }
+                if eligible {
+                    coverage = coverage.merge(EmbeddingCoverage::new(u64::from(result.2), 1));
+                }
+                if let Some(best) = result.0 {
+                    semantic.push(best);
+                }
+                if let Some(candidates) = lexical.remove(&id)
+                    && let Some(rank) = super::super::lexical_search::rank_group(
+                        candidates,
+                        chain,
+                        filter,
+                        include_deleted_history,
+                        check_cpu,
+                    )?
+                {
+                    lexical_ranks.push(rank);
+                }
+                Ok(())
+            };
+            match scan.owner {
+                SourceOwner::Project(project_id) => {
+                    let mut sources = Vec::new();
+                    for batch in &batches {
+                        for row in 0..batch.num_rows() {
+                            scan.original.check()?;
+                            if !keys.insert(rows::text(batch, 0, row)?.to_owned()) {
+                                return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
+                            }
+                            if let Some(source) =
+                                rows::decode(scan.corpus, batch, row, scan.original, project_id)?
+                            {
+                                sources.push(source);
+                            }
+                        }
+                    }
+                    let chain = history::assemble(sources, check_cpu)?
+                        .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
+                    score(HistoryView::Project(&chain))?;
+                }
+                SourceOwner::User(owner) => {
+                    let mut sources = Vec::new();
+                    for batch in &batches {
+                        for row in 0..batch.num_rows() {
+                            scan.original.check()?;
+                            if !keys.insert(rows::text(batch, 0, row)?.to_owned()) {
+                                return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
+                            }
+                            if let Some(source) = crate::user_memory_store::rows::decode(
+                                scan.corpus,
+                                batch,
+                                row,
+                                scan.original,
+                                owner,
+                            )? {
+                                sources.push(source);
+                            }
+                        }
+                    }
+                    let chain = crate::user_memory_store::store::assemble(sources, check_cpu)?
+                        .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
+                    score(HistoryView::User(&chain))?;
+                }
             }
-            if eligible {
-                coverage = coverage.merge(EmbeddingCoverage::new(u64::from(result.2), 1));
-            }
-            if let Some(best) = result.0 {
-                semantic.push(best);
-            }
-            if let Some(candidates) = lexical.remove(&id)
-                && let Some(rank) = super::super::lexical_search::rank_group(
-                    candidates,
-                    chain,
-                    filter,
-                    include_deleted_history,
-                    check_cpu,
-                )?
-            {
-                lexical_ranks.push(rank);
-            }
-            Ok(())
+            check_cpu()
         };
-        match scan.owner {
-            SourceOwner::Project(project_id) => {
-                let mut sources = Vec::new();
-                for batch in &batches {
-                    for row in 0..batch.num_rows() {
-                        scan.original.check()?;
-                        if !keys.insert(rows::text(batch, 0, row)?.to_owned()) {
-                            return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
-                        }
-                        if let Some(source) = rows::decode(batch, row, scan.original, project_id)? {
-                            sources.push(source);
-                        }
-                    }
-                }
-                let chain = history::assemble(sources, check_cpu)?
-                    .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
-                score(HistoryView::Project(&chain))?;
-            }
-            SourceOwner::User(owner) => {
-                let mut sources = Vec::new();
-                for batch in &batches {
-                    for row in 0..batch.num_rows() {
-                        scan.original.check()?;
-                        if !keys.insert(rows::text(batch, 0, row)?.to_owned()) {
-                            return Err(MemoryStoreError::Invalid("duplicate Memory row key"));
-                        }
-                        if let Some(source) = crate::user_memory_store::rows::decode(
-                            batch,
-                            row,
-                            scan.original,
-                            owner,
-                        )? {
-                            sources.push(source);
-                        }
-                    }
-                }
-                let chain = crate::user_memory_store::store::assemble(sources, check_cpu)?
-                    .ok_or(MemoryStoreError::Invalid("orphan Memory embedding"))?;
-                score(HistoryView::User(&chain))?;
-            }
-        }
-        check_cpu()
-    };
     loop {
         before()?;
         let batch = crate::storage::read(scan.original, stream.try_next())
@@ -378,7 +443,7 @@ pub(crate) async fn rank_groups(
             .map_err(StoreError::from)?;
         before()?;
         let Some(batch) = batch else { break };
-        rows::validate_schema(&batch, scan.owner.schema().as_ref())?;
+        rows::validate_schema(&batch, scan.owner.schema(scan.corpus).as_ref())?;
         let mut start = 0;
         while start < batch.num_rows() {
             scan.original.check()?;

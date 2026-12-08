@@ -2,6 +2,7 @@ use super::{Memory, MemoryId, MemoryReference, MemoryStoreError, MemoryStoreWrit
 use super::{
     MemoryGeneration, MemoryReferenceScope, MemoryStoreReadLimits, NativeMemoryStore, native,
 };
+use crate::corpus::Corpus;
 use crate::reference_projection::ReferenceTargetKind;
 use arrow_array::RecordBatch;
 use graphit_auth::Principal;
@@ -141,21 +142,22 @@ pub(crate) enum ReadOwner<'a> {
     User(&'a crate::user_memory_store::UserMemoryOwner),
 }
 impl ReadOwner<'_> {
-    fn schema(self) -> Arc<arrow_schema::Schema> {
+    fn schema(self, corpus: Corpus) -> Arc<arrow_schema::Schema> {
         match self {
-            Self::Project(_) => rows::schema(),
-            Self::User(_) => crate::user_memory_store::user_memory_schema(),
+            Self::Project(_) => rows::schema(corpus),
+            Self::User(_) => crate::user_memory_store::rows::user_schema(corpus),
         }
     }
     fn head(
         self,
+        corpus: Corpus,
         batch: &RecordBatch,
         row: usize,
         original: &SnapshotContext,
     ) -> Result<ReadHead, MemoryStoreError> {
         let decoded = match self {
             Self::Project(project_id) => {
-                let row = rows::decode(batch, row, original, project_id)?
+                let row = rows::decode(corpus, batch, row, original, project_id)?
                     .ok_or(MemoryStoreError::Invalid("Memory reference head family"))?;
                 if row.kind != "head" {
                     return Err(MemoryStoreError::Invalid("Memory reference head family"));
@@ -167,8 +169,9 @@ impl ReadOwner<'_> {
                 }
             }
             Self::User(owner) => {
-                let row = crate::user_memory_store::rows::decode(batch, row, original, owner)?
-                    .ok_or(MemoryStoreError::Invalid("USER reference head family"))?;
+                let row =
+                    crate::user_memory_store::rows::decode(corpus, batch, row, original, owner)?
+                        .ok_or(MemoryStoreError::Invalid("USER reference head family"))?;
                 if row.kind != "head" {
                     return Err(MemoryStoreError::Invalid("USER reference head family"));
                 }
@@ -183,6 +186,7 @@ impl ReadOwner<'_> {
     }
     fn marker(
         self,
+        corpus: Corpus,
         batch: &RecordBatch,
         row: usize,
         original: &SnapshotContext,
@@ -202,7 +206,7 @@ impl ReadOwner<'_> {
             }
             Self::User(owner) => {
                 let p = crate::user_memory_store::rows::decode_reference_marker(
-                    batch, row, original, owner,
+                    corpus, batch, row, original, owner,
                 )?;
                 Ok(ReferenceProjection {
                     source: p.source,
@@ -218,6 +222,7 @@ impl ReadOwner<'_> {
 }
 #[derive(Clone, Copy)]
 pub(crate) struct ReadIdentity<'a> {
+    pub corpus: Corpus,
     pub original: &'a SnapshotContext,
     pub owner: ReadOwner<'a>,
 }
@@ -243,7 +248,11 @@ async fn head_scan(
     before: &impl Fn() -> Result<(), MemoryStoreError>,
     mut each: impl FnMut(ReadHead) -> Result<(), MemoryStoreError>,
 ) -> Result<(), MemoryStoreError> {
-    let ReadIdentity { original, owner } = identity;
+    let ReadIdentity {
+        corpus,
+        original,
+        owner,
+    } = identity;
     use futures::TryStreamExt;
     before()?;
     let mut scanner = pin.scan();
@@ -262,10 +271,10 @@ async fn head_scan(
             .map_err(StoreError::from)?;
         before()?;
         let Some(batch) = next else { break };
-        rows::validate_schema(&batch, owner.schema().as_ref())?;
+        rows::validate_schema(&batch, owner.schema(corpus).as_ref())?;
         for row in 0..batch.num_rows() {
             before()?;
-            let decoded = owner.head(&batch, row, original)?;
+            let decoded = owner.head(corpus, &batch, row, original)?;
             each(decoded)?;
         }
     }
@@ -288,7 +297,11 @@ async fn current_projection(
     limits: MemoryStoreReadLimits,
     before: &impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<ReferenceProjection, MemoryStoreError> {
-    let ReadIdentity { original, owner } = identity;
+    let ReadIdentity {
+        corpus,
+        original,
+        owner,
+    } = identity;
     use futures::TryStreamExt;
     before()?;
     let mut scanner = pin.scan();
@@ -311,10 +324,10 @@ async fn current_projection(
             .map_err(StoreError::from)?;
         before()?;
         let Some(batch) = next else { break };
-        rows::validate_schema(&batch, owner.schema().as_ref())?;
+        rows::validate_schema(&batch, owner.schema(corpus).as_ref())?;
         for row in 0..batch.num_rows() {
             before()?;
-            let p = owner.marker(&batch, row, original)?;
+            let p = owner.marker(corpus, &batch, row, original)?;
             if p.source != id || p.revision != revision || found.replace(p).is_some() {
                 return Err(MemoryStoreError::Invalid(
                     "duplicate Memory reference marker",
@@ -338,11 +351,12 @@ fn validate_embedding_nulls(batch: &RecordBatch, row: usize) -> Result<(), Memor
 }
 
 fn resolution<'a>(
+    corpus: Corpus,
     r: &MemoryReference,
     project_id: ProjectId,
     heads: &'a Heads,
 ) -> Option<(MemoryId, &'a str)> {
-    if r.target_kind != ReferenceTargetKind::Memory
+    if super::model::kind(r.target_kind) != corpus.self_kind()
         || r.scope != MemoryReferenceScope::Project(project_id)
         || r.context.is_some()
     {
@@ -354,6 +368,7 @@ fn resolution<'a>(
 }
 
 struct PageContext<'a> {
+    corpus: Corpus,
     generation: &'a MemoryGeneration,
     heads: &'a Heads,
     original: &'a SnapshotContext,
@@ -365,7 +380,7 @@ fn page_edge(
     r: &MemoryReference,
     page: &PageContext<'_>,
 ) -> Result<MemoryReferenceEdge, MemoryStoreError> {
-    let target = resolution(r, page.generation.project_id, page.heads);
+    let target = resolution(page.corpus, r, page.generation.project_id, page.heads);
 
     page.original.check()?;
     Ok(MemoryReferenceEdge {
@@ -479,7 +494,7 @@ pub(crate) async fn query_pin<E, C>(
             .map_err(StoreError::from)?;
         before()?;
         let Some(batch) = next else { break };
-        rows::validate_schema(&batch, identity.owner.schema().as_ref())?;
+        rows::validate_schema(&batch, identity.owner.schema(identity.corpus).as_ref())?;
         for row in 0..batch.num_rows() {
             before()?;
             if !keys.insert(rows::text(&batch, 0, row)?.to_owned()) {
@@ -487,7 +502,9 @@ pub(crate) async fn query_pin<E, C>(
                     "duplicate Memory reference marker",
                 ));
             }
-            let p = identity.owner.marker(&batch, row, original)?;
+            let p = identity
+                .owner
+                .marker(identity.corpus, &batch, row, original)?;
             let Some(h) = heads.get_mut(&p.source) else {
                 continue;
             };
@@ -662,7 +679,16 @@ impl NativeMemoryStore {
         query: MemoryReferencesQuery,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryReferencesRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::references_in(Corpus::Memory, original, admission, query, limits).await
+    }
+    pub(crate) async fn references_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        query: MemoryReferencesQuery,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<MemoryReferencesRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         if query.page_size.get() > 100
             || query.outgoing.is_none() && query.incoming.is_none()
             || query.outgoing.is_none() && query.outgoing_cursor.is_some()
@@ -674,6 +700,7 @@ impl NativeMemoryStore {
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
         let identity = ReadIdentity {
+            corpus,
             original,
             owner: ReadOwner::Project(project_id),
         };
@@ -724,9 +751,9 @@ impl NativeMemoryStore {
                 return Err(MemoryStoreError::Invalid("Memory reference cursor"));
             }
         }
-        native::check_read(original, admission)?;
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        native::check_read(corpus, original, admission)?;
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return if query.outgoing_cursor.is_some() || query.incoming_cursor.is_some() {
                 Err(MemoryStoreError::Invalid("Memory reference cursor"))
             } else {
@@ -734,7 +761,7 @@ impl NativeMemoryStore {
             };
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok(())
         };
         before()?;
@@ -775,6 +802,7 @@ impl NativeMemoryStore {
                     ordinal,
                     r,
                     &PageContext {
+                        corpus,
                         generation: &generation,
                         heads,
                         original,

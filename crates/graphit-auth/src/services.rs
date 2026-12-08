@@ -1,7 +1,7 @@
 //! Which embedding, rerank, Hub, presence, inventory or storage service a principal uses,
 //! and with which credential, read straight from the cached auth.json.
 use crate::{
-    AuthError, RoleIssuer,
+    AuthError, ExternalEffect, Permission, RoleIssuer,
     broker::BrokerError,
     principal::{Principal, PrincipalKind},
     profile::{
@@ -261,6 +261,15 @@ impl RoleIssuer {
             && (broker_user || matches!(principal.kind(), PrincipalKind::Role { .. }))
         {
             return Err(AuthError::Denied.into());
+        }
+        // Remote record storage (Broker discovery, STS, S3) is a remote request the
+        // installation's own callers make only with that external permission. Broker users
+        // reach it through their bearer and the Broker's PROJECT admission instead.
+        if purpose == ServicePurpose::RecordStorage && !broker_user {
+            crate::authorize(
+                principal,
+                Permission::External(ExternalEffect::RemoteRequest),
+            )?;
         }
         let snapshot = self.store().load()?;
         let document = snapshot.document();

@@ -1,29 +1,30 @@
 //! The Git coordinator borrows this module's existing authoritative writer path.
 use super::*;
-use crate::git_records::{
-    self, Capture, GitModuleReport, GitRecordModule, GitRecordsError, Prepared,
-};
+use crate::corpus::Corpus;
+use crate::git_records::{self, Capture, GitModuleReport, GitRecordsError, Prepared};
 use graphit_auth::Principal;
 use graphit_core::file_io::SnapshotContext;
 use std::sync::Arc;
 
 pub(crate) async fn capture(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     limits: MemoryStoreWriteLimits,
 ) -> Result<Option<Capture>, GitRecordsError> {
-    let Some(writer) = write::acquire(original, admission, false).await? else {
+    let Some(writer) = write::acquire(corpus, original, admission, false).await? else {
         return Ok(None);
     };
     writer.check(original, admission)?;
     Ok(Some(Capture {
-        module: GitRecordModule::Memory,
+        module: corpus.git_module(),
         limits: git_records::ReadLimits::Memory(limits.read),
         pin: writer.pin,
     }))
 }
 
 pub(crate) async fn execute(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     limits: MemoryStoreWriteLimits,
@@ -32,7 +33,7 @@ pub(crate) async fn execute(
     if let Some((report, check_working)) = prepared.noop() {
         original.check()?;
         if check_working {
-            let current = capture(original, admission, limits)
+            let current = capture(corpus, original, admission, limits)
                 .await?
                 .ok_or(MemoryStoreError::IncompleteCorpus)?;
             git_records::check_expected(&current.pin, &prepared)?;
@@ -40,7 +41,7 @@ pub(crate) async fn execute(
         }
         return Ok(report);
     }
-    let mut writer = write::acquire(original, admission, prepared.expected.is_none())
+    let mut writer = write::acquire(corpus, original, admission, prepared.expected.is_none())
         .await?
         .ok_or(MemoryStoreError::IncompleteCorpus)?;
     writer.check(original, admission)?;
@@ -48,7 +49,7 @@ pub(crate) async fn execute(
     let mut partial = Vec::new();
     if prepared.expected.is_none() {
         partial.push(GitModuleReport {
-            module: GitRecordModule::Memory,
+            module: corpus.git_module(),
             effect: git_records::GitRecordEffect::Created,
             version: writer.pin.version(),
             commit: None,
@@ -59,7 +60,7 @@ pub(crate) async fn execute(
             writer.check(original, admission)?;
             writer.pin = writer.pin.clone().materialize().await?;
             partial.push(GitModuleReport {
-                module: GitRecordModule::Memory,
+                module: corpus.git_module(),
                 effect: git_records::GitRecordEffect::Branched,
                 version: writer.pin.version(),
                 commit: None,
@@ -73,10 +74,10 @@ pub(crate) async fn execute(
             limits,
         ))
         .await
-        .map_err(|cause| index_error(cause, &partial))?;
+        .map_err(|cause| index_error(corpus, cause, &partial))?;
         if index.is_some() {
             partial.push(GitModuleReport {
-                module: GitRecordModule::Memory,
+                module: corpus.git_module(),
                 effect: git_records::GitRecordEffect::Indexed,
                 version: writer.pin.version(),
                 commit: None,
@@ -85,7 +86,7 @@ pub(crate) async fn execute(
         }
     }
     let before = || -> Result<(), GitRecordsError> {
-        native::check_write(original, admission)?;
+        native::check_write(corpus, original, admission)?;
         Ok(())
     };
     let mut result = git_records::perform(original, &mut writer.pin, &prepared, before)
@@ -104,7 +105,7 @@ pub(crate) async fn execute(
             limits,
         ))
         .await
-        .map_err(|cause| index_error(cause, &effects))?;
+        .map_err(|cause| index_error(corpus, cause, &effects))?;
         if index.is_some() {
             result.version = writer.pin.version();
         }
@@ -118,7 +119,11 @@ pub(crate) async fn execute(
     Ok(result)
 }
 
-fn index_error(cause: MemoryStoreError, partial: &[GitModuleReport]) -> GitRecordsError {
+fn index_error(
+    corpus: Corpus,
+    cause: MemoryStoreError,
+    partial: &[GitModuleReport],
+) -> GitRecordsError {
     let mut error: GitRecordsError = cause.into();
     error.partial.extend_from_slice(partial);
     if let git_records::GitRecordsCause::Memory(MemoryStoreError::IndexConfirmed {
@@ -127,7 +132,7 @@ fn index_error(cause: MemoryStoreError, partial: &[GitModuleReport]) -> GitRecor
     }) = &error.cause
     {
         error.partial.push(GitModuleReport {
-            module: GitRecordModule::Memory,
+            module: corpus.git_module(),
             effect: git_records::GitRecordEffect::Indexed,
             version: publication.generation.sdk_version,
             commit: None,
@@ -137,13 +142,14 @@ fn index_error(cause: MemoryStoreError, partial: &[GitModuleReport]) -> GitRecor
 }
 
 pub(crate) fn validate_row(
+    corpus: Corpus,
     original: &SnapshotContext,
     project: graphit_core::project_identity::ProjectId,
     batch: &arrow_array::RecordBatch,
     row: usize,
 ) -> Result<(String, Option<git_records::VectorRef>), GitRecordsError> {
-    rows::validate_schema(batch, rows::schema().as_ref())?;
-    rows::decode(batch, row, original, project)?;
+    rows::validate_schema(batch, rows::schema(corpus).as_ref())?;
+    rows::decode(corpus, batch, row, original, project)?;
     if rows::text(batch, 1, row)? == "embedding" {
         let metadata = embeddings::metadata(batch, row, rows::MemoryLayout::Project)?;
         return Ok((
@@ -160,6 +166,7 @@ pub(crate) fn validate_row(
 }
 
 pub(crate) async fn compatible_vectors(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     target: &graphit_data::lance_branch_store::BranchSnapshot,
     candidates: &std::collections::BTreeMap<String, &git_records::VectorRef>,
@@ -230,7 +237,7 @@ pub(crate) async fn compatible_vectors(
             .await?
             .map_err(BranchError::from)?;
         let Some(batch) = next else { break };
-        rows::validate_schema(&batch, rows::schema().as_ref())?;
+        rows::validate_schema(&batch, rows::schema(corpus).as_ref())?;
         for row in 0..batch.num_rows() {
             original.check()?;
             let id: MemoryId = rows::text(&batch, 2, row)?.parse()?;
@@ -241,7 +248,7 @@ pub(crate) async fn compatible_vectors(
             let project = rows::text(&batch, 3, row)?
                 .parse()
                 .map_err(|_| MemoryStoreError::Invalid("Git Memory project"))?;
-            if let Some(value) = rows::decode(&batch, row, original, project)? {
+            if let Some(value) = rows::decode(corpus, &batch, row, original, project)? {
                 found.push(value);
             }
         }

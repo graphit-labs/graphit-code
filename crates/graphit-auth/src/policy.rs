@@ -99,16 +99,25 @@ impl Permission {
             Role::Scout => matches!(
                 self,
                 Self::Read(
-                    Module::Memory | Module::Task | Module::Ast | Module::Knowledge | Module::Hub
+                    Module::Memory
+                        | Module::Task
+                        | Module::Ast
+                        | Module::Knowledge
+                        | Module::Hub
+                        | Module::Answer
                 )
             ),
             Role::Tracker => matches!(
                 self,
-                Self::Read(Module::Task | Module::Ast | Module::Knowledge) | Self::InspectGit
+                Self::Read(Module::Task | Module::Ast | Module::Knowledge | Module::Answer)
+                    | Self::InspectGit
             ),
             Role::Scribe => matches!(
                 self,
-                Self::Read(Module::Task | Module::Memory) | Self::WriteMemory | Self::WriteOwnTask
+                Self::Read(Module::Task | Module::Memory | Module::Answer)
+                    | Self::WriteMemory
+                    | Self::WriteOwnTask
+                    | Self::MutateModule(Module::Answer)
             ),
             Role::Dream => matches!(self, Self::Read(Module::Memory) | Self::WriteFencedMemory),
             Role::Coordinator => self.code().is_ok(),

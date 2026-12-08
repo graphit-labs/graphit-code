@@ -42,11 +42,12 @@ async fn committed_user_delta_retains_actual_key_cause_and_fresh_reobserve_witho
     else {
         panic!("actual USER index publication");
     };
-    let capture = native::acquire(ctx.snapshot(), &write, false)
+    let capture = native::acquire(crate::corpus::Corpus::Memory, ctx.snapshot(), &write, false)
         .await
         .unwrap()
         .unwrap();
     let chain = chain(
+        crate::corpus::Corpus::Memory,
         &capture.pin,
         ctx.snapshot(),
         &capture.owner,
@@ -65,6 +66,7 @@ async fn committed_user_delta_retains_actual_key_cause_and_fresh_reobserve_witho
     });
     let sid = UserMemoryScopeId::from_owner(&capture.owner).unwrap();
     let after = revision::derive_in_scope(
+        crate::corpus::Corpus::Memory,
         ctx.snapshot(),
         LogicalScope::User(sid.as_str()),
         &first,
@@ -80,7 +82,13 @@ async fn committed_user_delta_retains_actual_key_cause_and_fresh_reobserve_witho
         before: first.clone(),
         after: after.clone(),
     };
-    let batch = rows::mutation_batch(&chain.creation, &event, write_limits()).unwrap();
+    let batch = rows::mutation_batch(
+        crate::corpus::Corpus::Memory,
+        &chain.creation,
+        &event,
+        write_limits(),
+    )
+    .unwrap();
     let pending = capture
         .pin
         .prepare_merge(vec![batch], vec!["row_key".into()])
@@ -201,7 +209,7 @@ async fn committed_user_index_retains_actual_key_and_fresh_resolution_without_re
     )
     .await
     .unwrap();
-    let capture = native::acquire(ctx.snapshot(), &write, false)
+    let capture = native::acquire(crate::corpus::Corpus::Memory, ctx.snapshot(), &write, false)
         .await
         .unwrap()
         .unwrap();

@@ -2,6 +2,7 @@ use super::{
     model::{StoredCreation, StoredRevision},
     *,
 };
+use crate::corpus::Corpus;
 use arrow_array::{Array, BooleanArray, RecordBatch, StringArray, UInt64Array, new_null_array};
 use arrow_schema::{DataType, Field, Schema};
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
@@ -9,37 +10,31 @@ use serde::Serialize;
 use std::{collections::HashMap, io, sync::Arc};
 
 /// Exact physical layouts; neither variant carries admission or owner authority.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MemoryLayout {
     Project,
     User,
 }
-pub(super) fn schema() -> Arc<Schema> {
-    schema_for(MemoryLayout::Project)
+pub(crate) fn schema(corpus: Corpus) -> Arc<Schema> {
+    schema_for(corpus, MemoryLayout::Project)
 }
-pub(crate) fn schema_for(layout: MemoryLayout) -> Arc<Schema> {
+pub(crate) fn schema_for(corpus: Corpus, layout: MemoryLayout) -> Arc<Schema> {
     let mut fields = vec![
         field("row_key", DataType::Utf8),
         field("kind", DataType::Utf8),
         field("record_id", DataType::Utf8),
     ];
-    let label = match layout {
-        MemoryLayout::Project => {
-            fields.extend([
-                field("project_id", DataType::Utf8),
-                field("operation_version", DataType::Utf8),
-            ]);
-            "project-v2-embedding-list"
-        }
-        MemoryLayout::User => {
-            fields.extend([
-                field("installation_id", DataType::Utf8),
-                field("user_issuer", DataType::Utf8),
-                field("user_subject", DataType::Utf8),
-            ]);
-            "user-v1-embedding-list"
-        }
-    };
+    match layout {
+        MemoryLayout::Project => fields.extend([
+            field("project_id", DataType::Utf8),
+            field("operation_version", DataType::Utf8),
+        ]),
+        MemoryLayout::User => fields.extend([
+            field("installation_id", DataType::Utf8),
+            field("user_issuer", DataType::Utf8),
+            field("user_subject", DataType::Utf8),
+        ]),
+    }
     fields.extend([
         field("idempotency_key", DataType::Utf8),
         field("idempotency_actor", DataType::Utf8),
@@ -65,18 +60,18 @@ pub(crate) fn schema_for(layout: MemoryLayout) -> Arc<Schema> {
             true,
         ),
     ]);
-    Arc::new(Schema::new_with_metadata(fields, layout_metadata(label)))
+    Arc::new(Schema::new_with_metadata(
+        fields,
+        layout_metadata(corpus.layout_label(layout)),
+    ))
 }
 fn field(name: &str, ty: DataType) -> Field {
     Field::new(name, ty, false)
 }
-fn metadata() -> HashMap<String, String> {
-    layout_metadata("project-v2-embedding-list")
-}
 fn layout_metadata(label: &str) -> HashMap<String, String> {
     HashMap::from([("graphit.memory.layout".into(), label.into())])
 }
-pub(super) fn head_schema() -> Schema {
+pub(super) fn head_schema(corpus: Corpus) -> Schema {
     Schema::new_with_metadata(
         vec![
             field("record_id", DataType::Utf8),
@@ -84,7 +79,7 @@ pub(super) fn head_schema() -> Schema {
             field("updated_by", DataType::Utf8),
             field("updated_at", DataType::UInt64),
         ],
-        metadata(),
+        layout_metadata(corpus.layout_label(MemoryLayout::Project)),
     )
 }
 pub(crate) fn validate_schema(
@@ -140,22 +135,26 @@ pub(super) struct Row {
     pub tombstone: bool,
 }
 pub(super) fn valid_memory(
+    corpus: Corpus,
     original: &SnapshotContext,
     project_id: ProjectId,
     memory: &Memory,
 ) -> Result<(), MemoryStoreError> {
     valid_memory_in_scope(
+        corpus,
         original,
         crate::reference_projection::LogicalScope::Project(project_id),
         memory,
     )
 }
 pub(crate) fn valid_memory_in_scope(
+    corpus: Corpus,
     original: &SnapshotContext,
     scope: crate::reference_projection::LogicalScope<'_>,
     memory: &Memory,
 ) -> Result<(), MemoryStoreError> {
     original.check()?;
+    corpus.validate(memory)?;
     valid_actor(&memory.created_by)?;
     valid_actor(&memory.updated_by)?;
     nonblank(&memory.title)?;
@@ -182,6 +181,7 @@ pub(crate) fn valid_memory_in_scope(
     Ok(())
 }
 pub(super) fn decode(
+    corpus: Corpus,
     batch: &RecordBatch,
     row: usize,
     original: &SnapshotContext,
@@ -194,7 +194,7 @@ pub(super) fn decode(
         return Err(MemoryStoreError::Invalid("foreign Memory project"));
     }
     if kind == "embedding" {
-        super::embeddings::validate_row(batch, row)?;
+        super::embeddings::validate_row(corpus, batch, row)?;
         original.check()?;
         return Ok(None);
     }
@@ -235,14 +235,14 @@ pub(super) fn decode(
         "revision" => {
             let event: MemoryRevision =
                 serde_json::from_str::<StoredRevision>(text(batch, 17, row)?)?.into();
-            super::revision::validate_event(original, &event)?;
+            super::revision::validate_event(corpus, original, &event)?;
             (event.after.clone(), None, Some(event))
         }
         _ => return Err(MemoryStoreError::Invalid("unknown Memory row kind")),
     };
     let actor = text(batch, 6, row)?;
     valid_actor(actor)?;
-    valid_memory(original, project_id, &memory)?;
+    valid_memory(corpus, original, project_id, &memory)?;
     let row_key = if kind == "revision" {
         format!("revision/{}/{}", memory.id, memory.revision)
     } else {
@@ -336,10 +336,12 @@ pub(crate) struct EncodedRow<'a> {
     pub tombstone: bool,
 }
 pub(super) fn batch(
+    corpus: Corpus,
     event: &CreationMemory,
     limits: MemoryStoreWriteLimits,
 ) -> Result<RecordBatch, MemoryStoreError> {
     encode(
+        corpus,
         [
             EncodedRow {
                 kind: "head",
@@ -388,11 +390,13 @@ pub(super) fn batch(
     )
 }
 pub(super) fn mutation_batch(
+    corpus: Corpus,
     creation: &CreationMemory,
     event: &MemoryRevision,
     limits: MemoryStoreWriteLimits,
 ) -> Result<RecordBatch, MemoryStoreError> {
     encode(
+        corpus,
         [
             EncodedRow {
                 kind: "head",
@@ -440,10 +444,88 @@ pub(super) fn mutation_batch(
         limits,
     )
 }
+/// Rows of one whole chain in this PROJECT layout: the head of its final state, its creation,
+/// every revision (each with its own actor, version and key) and the final reference marker.
+/// Used to copy a record's complete history from another scope.
+pub(crate) fn chain_batch(
+    corpus: Corpus,
+    creation: &CreationMemory,
+    revisions: &[MemoryRevision],
+    limits: MemoryStoreWriteLimits,
+) -> Result<RecordBatch, MemoryStoreError> {
+    let current = revisions.last().map_or(&creation.memory, |r| &r.after);
+    let tombstone = revisions.last().is_some_and(|r| r.operation.deleted());
+    let owner = RowOwner::Project {
+        project_id: creation.project_id,
+        version: &creation.operation_version,
+    };
+    let mut rows = vec![
+        EncodedRow {
+            kind: "head",
+            owner,
+            key: &creation.idempotency_key,
+            actor: &creation.actor,
+            memory: current,
+            payload: serde_json::to_string(current)?,
+            tombstone,
+        },
+        EncodedRow {
+            kind: "creation",
+            owner,
+            key: &creation.idempotency_key,
+            actor: &creation.actor,
+            memory: &creation.memory,
+            payload: serde_json::to_string(&StoredCreation::from(creation.clone()))?,
+            tombstone: false,
+        },
+    ];
+    for event in revisions {
+        rows.push(EncodedRow {
+            kind: "revision",
+            owner: RowOwner::Project {
+                project_id: event.project_id,
+                version: &event.operation_version,
+            },
+            key: event.operation.key(),
+            actor: &event.actor,
+            memory: &event.after,
+            payload: serde_json::to_string(&StoredRevision::from(event.clone()))?,
+            tombstone: event.operation.deleted(),
+        });
+    }
+    rows.push(EncodedRow {
+        kind: "references",
+        owner,
+        key: "",
+        actor: "",
+        memory: current,
+        payload: super::references::payload(
+            creation.project_id,
+            &creation.operation_version,
+            current,
+            tombstone,
+            limits,
+        )?,
+        tombstone,
+    });
+    encode_many(corpus, &rows, limits)
+}
 pub(crate) fn encode(
+    corpus: Corpus,
     rows: [EncodedRow<'_>; 3],
     limits: MemoryStoreWriteLimits,
 ) -> Result<RecordBatch, MemoryStoreError> {
+    encode_many(corpus, &rows, limits)
+}
+/// Encode any number of rows of one layout into one batch, published in one commit.
+pub(crate) fn encode_many(
+    corpus: Corpus,
+    rows: &[EncodedRow<'_>],
+    limits: MemoryStoreWriteLimits,
+) -> Result<RecordBatch, MemoryStoreError> {
+    if rows.is_empty() {
+        return Err(MemoryStoreError::Invalid("empty Memory row batch"));
+    }
     let keys: Vec<_> = rows
         .iter()
         .map(|r| {
@@ -568,7 +650,7 @@ pub(crate) fn encode(
         };
         columns.push(a);
     }
-    let schema = schema_for(layout);
+    let schema = schema_for(corpus, layout);
     columns.extend(
         schema
             .fields()

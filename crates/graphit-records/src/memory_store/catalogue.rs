@@ -1,4 +1,5 @@
 use super::{native, read, *};
+use crate::corpus::Corpus;
 use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use graphit_data::lance_branch_store::BranchSnapshot;
@@ -39,22 +40,39 @@ impl NativeMemoryStore {
         filter: MemoryListFilter,
         limits: MemoryStoreReadLimits,
     ) -> Result<MemoryListRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::list_in(Corpus::Memory, original, admission, filter, limits).await
+    }
+    pub(crate) async fn list_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        filter: MemoryListFilter,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<MemoryListRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         if let Some(tag) = &filter.tag {
             nonblank(tag)?;
         }
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(MemoryListRead::NoCorpus);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         let project = admission.project()?;
         let project_id = native::project_id(project.scope)?;
-        let memories =
-            collect(&capture.pin, original, project_id, &filter, limits, &before).await?;
+        let memories = collect(
+            corpus,
+            &capture.pin,
+            original,
+            project_id,
+            &filter,
+            limits,
+            &before,
+        )
+        .await?;
         let generation = native::generation(&capture.pin, project_id, project.version.version());
         before()?;
         Ok(MemoryListRead::Published {
@@ -65,6 +83,7 @@ impl NativeMemoryStore {
 }
 
 pub(super) async fn collect(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     project_id: ProjectId,
@@ -73,6 +92,7 @@ pub(super) async fn collect(
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Vec<Memory>, MemoryStoreError> {
     let rows = read::exact_rows(
+        corpus,
         pin,
         "kind = 'head' AND superseded = false AND tombstone = false",
         original,

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { Brain, ChevronRight, CircleStop, Hourglass, Loader2, Send, Wrench, X } from 'lucide-react'
+import { Brain, ChevronRight, CircleStop, Hourglass, Loader2, MessageSquareText, Send, Wrench, X } from 'lucide-react'
 import { useLiveActions } from '@/api/queries'
 import type { LiveEvent, LiveEventData } from '@/api/schemas'
 import { Markdown } from '@/components/markdown'
@@ -158,6 +158,18 @@ function Step({ event, result, binding }: { event: LiveEvent; result?: ToolResul
       return data.outcome === 'cancelled' ? <li className="text-sm text-fg-muted">{t('live.cancelled')}</li> : null
     case 'prep':
       return <li className="text-sm text-fg-muted">{data.message}</li>
+    case 'answer':
+      // The completed turn is kept as one of the asker's Answers.
+      return data.saved && data.answer_id ? (
+        <li>
+          <Link to={`/answers/user/${encodeURIComponent(data.answer_id)}`} className="inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline">
+            <MessageSquareText aria-hidden className="size-4" />
+            {t('live.savedAsAnswer')}
+          </Link>
+        </li>
+      ) : (
+        <li className="text-sm text-fg-muted">{t('live.answerNotSaved')}</li>
+      )
     default:
       return null
   }

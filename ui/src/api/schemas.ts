@@ -44,6 +44,9 @@ export const capabilities = z.object({
     task_write: z.boolean(),
     memory_write: z.boolean(),
     semantic_search: z.boolean(),
+    /** Saved Answers (the `answer` module) and refining them with the default agent. */
+    answers: z.boolean(),
+    answer_refine: z.boolean(),
   }),
   agent: agentStatus,
 })
@@ -564,6 +567,10 @@ export const liveEventData = z.discriminatedUnion('type', [
   z.object({ type: z.literal('stderr'), text: z.string() }),
   z.object({ type: z.literal('error'), code: z.string() }),
   z.object({ type: z.literal('turn_done'), outcome: z.enum(['completed', 'cancelled', 'failed']), joined: z.boolean(), clean: z.boolean() }),
+  /** A completed Live turn was kept as one of the asker's Answers (or could not be). */
+  z.object({ type: z.literal('answer'), answer_id: z.string().nullish(), revision: z.number().nullish(), saved: z.boolean() }),
+  /** An Answer refinement wrote `revision`; `reply` is the agent's reply. */
+  z.object({ type: z.literal('refined'), answer_id: z.string(), revision: z.number(), reply: z.string() }),
 ])
 export type LiveEventData = z.infer<typeof liveEventData>
 export const liveEvent = z.object({ sequence: z.string(), turn_id: z.string().nullish(), data: liveEventData })
@@ -579,3 +586,199 @@ export const liveCatalog = z.object({
   bindings: z.array(liveAgent),
 })
 export type LiveCatalog = z.infer<typeof liveCatalog>
+
+// ── Answers (graphit-records answer_store, foreground_answers.rs, answer_refine.rs) ──
+export const answerScopeName = z.enum(['user', 'project'])
+export type AnswerScopeName = z.infer<typeof answerScopeName>
+export const answerScope = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('user') }),
+  z.object({ kind: z.literal('project'), project_id: z.string(), version: z.string() }),
+])
+export const answerOrigin = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('live'),
+    live_session_id: z.string(),
+    turn_id: z.string(),
+    project_id: z.string(),
+    project_version: z.string(),
+    binding: z.string(),
+    model: z.string().nullish(),
+    contexts: z.array(z.string()),
+  }),
+  z.object({ kind: z.literal('agent'), binding: z.string(), session_id: z.string().nullish() }),
+  z.object({ kind: z.literal('cli') }),
+  z.object({ kind: z.literal('ui') }),
+])
+export type AnswerOrigin = z.infer<typeof answerOrigin>
+export const sharedFrom = z.object({ user_answer_id: z.string(), user_revision: z.number(), shared_by: z.string(), shared_at: z.number() })
+export const answerIntent = z.enum(['correct', 'clarify', 'expand', 'ask', 'edit'])
+export type AnswerIntent = z.infer<typeof answerIntent>
+/** What a person may ask of an Answer (`edit` is an agent's or the CLI's direct change). */
+export const REFINE_INTENTS = ['correct', 'clarify', 'expand', 'ask'] as const
+export type RefineIntent = (typeof REFINE_INTENTS)[number]
+/** A passage of the document; `start..end` are UTF-8 byte offsets. */
+export const answerQuote = z.object({ text: z.string(), start: z.number(), end: z.number() })
+export type AnswerQuote = z.infer<typeof answerQuote>
+export const answerTurn = z.object({
+  turn_id: z.string(),
+  intent: answerIntent,
+  instruction: z.string(),
+  quote: answerQuote.nullish(),
+  reply: z.string(),
+  binding: z.string().nullish(),
+  model: z.string().nullish(),
+  from_revision: z.number(),
+  to_revision: z.number(),
+})
+export type AnswerTurn = z.infer<typeof answerTurn>
+export const answerShare = z.object({
+  action: z.enum(['shared', 'unshared']),
+  by: z.string(),
+  at: z.number(),
+  project_id: z.string(),
+  project_version: z.string(),
+  source_revision: z.number(),
+})
+export type AnswerShare = z.infer<typeof answerShare>
+export const answerSummary = z.object({
+  id: z.string(),
+  scope: answerScope,
+  revision: z.number(),
+  title: z.string(),
+  question: z.string(),
+  origin: answerOrigin,
+  shared_from: sharedFrom.nullish(),
+  turn_count: z.number(),
+  created_by: z.string(),
+  updated_by: z.string(),
+  created_at: z.number(),
+  updated_at: z.number(),
+})
+export type AnswerSummary = z.infer<typeof answerSummary>
+export const answer = answerSummary.extend({ document: z.string(), references: z.array(z.unknown()), reference_generation: z.number() })
+export type Answer = z.infer<typeof answer>
+export const answerChange = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('created') }),
+  z.object({ kind: z.literal('turn'), turn: answerTurn }),
+  z.object({ kind: z.literal('share'), share: answerShare }),
+  z.object({ kind: z.literal('updated') }),
+  z.object({ kind: z.literal('deleted'), reason: z.string() }),
+])
+export type AnswerChange = z.infer<typeof answerChange>
+export const answerRevision = z.object({ revision: z.number(), by: z.string(), at: z.number(), change: answerChange, title: z.string(), document: z.string() })
+export type AnswerRevision = z.infer<typeof answerRevision>
+const threadBase = { revision: z.number(), by: z.string(), at: z.number() }
+export const answerThreadEntry = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('question'), ...threadBase, question: z.string(), origin: answerOrigin }),
+  z.object({ kind: z.literal('turn'), ...threadBase, turn: answerTurn }),
+  z.object({ kind: z.literal('share'), ...threadBase, share: answerShare }),
+])
+export type AnswerThreadEntry = z.infer<typeof answerThreadEntry>
+export const answerDetail = z.object({
+  actors: actors.optional(),
+  answer,
+  revisions: z.array(answerRevision).optional(),
+  thread: z.array(answerThreadEntry).optional(),
+})
+export type AnswerDetail = z.infer<typeof answerDetail>
+export const answerHistory = z.object({ actors: actors.optional(), answer, deleted: z.boolean(), revisions: z.array(answerRevision) })
+export type AnswerHistory = z.infer<typeof answerHistory>
+export const answerList = z.object({ actors: actors.optional(), answers: z.array(answerSummary), total: z.number(), next_offset: z.number().nullish() })
+export const answerHit = z.object({
+  id: z.string(),
+  scope: answerScopeName,
+  revision: z.number(),
+  title: z.string(),
+  question: z.string(),
+  snippet: z.string(),
+  score: z.number(),
+  matched_revision: z.number(),
+  shared_from: sharedFrom.nullish(),
+  updated_by: z.string(),
+  created_at: z.number(),
+  updated_at: z.number(),
+})
+export type AnswerHit = z.infer<typeof answerHit>
+export const answerSearch = z.object({
+  actors: actors.optional(),
+  mode: z.string(),
+  total: z.number(),
+  hits: z.array(answerHit),
+  degraded: z.string().nullish(),
+})
+export const answerShares = z.object({
+  actors: actors.optional(),
+  mine: z.array(
+    z.object({
+      answer: answerSummary,
+      state: z.enum(['private', 'shared']),
+      project_id: z.string().nullish(),
+      project_version: z.string().nullish(),
+      shared_at: z.number().nullish(),
+    }),
+  ),
+  mine_total: z.number(),
+  project: z.array(z.object({ answer: answerSummary, shared_by: z.string(), shared_at: z.number() })),
+  project_total: z.number(),
+})
+export type AnswerShares = z.infer<typeof answerShares>
+/** Receipt of a save, share, unshare or delete. */
+export const answerWritten = z.object({ id: z.string(), scope: answerScopeName, revision: z.number(), title: z.string().optional(), deleted: z.boolean().optional() })
+/** A refinement job: `running`, then `completed` with the new `revision` and `reply`, or `failed` with the `error`. */
+export const refineStatus = z.object({
+  turn_id: z.string(),
+  answer_id: z.string(),
+  scope: answerScopeName,
+  from_revision: z.number(),
+  state: z.enum(['running', 'completed', 'failed']),
+  revision: z.number().nullish(),
+  reply: z.string().nullish(),
+  error: z.object({ code: z.string(), message: z.string().nullish() }).nullish(),
+})
+export type RefineStatus = z.infer<typeof refineStatus>
+
+// ── Unified search (unified_search.rs; POST /api/search) ───────────────────
+export const SEARCH_KINDS = ['task', 'session', 'memory', 'answer', 'knowledge', 'ast'] as const
+export const searchKind = z.enum(SEARCH_KINDS)
+export type SearchKind = z.infer<typeof searchKind>
+export const searchHit = z.object({
+  kind: searchKind,
+  id: z.string(),
+  scope: answerScopeName,
+  title: z.string(),
+  snippet: z.string().nullish(),
+  score: z.number(),
+  created_at: z.string().nullish(),
+  updated_at: z.string().nullish(),
+  version: z.string().nullish(),
+})
+export type SearchHit = z.infer<typeof searchHit>
+export const searchLeg = z.object({
+  kind: searchKind,
+  scope: answerScopeName,
+  count: z.number(),
+  status: z.enum(['ok', 'degraded', 'skipped', 'failed']),
+  reason: z.string().nullish(),
+  code: z.string().nullish(),
+})
+export type SearchLeg = z.infer<typeof searchLeg>
+export const searchBucket = z.object({
+  key: z.string().optional(),
+  start: z.string().optional(),
+  end: z.string().optional(),
+  count: z.number(),
+  kinds: z.record(z.string(), z.number()),
+  ids: z.array(z.string()),
+})
+export type SearchBucket = z.infer<typeof searchBucket>
+export const searchPeriod = z.enum(['day', 'week', 'month'])
+export type SearchPeriod = z.infer<typeof searchPeriod>
+export const unifiedSearch = z.object({
+  mode: z.enum(['fts', 'semantic', 'hybrid']),
+  sort: z.enum(['relevance', 'recent', 'timeline']),
+  total: z.number(),
+  timeline: z.object({ period: searchPeriod, buckets: z.array(searchBucket), undated: searchBucket.optional() }).optional(),
+  hits: z.array(searchHit),
+  legs: z.array(searchLeg),
+})
+export type UnifiedSearch = z.infer<typeof unifiedSearch>

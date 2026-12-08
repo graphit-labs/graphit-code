@@ -90,8 +90,19 @@ pub(crate) enum SourceKey {
     ProjectTask,
     ProjectMemory,
     ProjectKnowledge,
+    ProjectAnswer,
     UserMemory,
+    UserAnswer,
     ImportedKnowledge { artifact: ArtifactSelector },
+}
+impl SourceKey {
+    /// A source read inside the selected project.
+    pub(crate) fn project(&self) -> bool {
+        matches!(
+            self,
+            Self::ProjectTask | Self::ProjectMemory | Self::ProjectKnowledge | Self::ProjectAnswer
+        )
+    }
 }
 pub(crate) fn text(value: &str, limits: ContentLimits) -> Result<(), &'static str> {
     if value.is_empty() || value.contains('\0') || value.len() > limits.max_scalar_bytes {

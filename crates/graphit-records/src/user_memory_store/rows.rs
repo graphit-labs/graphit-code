@@ -6,7 +6,7 @@ use crate::memory_store::{
     rows::{self as shared, EncodedRow, MemoryLayout, RowOwner, schema_for},
     write,
 };
-use crate::reference_projection::LogicalScope;
+use crate::{corpus::Corpus, reference_projection::LogicalScope};
 use arrow_array::{Array, RecordBatch};
 use arrow_schema::Schema;
 use graphit_core::file_io::SnapshotContext;
@@ -17,7 +17,11 @@ use std::sync::Arc;
 ///
 /// This schema describes data and cannot authorize an SDK open or directory birth.
 pub fn user_memory_schema() -> Arc<Schema> {
-    schema_for(MemoryLayout::User)
+    user_schema(Corpus::Memory)
+}
+/// The USER layout of one corpus.
+pub(crate) fn user_schema(corpus: Corpus) -> Arc<Schema> {
+    schema_for(corpus, MemoryLayout::User)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -79,6 +83,7 @@ fn owner_header(
     Ok(())
 }
 pub(crate) fn decode(
+    corpus: Corpus,
     batch: &RecordBatch,
     row: usize,
     original: &SnapshotContext,
@@ -87,7 +92,12 @@ pub(crate) fn decode(
     original.check()?;
     owner_header(batch, row, owner)?;
     if shared::text(batch, 1, row)? == "embedding" {
-        domain::embeddings::validate_row_for_layout(batch, row, shared::MemoryLayout::User)?;
+        domain::embeddings::validate_row_for_layout(
+            corpus,
+            batch,
+            row,
+            shared::MemoryLayout::User,
+        )?;
         original.check()?;
         return Ok(None);
     }
@@ -98,7 +108,7 @@ pub(crate) fn decode(
     }
     let kind = shared::text(batch, 1, row)?;
     if kind == "references" {
-        decode_reference_marker(batch, row, original, owner)?;
+        decode_reference_marker(corpus, batch, row, original, owner)?;
         return Ok(None);
     }
     let scope_id = UserMemoryScopeId::from_owner(owner)?;
@@ -144,12 +154,13 @@ pub(crate) fn decode(
             if event.owner != *owner {
                 return Err(MemoryStoreError::Invalid("foreign USER audit owner"));
             }
-            revision::validate_in_scope(original, scope, &event.operation, usize::MAX)?;
-            shared::valid_memory_in_scope(original, scope, &event.before)?;
-            shared::valid_memory_in_scope(original, scope, &event.after)?;
+            revision::validate_in_scope(corpus, original, scope, &event.operation, usize::MAX)?;
+            shared::valid_memory_in_scope(corpus, original, scope, &event.before)?;
+            shared::valid_memory_in_scope(corpus, original, scope, &event.after)?;
             if event.operation.expected() != event.before.revision
                 || event.after.revision < 2
                 || revision::derive_in_scope(
+                    corpus,
                     original,
                     scope,
                     &event.before,
@@ -164,7 +175,7 @@ pub(crate) fn decode(
         }
         _ => return Err(MemoryStoreError::Invalid("unknown USER Memory row kind")),
     };
-    shared::valid_memory_in_scope(original, scope, &memory)?;
+    shared::valid_memory_in_scope(corpus, original, scope, &memory)?;
     let actor = shared::text(batch, 7, row)?;
     domain::valid_actor(actor)?;
     let key = shared::text(batch, 6, row)?;
@@ -217,13 +228,14 @@ pub(crate) fn decode(
 }
 /// Complete private reference-family decoder; callers cannot bypass owner/header checks.
 pub(crate) fn decode_reference_marker(
+    corpus: Corpus,
     batch: &RecordBatch,
     row: usize,
     original: &SnapshotContext,
     owner: &UserMemoryOwner,
 ) -> Result<Marker, MemoryStoreError> {
     original.check()?;
-    shared::validate_schema(batch, user_memory_schema().as_ref())?;
+    shared::validate_schema(batch, user_schema(corpus).as_ref())?;
     owner_header(batch, row, owner)?;
     if shared::text(batch, 1, row)? != "references"
         || batch.columns().iter().skip(19).any(|a| !a.is_null(row))
@@ -300,11 +312,13 @@ fn marker(
     )
 }
 pub(super) fn creation_batch(
+    corpus: Corpus,
     event: &UserCreationMemory,
     limits: MemoryStoreWriteLimits,
 ) -> Result<RecordBatch, MemoryStoreError> {
     let owner = RowOwner::User(&event.owner);
     shared::encode(
+        corpus,
         [
             EncodedRow {
                 kind: "head",
@@ -346,6 +360,7 @@ pub(super) fn creation_batch(
     )
 }
 pub(super) fn mutation_batch(
+    corpus: Corpus,
     creation: &UserCreationMemory,
     event: &UserMemoryRevision,
     limits: MemoryStoreWriteLimits,
@@ -353,6 +368,7 @@ pub(super) fn mutation_batch(
     let owner = RowOwner::User(&event.owner);
     let tombstone = event.operation.deleted();
     shared::encode(
+        corpus,
         [
             EncodedRow {
                 kind: "head",
@@ -393,4 +409,81 @@ pub(super) fn mutation_batch(
         ],
         limits,
     )
+}
+/// Rows of one whole chain in this USER layout: the head of its final state, its creation,
+/// every revision with its own actor and key, and the final reference marker. Used to copy a
+/// record's complete history from another scope.
+pub(crate) fn chain_batch(
+    corpus: Corpus,
+    creation: &UserCreationMemory,
+    revisions: &[UserMemoryRevision],
+    limits: MemoryStoreWriteLimits,
+) -> Result<RecordBatch, MemoryStoreError> {
+    let owner = RowOwner::User(&creation.owner);
+    let current = revisions.last().map_or(&creation.memory, |r| &r.after);
+    let tombstone = revisions.last().is_some_and(|r| r.operation.deleted());
+    let mut rows = vec![
+        EncodedRow {
+            kind: "head",
+            owner,
+            key: &creation.idempotency_key,
+            actor: &creation.actor,
+            memory: current,
+            payload: shared::bounded_json(current, limits.max_row_bytes.get())?,
+            tombstone,
+        },
+        EncodedRow {
+            kind: "creation",
+            owner,
+            key: &creation.idempotency_key,
+            actor: &creation.actor,
+            memory: &creation.memory,
+            payload: shared::bounded_json(
+                &StoredCreation {
+                    owner: creation.owner.clone(),
+                    actor: creation.actor.clone(),
+                    input: StoredInput::new(
+                        creation.idempotency_key.clone(),
+                        creation.input.clone(),
+                    ),
+                    memory: creation.memory.clone(),
+                },
+                limits.max_row_bytes.get(),
+            )?,
+            tombstone: false,
+        },
+    ];
+    for event in revisions {
+        if event.owner != creation.owner {
+            return Err(MemoryStoreError::Invalid("foreign USER audit owner"));
+        }
+        rows.push(EncodedRow {
+            kind: "revision",
+            owner,
+            key: event.operation.key(),
+            actor: &event.actor,
+            memory: &event.after,
+            payload: shared::bounded_json(
+                &StoredRevision {
+                    owner: event.owner.clone(),
+                    actor: event.actor.clone(),
+                    operation: event.operation.clone().into(),
+                    before: event.before.clone(),
+                    after: event.after.clone(),
+                },
+                limits.max_row_bytes.get(),
+            )?,
+            tombstone: event.operation.deleted(),
+        });
+    }
+    rows.push(EncodedRow {
+        kind: "references",
+        owner,
+        key: "",
+        actor: "",
+        memory: current,
+        payload: marker(&creation.owner, current, tombstone, limits)?,
+        tombstone,
+    });
+    shared::encode_many(corpus, &rows, limits)
 }

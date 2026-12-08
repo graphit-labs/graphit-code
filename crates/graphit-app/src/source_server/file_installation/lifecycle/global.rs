@@ -101,6 +101,19 @@ pub(in crate::source_server) fn apply(
         Ok(changed) => {
             outcome["publication"] =
                 json!({"change":if changed {"MetadataRemoved"} else {"VerifiedUnchanged"}});
+            // A server MCP's folder goes with the last cached version of its artifact.
+            if input.kind == ArtifactType::Mcp
+                && target == InstallationTarget::GlobalCache
+                && !writer
+                    .snapshot()
+                    .entries()
+                    .any(|(kind, id, _)| kind == ArtifactType::Mcp && id == input.id)
+            {
+                let name = input.id.rsplit('/').next().unwrap_or(&input.id);
+                if graphit_hub::mcp_server::validate_name(name).is_ok() {
+                    super::super::mcp_server::remove_global(state, name, outcome)?;
+                }
+            }
         }
         Err(cause) => {
             if current().is_ok() {

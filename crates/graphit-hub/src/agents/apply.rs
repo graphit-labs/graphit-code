@@ -164,6 +164,17 @@ pub fn install(
     Ok(report)
 }
 
+/// The value at `key` in a project-relative structured file, `None` when the file or the
+/// key is absent. Comments and trailing commas are accepted in JSON, as agents accept them.
+pub fn read(root: &Path, file: &Path, format: Format, key: &[String]) -> io::Result<Option<Value>> {
+    let text = match fs::read_to_string(root.join(file)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Document::parse(format == Format::Json, &text)?.get(key)
+}
+
 /// Remove everything the owners installed that no other owner still uses.
 pub fn remove(
     root: &Path,

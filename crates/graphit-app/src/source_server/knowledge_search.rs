@@ -584,6 +584,18 @@ pub(super) async fn call(
     call: CallToolRequestParams,
     context: McpRequestContext<RoleServer>,
 ) -> CallToolResult {
+    let Some(parts) = context.extensions.get::<Parts>() else {
+        return failure("incoming_credentials_required");
+    };
+    call_with(server, call, &parts.headers, context.ct).await
+}
+/// [`call`] with the request's headers and cancellation.
+pub(super) async fn call_with(
+    server: &SourceServer,
+    call: CallToolRequestParams,
+    headers: &axum::http::HeaderMap,
+    cancelled: CancellationToken,
+) -> CallToolResult {
     let input: Arguments =
         match serde_json::from_value(Value::Object(call.arguments.unwrap_or_default())) {
             Ok(input) => input,
@@ -597,11 +609,7 @@ pub(super) async fn call(
         Ok(selected) => selected,
         Err(code) => return failure(code),
     };
-    let Some(parts) = context.extensions.get::<Parts>() else {
-        return failure("incoming_credentials_required");
-    };
-    let local = match parts
-        .headers
+    let local = match headers
         .get("x-graphit-auth-origin")
         .and_then(|value| value.to_str().ok())
     {
@@ -609,8 +617,7 @@ pub(super) async fn call(
         Some("local") => true,
         _ => return failure("credential_origin_required"),
     };
-    let Some(raw) = parts
-        .headers
+    let Some(raw) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
@@ -618,8 +625,7 @@ pub(super) async fn call(
     else {
         return failure("credential_required");
     };
-    let session = parts
-        .headers
+    let session = headers
         .get("mcp-session-id")
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
@@ -636,7 +642,7 @@ pub(super) async fn call(
     {
         let mut jobs = tokio::select! {
             jobs = state.jobs.lock() => jobs,
-            () = context.ct.cancelled() => return failure("request_cancelled_or_expired"),
+            () = cancelled.cancelled() => return failure("request_cancelled_or_expired"),
             () = state.stop.cancelled() => return failure("stopped"),
             () = tokio::time::sleep_until(deadline.into()) => return failure("request_cancelled_or_expired"),
         };
@@ -670,13 +676,13 @@ pub(super) async fn call(
     }
     tokio::select! {
         result = receive => match result {
-            Ok(_) if context.ct.is_cancelled() || cancel.is_cancelled() || state.stop.is_cancelled() => failure("request_cancelled_or_expired"),
+            Ok(_) if cancelled.is_cancelled() || cancel.is_cancelled() || state.stop.is_cancelled() => failure("request_cancelled_or_expired"),
             Ok(_) if Instant::now() >= deadline => failure("request_cancelled_or_expired"),
             Ok(Ok(payload)) => crate::mcp_output::typed(payload),
             Ok(Err(error)) => error.response(),
             Err(_) => failure("native_job_failed"),
         },
-        () = context.ct.cancelled() => failure("request_cancelled_or_expired"),
+        () = cancelled.cancelled() => failure("request_cancelled_or_expired"),
         () = state.stop.cancelled() => failure("stopped"),
         () = tokio::time::sleep_until(deadline.into()) => failure("request_cancelled_or_expired"),
     }

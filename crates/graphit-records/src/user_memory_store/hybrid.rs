@@ -1,5 +1,6 @@
 //! USER lexical and semantic ranks fused over one admitted native read pin.
 use super::{NativeUserMemoryStore, UserMemoryGeneration, native, store};
+use crate::corpus::Corpus;
 use crate::memory_store::{
     MemoryEmbeddingIdentity, MemoryEmbeddingUnavailable, MemoryHybridHit, MemoryHybridQuery,
     MemoryStoreError, MemoryStoreReadLimits,
@@ -40,7 +41,27 @@ impl NativeUserMemoryStore {
         query_vector: &[f32],
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryHybridSearchRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_hybrid_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query,
+            query_vector,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_hybrid_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query: MemoryHybridQuery,
+        query_vector: &[f32],
+        limits: MemoryStoreReadLimits,
+    ) -> Result<UserMemoryHybridSearchRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         query.check(limits)?;
         if query_vector.len() != identity.dimensions().get() as usize
             || query_vector.iter().any(|v| !v.is_finite())
@@ -48,8 +69,10 @@ impl NativeUserMemoryStore {
             return Err(MemoryStoreError::Invalid("Memory query vector"));
         }
         let super::UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeUserMemoryStore::capture_embeddings(original, admission, identity, limits)
-                .await?
+            NativeUserMemoryStore::capture_embeddings_in(
+                corpus, original, admission, identity, limits,
+            )
+            .await?
         else {
             return Ok(UserMemoryHybridSearchRead::NoCorpus);
         };
@@ -68,10 +91,32 @@ impl NativeUserMemoryStore {
         query_vector: &[f32],
         limits: MemoryStoreReadLimits,
     ) -> Result<(UserMemoryHybridSearchRead, EmbeddingCoverage), MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::search_hybrid_covered_in(
+            Corpus::Memory,
+            original,
+            admission,
+            identity,
+            query,
+            query_vector,
+            limits,
+        )
+        .await
+    }
+    pub(crate) async fn search_hybrid_covered_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        identity: MemoryEmbeddingIdentity,
+        query: MemoryHybridQuery,
+        query_vector: &[f32],
+        limits: MemoryStoreReadLimits,
+    ) -> Result<(UserMemoryHybridSearchRead, EmbeddingCoverage), MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         let super::UserMemoryEmbeddingCorpusRead::Published(mut corpus) =
-            NativeUserMemoryStore::capture_embeddings(original, admission, identity, limits)
-                .await?
+            NativeUserMemoryStore::capture_embeddings_in(
+                corpus, original, admission, identity, limits,
+            )
+            .await?
         else {
             return Ok((
                 UserMemoryHybridSearchRead::NoCorpus,
@@ -93,6 +138,9 @@ impl super::UserMemoryEmbeddingCorpus {
         query_vector: &[f32],
     ) -> Result<UserMemoryHybridSearchRead, MemoryStoreError> {
         self.check_read(original, admission)?;
+        if query.corpus() != self.corpus() {
+            return Err(MemoryStoreError::Invalid("hybrid query corpus"));
+        }
         let limits = self.state.limits;
         let (expanded, options) = query.into_parts(limits)?;
         if query_vector.len() != self.state.identity.dimensions().get() as usize
@@ -118,6 +166,7 @@ impl super::UserMemoryEmbeddingCorpus {
                 .await?;
         let ranked = crate::memory_store::embeddings::query::rank_groups(
             &EmbeddingScan {
+                corpus: read.corpus,
                 pin: &read.pin,
                 original,
                 owner: SourceOwner::User(&read.owner),
@@ -151,6 +200,7 @@ impl super::UserMemoryEmbeddingCorpus {
         for matched in fused.into_iter().take(options.top_k.get()) {
             before()?;
             let chain = store::chain(
+                read.corpus,
                 &read.pin,
                 original,
                 &read.owner,

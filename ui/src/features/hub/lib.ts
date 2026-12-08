@@ -14,6 +14,19 @@ export function mainFile(kind: string, id: string): string {
   return kind === 'skill' ? 'SKILL.md' : kind === 'mcp' ? 'mcp.json' : kind === 'power' ? POWER_MANIFEST : kind === 'hook' ? base : `${base}.md`
 }
 
+/** The program of an MCP server artifact, a folder with `server.py` and its lock (`graphit mcp run`). */
+export const MCP_SERVER_FILE = 'server.py'
+
+/**
+ * The file a preview opens first: `mainFile`, except that an MCP artifact opens its
+ * `server.py` when it has one and its `mcp.json` otherwise. `server` is the read of `server.py`
+ * (only asked for an MCP artifact); while it runs the answer is undefined.
+ */
+export function previewFile(kind: string, id: string, server: { isSuccess: boolean; isError: boolean }): string | undefined {
+  if (kind !== 'mcp' || server.isError) return mainFile(kind, id)
+  return server.isSuccess ? MCP_SERVER_FILE : undefined
+}
+
 /** A power's one file: the artifacts it installs together. */
 export const POWER_MANIFEST = 'POWER.json'
 

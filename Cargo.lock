@@ -4272,6 +4272,7 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
+ "jiff",
  "ksni",
  "lance",
  "lance-index",

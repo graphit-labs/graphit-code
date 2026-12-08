@@ -160,6 +160,8 @@ async fn update_body(
         &write,
         current.id,
         UpdateMemory {
+            annotation: Default::default(),
+            extension: Default::default(),
             title: None,
             body: Some(body.into()),
             classification: None,

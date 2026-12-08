@@ -190,6 +190,7 @@ pub(super) async fn apply(
         Some(graphit_hub::registry::Owner::Direct),
         original,
         &current,
+        outcome,
     );
     match result {
         Ok(publication) => {

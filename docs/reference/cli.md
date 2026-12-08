@@ -52,6 +52,16 @@ Graphit's own installation directory), never an agent's home configuration such 
 | `roles run --prompt P [--role R] [--model M]` | run a helper agent |
 | `skills sync [--agent A]` | module skills |
 | `mcp [--project-dir D]` | serve MCP over stdio (used by agents) |
+| `mcp run <name>` | start the MCP server artifact `.graphit/mcp/<name>` (else the machine's) through uv over stdio; what agents run |
+| `mcp add <name>` | write `graphit mcp run <name>` into the MCP config of the project's agents |
+
+## Search
+
+[One ranked search](../guides/search.md) over every module.
+
+| Command | Does |
+|---|---|
+| `search <text> [--mode fts\|semantic\|hybrid] [--kind task,session,memory,answer,knowledge,ast] [--scope project\|user\|all] [--since T] [--until T] [--sort relevance\|recent\|timeline] [--period day\|week\|month] [--limit N]` | search every kind at once; `--since`/`--until` take RFC 3339, `YYYY-MM-DD` or `7d`/`2w`; prints `{hits, legs, timeline?}` |
 
 ## Code (AST)
 
@@ -84,7 +94,29 @@ Graphit's own installation directory), never an agent's home configuration such 
 | `memory get <id> [--history] [--scope S]` | read a record, optionally with its revisions |
 | `memory save [--id ID] [--title T] [--body B \| --body-file F] [--classification C] [--tag T]… [--mandatory[=BOOL]] [--important[=BOOL]] [--scope S]` | create (no `--id`) or change; prints `{id, revision}` |
 | `memory delete <id> [--scope S]` | delete (history is kept) |
-| `memory index [--scope S] [--refresh]` | build or refresh the search index |
+| `memory index [--scope S] [--refresh]` | build or refresh the search index (and the Answers index when enabled) |
+
+## Answers
+
+Saved explanations ([Answers](../guides/answers.md)). `--scope user` (default) is your own;
+`--scope project` is the project's shared Answers.
+
+| Command | Does |
+|---|---|
+| `answer list [--limit N] [--cursor C] [--scope S]` | latest Answers first |
+| `answer search <text> [--mode fts\|semantic\|hybrid] [--limit N] [--scope S]` | search; without a model, falls back to `fts` |
+| `answer get <id> [--thread] [--history] [--scope S]` | read one, with its question and refinements or every revision |
+| `answer save [--id ID] [--question Q] [--document D \| --document-file F \| --replace QUOTE --with TEXT] [--title T] [--revision N] [--note N] [--reference TYPE:ID:RELATION]… [--scope S]` | create (no `--id`; `--question` and a document) or change; prints `{id, scope, revision, title}` |
+| `answer delete <id> [--revision N] [--scope S]` | delete (history is kept) |
+| `answer share <id> [--revision N]` | move your Answer into the project |
+| `answer unshare <id> [--revision N]` | move a project Answer you shared back to your own |
+| `answer shares [--state all\|private\|shared] [--limit N] [--cursor C]` | your Answers with their share state, and the project's shared ones |
+| `answer refine <id> <instruction> --intent correct\|clarify\|expand\|ask [--quote Q] [--revision N] [--scope S]` | ask the default agent to fix, clarify or expand the Answer (or the `--quote` passage), or to answer a question about it; waits, then prints `{turn_id, state, revision, reply}` |
+
+`--replace` changes one passage, which must occur exactly once in the current document.
+`--revision` is the revision you read (default: the current one); a stale one is refused with
+`answer_changed`. `answer refine` runs the agent read-only in the current checkout and writes
+nothing when its output is malformed (`invalid_output`).
 
 ## Tasks
 
@@ -118,7 +150,8 @@ Status values: `open`, `in_progress`, `completed`, `cancelled`.
 | `package install\|export\|inspect\|import` | move native packages by file |
 
 Types: `skill`, `agent`, `rule`, `command`, `workflow`, `power` (a set of other artifacts, from a
-`POWER.json`), `mcp`, `language`, `hook` (a Git hook named `<name>.<event>.sh` or
+`POWER.json`), `mcp` (a Python server run through uv, or a config-only definition; see
+[MCP server artifacts](../guides/hub.md#mcp-server-artifacts)), `language`, `hook` (a Git hook named `<name>.<event>.sh` or
 `<name>.<event>.md`), and `ast`, `knowledge` for indexed contexts. `sync` also installs the
 artifacts the active Broker requires. A `--provider` that is not configured is refused with
 `unknown_provider`, naming the configured ones. See [Hub](../guides/hub.md).
@@ -147,5 +180,5 @@ artifacts the active Broker requires. A `--provider` that is not configured is r
 | `projects label-set\|label-unset --project-id ID --key K [--value V]` | label projects |
 | `projects maintain-checkout\|retire-checkout --project-id ID` | resume or stop work for a checkout |
 | `git install\|sync\|remove` | register Git hooks |
-| `git snapshot`, `git restore [<commit>]` | retry a task/memory snapshot or restore |
+| `git snapshot`, `git restore [<commit>]` | retry a task/memory/shared-Answer snapshot or restore |
 | `hook run <name>.<event>.md [args…]` | run a `.md` Git hook of this project (a file in `.graphit/hooks/`, by name) with the default agent, read-only; exits 0 only when the agent's `GRAPHIT_HOOK_RESULT` line says `pass` ([agent hooks](../guides/hub.md#agent-hooks-md)) |

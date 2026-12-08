@@ -266,6 +266,7 @@ mod tests {
     }
     fn memory(id: &str) -> Memory {
         Memory {
+            extension: Default::default(),
             id: id.parse().unwrap(),
             revision: 3,
             title: "Observed title".into(),

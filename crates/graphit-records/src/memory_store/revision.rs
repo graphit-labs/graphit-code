@@ -1,5 +1,5 @@
 use super::{automatic, history, native, read, rows, write, *};
-use crate::reference_projection::LogicalScope;
+use crate::{corpus::Corpus, reference_projection::LogicalScope};
 use graphit_auth::Principal;
 use graphit_core::{file_io::SnapshotContext, project_identity::ProjectId};
 use std::{
@@ -8,12 +8,14 @@ use std::{
 };
 
 pub(super) fn validate(
+    corpus: Corpus,
     original: &SnapshotContext,
     project_id: ProjectId,
     operation: &MemoryMutation,
     maximum: usize,
 ) -> Result<(), MemoryStoreError> {
     validate_in_scope(
+        corpus,
         original,
         LogicalScope::Project(project_id),
         operation,
@@ -21,12 +23,21 @@ pub(super) fn validate(
     )
 }
 pub(crate) fn validate_in_scope(
+    corpus: Corpus,
     original: &SnapshotContext,
     scope: LogicalScope<'_>,
     operation: &MemoryMutation,
     maximum: usize,
 ) -> Result<(), MemoryStoreError> {
     original.check()?;
+    if corpus != Corpus::Memory
+        && !matches!(
+            operation,
+            MemoryMutation::Update(_) | MemoryMutation::Delete(_)
+        )
+    {
+        return Err(MemoryStoreError::Invalid("Memory-only mutation"));
+    }
     if operation.expected() == 0 {
         return Err(MemoryStoreError::Invalid("zero expected revision"));
     }
@@ -43,6 +54,15 @@ pub(crate) fn validate_in_scope(
     }
     if let MemoryMutation::Update(v) = operation {
         let v = &v.change;
+        corpus.validate_update(v)?;
+        if let Some(extension) = &v.extension {
+            let size = serde_json::to_vec(extension)?.len();
+            charge(&mut bytes, size, maximum, "mutation input bytes")?;
+        }
+        if let Some(annotation) = &v.annotation {
+            let size = serde_json::to_vec(annotation)?.len();
+            charge(&mut bytes, size, maximum, "mutation input bytes")?;
+        }
         for text in v
             .title
             .iter()
@@ -85,6 +105,7 @@ pub(crate) fn validate_in_scope(
 }
 
 pub(super) fn derive(
+    corpus: Corpus,
     original: &SnapshotContext,
     project_id: ProjectId,
     before: &Memory,
@@ -93,6 +114,7 @@ pub(super) fn derive(
     at: u64,
 ) -> Result<Memory, MemoryStoreError> {
     derive_in_scope(
+        corpus,
         original,
         LogicalScope::Project(project_id),
         before,
@@ -102,6 +124,7 @@ pub(super) fn derive(
     )
 }
 pub(crate) fn derive_in_scope(
+    corpus: Corpus,
     original: &SnapshotContext,
     scope: LogicalScope<'_>,
     before: &Memory,
@@ -134,6 +157,9 @@ pub(crate) fn derive_in_scope(
             }
             if let Some(value) = &v.references {
                 after.references = write::validate_references_in_scope(original, scope, value)?;
+            }
+            if let Some(value) = &v.extension {
+                after.extension.clone_from(value);
             }
             if after == *before {
                 return Err(MemoryStoreError::NoChange);
@@ -188,21 +214,30 @@ pub(crate) fn derive_in_scope(
         .ok_or(MemoryStoreError::Invalid("Memory revision overflow"))?;
     after.updated_by = actor.to_owned();
     after.updated_at = at;
+    corpus.validate(&after)?;
     original.check()?;
     Ok(after)
 }
 
 pub(super) fn validate_event(
+    corpus: Corpus,
     original: &SnapshotContext,
     event: &MemoryRevision,
 ) -> Result<(), MemoryStoreError> {
-    validate(original, event.project_id, &event.operation, usize::MAX)?;
-    rows::valid_memory(original, event.project_id, &event.before)?;
-    rows::valid_memory(original, event.project_id, &event.after)?;
+    validate(
+        corpus,
+        original,
+        event.project_id,
+        &event.operation,
+        usize::MAX,
+    )?;
+    rows::valid_memory(corpus, original, event.project_id, &event.before)?;
+    rows::valid_memory(corpus, original, event.project_id, &event.after)?;
     if event.operation.expected() != event.before.revision || event.after.revision < 2 {
         return Err(MemoryStoreError::Invalid("revision precondition disagrees"));
     }
     let expected = derive(
+        corpus,
         original,
         event.project_id,
         &event.before,
@@ -226,6 +261,7 @@ pub(super) async fn lookup(
 ) -> Result<Option<MemoryRevision>, MemoryStoreError> {
     let before = || capture.check(original, admission);
     let event = lookup_attempt(
+        capture.corpus,
         &capture.pin,
         original,
         admission,
@@ -243,6 +279,7 @@ pub(super) async fn lookup(
 }
 /// Validate the exact stored event before a caller compares authored input or needs live heads.
 pub(super) async fn lookup_attempt(
+    corpus: Corpus,
     pin: &graphit_data::lance_branch_store::BranchSnapshot,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
@@ -254,14 +291,23 @@ pub(super) async fn lookup_attempt(
     let project_id = native::project_id(project.scope)?;
     let actor = write::actor(admission)?;
     let filter = write::attempt_filter(project_id, project.version.version(), &actor, key);
-    let members =
-        read::exact_rows(pin, &filter, original, project_id, limits.read, &before).await?;
+    let members = read::exact_rows(
+        corpus,
+        pin,
+        &filter,
+        original,
+        project_id,
+        limits.read,
+        &before,
+    )
+    .await?;
     if members.is_empty() {
         before()?;
         return Ok(None);
     }
     let row = &members[0];
     let chain = history::chain(
+        corpus,
         pin,
         original,
         row.memory.id,
@@ -302,7 +348,18 @@ impl NativeMemoryStore {
         input: UpdateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
+        Self::update_in(Corpus::Memory, original, admission, id, input, limits).await
+    }
+    pub(crate) async fn update_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        input: UpdateMemory,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<Memory, MemoryStoreError> {
         mutate(
+            corpus,
             original,
             admission,
             id,
@@ -324,11 +381,57 @@ impl NativeMemoryStore {
         id: MemoryId,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
+        Self::delete_in(Corpus::Memory, original, admission, id, limits).await
+    }
+    pub(crate) async fn delete_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<Memory, MemoryStoreError> {
         mutate(
+            corpus,
             original,
             admission,
             id,
             MemoryMutation::Delete(DeleteMemory::default()),
+            limits,
+            native::WritePolicy::Ordinary,
+        )
+        .await
+    }
+    /// An ordinary update or tombstone that applies only to `expected`, the current revision.
+    /// `reason` is recorded with a deletion.
+    pub(crate) async fn mutate_expected_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        expected: std::num::NonZeroU64,
+        change: Option<UpdateMemory>,
+        reason: String,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<Memory, MemoryStoreError> {
+        let operation = match change {
+            Some(change) => MemoryMutation::Update(MemoryUpdate {
+                expected_revision: expected.get(),
+                idempotency_key: String::new(),
+                reason,
+                change,
+            }),
+            None => MemoryMutation::Delete(DeleteMemory {
+                expected_revision: expected.get(),
+                idempotency_key: String::new(),
+                reason,
+            }),
+        };
+        mutate(
+            corpus,
+            original,
+            admission,
+            id,
+            operation,
             limits,
             native::WritePolicy::Ordinary,
         )
@@ -342,22 +445,26 @@ impl NativeMemoryStore {
         limits: MemoryStoreWriteLimits,
         policy: native::WritePolicy,
     ) -> Result<Option<MemoryRevision>, MemoryStoreError> {
-        policy.check(original, admission)?;
+        let corpus = Corpus::Memory;
+        policy.check(corpus, original, admission)?;
         validate(
+            corpus,
             original,
             native::project_id(admission.project()?.scope)?,
             &operation,
             limits.max_input_bytes.get(),
         )?;
-        let Some(capture) = write::acquire_with_policy(original, admission, false, policy).await?
+        let Some(capture) =
+            write::acquire_with_policy(corpus, original, admission, false, policy).await?
         else {
-            policy.check(original, admission)?;
+            policy.check(corpus, original, admission)?;
             return Ok(None);
         };
         lookup(&capture, original, admission, id, &operation, limits).await
     }
 }
 pub(super) async fn mutate(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     id: MemoryId,
@@ -365,21 +472,23 @@ pub(super) async fn mutate(
     limits: MemoryStoreWriteLimits,
     policy: native::WritePolicy,
 ) -> Result<Memory, MemoryStoreError> {
-    policy.check(original, admission)?;
+    policy.check(corpus, original, admission)?;
     let project = admission.project()?;
     let project_id = native::project_id(project.scope)?;
     let ordinary = policy == native::WritePolicy::Ordinary;
     if !ordinary {
         validate(
+            corpus,
             original,
             project_id,
             &operation,
             limits.max_input_bytes.get(),
         )?;
     }
-    let Some(mut capture) = write::acquire_with_policy(original, admission, false, policy).await?
+    let Some(mut capture) =
+        write::acquire_with_policy(corpus, original, admission, false, policy).await?
     else {
-        policy.check(original, admission)?;
+        policy.check(corpus, original, admission)?;
         return Err(MemoryStoreError::NotFound);
     };
     // Fenced (Dream) attempts are idempotent and revision-checked; ordinary writes are not.
@@ -392,13 +501,30 @@ pub(super) async fn mutate(
         capture.check(original, admission)?;
         Ok(())
     };
-    let chain = history::chain(&capture.pin, original, id, project_id, limits.read, &before)
-        .await?
-        .filter(|v| !v.deleted)
-        .ok_or(MemoryStoreError::NotFound)?;
+    let chain = history::chain(
+        corpus,
+        &capture.pin,
+        original,
+        id,
+        project_id,
+        limits.read,
+        &before,
+    )
+    .await?
+    .filter(|v| !v.deleted)
+    .ok_or(MemoryStoreError::NotFound)?;
     if ordinary {
+        // An ordinary write may still name the revision it was derived from.
+        let requested = operation.expected();
         operation.fill_attempt(id, chain.current.revision);
+        if requested != 0 && requested != chain.current.revision {
+            return Err(MemoryStoreError::RevisionConflict {
+                expected: requested,
+                actual: chain.current.revision,
+            });
+        }
         validate(
+            corpus,
             original,
             project_id,
             &operation,
@@ -425,7 +551,15 @@ pub(super) async fn mutate(
     )
     .map_err(|_| MemoryStoreError::Invalid("timestamp overflow"))?;
     let actor = write::actor(admission)?;
-    let after = match derive(original, project_id, &chain.current, &operation, &actor, at) {
+    let after = match derive(
+        corpus,
+        original,
+        project_id,
+        &chain.current,
+        &operation,
+        &actor,
+        at,
+    ) {
         Err(MemoryStoreError::NoChange) if ordinary => {
             before()?;
             return Ok(chain.current);
@@ -440,7 +574,7 @@ pub(super) async fn mutate(
         before: chain.current,
         after: after.clone(),
     };
-    let batch = rows::mutation_batch(&chain.creation, &event, limits)?;
+    let batch = rows::mutation_batch(corpus, &chain.creation, &event, limits)?;
     before()?;
     capture.pin = capture.pin.clone().materialize().await?;
     let index = super::lexical_index::initialize(&mut capture, original, admission, limits).await?;
@@ -457,6 +591,93 @@ pub(super) async fn mutate(
     write::committed(
         super::lexical_index::preserve_publication(result, index),
         ordinary,
+    )?;
+    Ok(after)
+}
+
+/// What [`import_chain_in`] does once it has observed the destination chain under the writer.
+pub(crate) enum ChainImport {
+    /// Publish this whole chain, replacing destination rows with the same keys.
+    Write {
+        creation: Box<CreationMemory>,
+        revisions: Vec<MemoryRevision>,
+    },
+    /// The destination already holds the wanted state; nothing is written.
+    Keep,
+}
+/// Publish one whole record chain copied from another scope in one commit, under the writer
+/// lock. `plan` decides from the destination's current chain (if any) whether to write; every
+/// copied event is validated like a stored row before it is encoded.
+pub(crate) async fn import_chain_in(
+    corpus: Corpus,
+    original: &Arc<SnapshotContext>,
+    admission: &Principal,
+    id: MemoryId,
+    limits: MemoryStoreWriteLimits,
+    plan: impl FnOnce(Option<&history::Chain>) -> Result<ChainImport, MemoryStoreError>,
+) -> Result<Memory, MemoryStoreError> {
+    native::check_write(corpus, original, admission)?;
+    let project = admission.project()?;
+    let project_id = native::project_id(project.scope)?;
+    let mut capture = write::acquire(corpus, original, admission, true)
+        .await?
+        .ok_or(MemoryStoreError::IncompleteCorpus)?;
+    let before = || {
+        capture.check(original, admission)?;
+        Ok(())
+    };
+    let existing = history::chain(
+        corpus,
+        &capture.pin,
+        original,
+        id,
+        project_id,
+        limits.read,
+        &before,
+    )
+    .await?;
+    let (creation, revisions) = match plan(existing.as_ref())? {
+        ChainImport::Keep => {
+            before()?;
+            return existing
+                .map(|chain| chain.current)
+                .ok_or(MemoryStoreError::NotFound);
+        }
+        ChainImport::Write {
+            creation,
+            revisions,
+        } => (creation, revisions),
+    };
+    if creation.memory.id != id || creation.project_id != project_id {
+        return Err(MemoryStoreError::Invalid("imported chain identity"));
+    }
+    rows::valid_memory(corpus, original, project_id, &creation.memory)?;
+    let mut current = &creation.memory;
+    for event in &revisions {
+        if event.project_id != project_id || &event.before != current {
+            return Err(MemoryStoreError::Invalid("imported chain continuity"));
+        }
+        validate_event(corpus, original, event)?;
+        current = &event.after;
+    }
+    let after = current.clone();
+    let batch = rows::chain_batch(corpus, &creation, &revisions, limits)?;
+    before()?;
+    capture.pin = capture.pin.clone().materialize().await?;
+    let index = super::lexical_index::initialize(&mut capture, original, admission, limits).await?;
+    let result = async {
+        let before = || capture.check(original, admission);
+        before()?;
+        let pending = capture
+            .pin
+            .prepare_merge(vec![batch], vec!["row_key".into()])
+            .await?;
+        write::publish(pending, before).await
+    }
+    .await;
+    write::committed(
+        super::lexical_index::preserve_publication(result, index),
+        true,
     )?;
     Ok(after)
 }

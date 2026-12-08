@@ -61,6 +61,7 @@ never copy it into another project. `name` can change freely. `settings` holds o
 | `modules.memory` | `true` | Memory |
 | `modules.task` | `true` | Tasks and sessions |
 | `modules.hub` | `true` | Hub artifacts |
+| `modules.answer` | `true` | [Answers](answers.md): saved explanations, including every Live search answer (Broker module `answer`) |
 | `modules.embedding` | `true` | background vector computation (lexical search keeps working) |
 | `modules.hooks` | `true` | context delivered by agent hooks |
 | `modules.dream` | `false` | Dream memory consolidation (opt-in, also needs `dream.enabled`) |
@@ -105,9 +106,10 @@ for a hook the default agent checks ([agent hooks](hub.md#agent-hooks-md)), to t
 hook file in `.graphit/hooks/` yourself and add the same command. Global commands are not copied into the project, so a project with
 an installed hook stops running the global ones until you add them to `.graphit/project.json`.
 
-**Tasks and memory.** A commit records the current task and project memory state; checking out a
-commit or branch restores the matching state; a merge combines independent changes. User memory is
-never versioned. If a hook step fails, the commit still exists; retry with:
+**Tasks and memory.** A commit records the current task, project memory and shared Answer state;
+checking out a commit or branch restores the matching state; a merge combines independent changes.
+User memory and private Answers are never versioned; a commit made before Answers were enabled
+leaves the shared Answers as they are. If a hook step fails, the commit still exists; retry with:
 
 ```bash
 graphit git snapshot              # bind the current state to HEAD

@@ -65,6 +65,8 @@ impl Update {
         Ok((
             self.id,
             UpdateMemory {
+                annotation: None,
+                extension: None,
                 title: self.title,
                 body: self.body,
                 classification: self.classification.map(Class::native),
@@ -148,7 +150,7 @@ pub(crate) fn parse_user(
         ),
     })
 }
-pub(super) fn write_limits(
+pub(crate) fn write_limits(
     policy: &TaskPolicy,
 ) -> Result<MemoryStoreWriteLimits, MemoryStoreError> {
     let positive = |n| NonZeroUsize::new(n).ok_or(MemoryStoreError::Invalid("Memory write policy"));

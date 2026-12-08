@@ -145,7 +145,12 @@ async fn snapshot_generation(
     let cancel = Cancellation::default();
     tokio::time::timeout(
         Duration::from_secs(15),
-        resources.index(paths, &context, &cancel),
+        resources.index(
+            paths,
+            &context,
+            graphit_records::corpus::Corpus::Memory,
+            &cancel,
+        ),
     )
     .await
     .unwrap()

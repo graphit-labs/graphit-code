@@ -2827,7 +2827,8 @@ async fn compiled_memory_index_project_no_corpus_preserves_versions_and_user_bou
             json!({
                 "scope":"user",
                 "lexical":{"state":"no_corpus"},
-                "semantic":{"state":"no_corpus"}
+                "semantic":{"state":"no_corpus"},
+                "answers":{"lexical":{"state":"no_corpus"},"semantic":{"state":"no_corpus"}}
             })
         );
         let requests = broker.requests();

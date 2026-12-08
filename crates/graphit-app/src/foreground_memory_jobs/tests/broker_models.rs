@@ -10,7 +10,20 @@ use graphit_daemon::{
     model_service::{EmbedOperation, MemoryEmbeddingIndexRead},
     supervisor::ProjectContext,
 };
+use graphit_records::{
+    answer_store::{NativeAnswerStore, NewAnswer, model::AnswerOrigin},
+    corpus::Corpus,
+};
 use std::net::TcpListener as StdTcpListener;
+
+fn write_limits(foreground: &ForegroundSource) -> MemoryStoreWriteLimits {
+    let content = foreground.policy.content();
+    MemoryStoreWriteLimits {
+        read: read_limits(foreground),
+        max_input_bytes: NonZeroUsize::new(content.max_input_bytes).unwrap(),
+        max_row_bytes: NonZeroUsize::new(content.max_input_bytes).unwrap(),
+    }
+}
 
 /// The Broker's `space_id` for its embedding space.
 const SPACE: &str = "9764a330bf9106bd5ac7911874dad4430bd01fbdc24914a76757ff61bf9abae3";
@@ -161,7 +174,10 @@ async fn broker_provider_serves_memory_embeddings_and_rerank_never_the_local_mod
         version: version.clone(),
     };
     assert!(matches!(
-        resources.index(project, &context, &cancel).await.unwrap(),
+        resources
+            .index(project, &context, Corpus::Memory, &cancel)
+            .await
+            .unwrap(),
         MemoryEmbeddingIndexRead::Complete { .. }
     ));
     let captured = PublicationScope::project(project, *id).unwrap();
@@ -171,7 +187,9 @@ async fn broker_provider_serves_memory_embeddings_and_rerank_never_the_local_mod
             version,
         })
         .unwrap();
-    let identity = MemoryJobResources::memory_identity(&metadata).unwrap();
+    let identity =
+        MemoryJobResources::memory_identity(&metadata, graphit_records::corpus::Corpus::Memory)
+            .unwrap();
     let model =
         MemoryEmbeddingModel::new(request.snapshot(), identity, Duration::from_secs(30)).unwrap();
     let found = model
@@ -322,9 +340,112 @@ async fn local_provider_serves_memory_embeddings_from_the_local_model_server() {
         version: version.clone(),
     };
     assert!(matches!(
-        resources.index(project, &context, &cancel).await.unwrap(),
+        resources
+            .index(project, &context, Corpus::Memory, &cancel)
+            .await
+            .unwrap(),
         MemoryEmbeddingIndexRead::Complete { .. }
     ));
+    // Shared Answers are a corpus of their own: none yet, then one embedded in their space.
+    assert!(matches!(
+        resources
+            .index(project, &context, Corpus::Answer, &cancel)
+            .await
+            .unwrap(),
+        MemoryEmbeddingIndexRead::NoCorpus
+    ));
+    let captured = PublicationScope::project(project, *id).unwrap();
+    let write = caller
+        .with_project(ProjectSelection {
+            scope: &captured,
+            version,
+        })
+        .unwrap();
+    let saved = NativeAnswerStore::create(
+        request.snapshot(),
+        &write,
+        NewAnswer {
+            question: "What is the capital of France?".into(),
+            document: "Paris.".into(),
+            title: None,
+            origin: AnswerOrigin::Cli,
+            references: None,
+        },
+        write_limits(&foreground),
+    )
+    .await
+    .unwrap();
+    let MemoryEmbeddingIndexRead::Complete {
+        last_attachment: Some(_),
+        ..
+    } = resources
+        .index(project, &context, Corpus::Answer, &cancel)
+        .await
+        .unwrap()
+    else {
+        panic!("the Answer was embedded")
+    };
+    let answer_query = resources
+        .embed(
+            &service,
+            &metadata,
+            EmbedOperation {
+                input: EmbedInput::Query,
+                texts: vec![saved.question.clone()],
+                deadline: request.snapshot().required_deadline().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let found = NativeAnswerStore::search_semantic(
+        request.snapshot(),
+        &write,
+        MemoryJobResources::memory_identity(&metadata, Corpus::Answer).unwrap(),
+        &answer_query.vectors[0],
+        NonZeroUsize::new(5).unwrap(),
+        read_limits(&foreground),
+    )
+    .await
+    .unwrap();
+    assert!(found.semantic_unavailable.is_none());
+    assert_eq!(
+        found
+            .hits
+            .iter()
+            .map(|hit| hit.answer.id)
+            .collect::<Vec<_>>(),
+        [saved.id]
+    );
+    // Memory's vectors never index the Answer.
+    let memory_hits = MemoryEmbeddingModel::new(
+        request.snapshot(),
+        MemoryJobResources::memory_identity(&metadata, Corpus::Memory).unwrap(),
+        Duration::from_secs(30),
+    )
+    .unwrap()
+    .query(
+        &write,
+        saved.question.clone(),
+        MemorySemanticSearchOptions {
+            filter: MemoryListFilter::default(),
+            include_deleted_history: false,
+            top_k: NonZeroUsize::new(5).unwrap(),
+        },
+        read_limits(&foreground),
+        |operation: EmbedOperation| {
+            let resources = &resources;
+            let metadata = &metadata;
+            let original = request.snapshot();
+            async move { resources.embed_batch(original, metadata, operation).await }
+        },
+    )
+    .await
+    .unwrap();
+    let MemorySemanticSearchRead::Published { hits, .. } = memory_hits else {
+        panic!("Memory corpus")
+    };
+    assert!(hits.iter().all(|hit| hit.current.id != saved.id));
+    assert_eq!(hits[0].current.id, memories[0].id);
     let query = resources
         .embed(
             &service,
@@ -396,7 +517,10 @@ async fn sign_in_to_a_broker_reembeds_local_vectors_through_the_broker() {
         version: version.clone(),
     };
     assert!(matches!(
-        local.index(&project, &context, &cancel).await.unwrap(),
+        local
+            .index(&project, &context, Corpus::Memory, &cancel)
+            .await
+            .unwrap(),
         MemoryEmbeddingIndexRead::Complete { .. }
     ));
     let captured = PublicationScope::project(&project, id).unwrap();
@@ -415,7 +539,8 @@ async fn sign_in_to_a_broker_reembeds_local_vectors_through_the_broker() {
             NativeMemoryStore::embedding_coverage(
                 request.snapshot(),
                 &read,
-                MemoryJobResources::memory_identity(space).unwrap(),
+                MemoryJobResources::memory_identity(space, graphit_records::corpus::Corpus::Memory)
+                    .unwrap(),
                 read_limits(foreground),
             )
             .await
@@ -511,7 +636,8 @@ async fn sign_in_to_a_broker_reembeds_local_vectors_through_the_broker() {
             NativeMemoryStore::embedding_coverage(
                 request.snapshot(),
                 &read,
-                MemoryJobResources::memory_identity(space).unwrap(),
+                MemoryJobResources::memory_identity(space, graphit_records::corpus::Corpus::Memory)
+                    .unwrap(),
                 read_limits(foreground),
             )
             .await
@@ -529,7 +655,10 @@ async fn sign_in_to_a_broker_reembeds_local_vectors_through_the_broker() {
         version: version.clone(),
     };
     assert!(matches!(
-        resources.index(&project, &context, &cancel).await.unwrap(),
+        resources
+            .index(&project, &context, Corpus::Memory, &cancel)
+            .await
+            .unwrap(),
         MemoryEmbeddingIndexRead::Complete { .. }
     ));
     // Re-embedded through the Broker: complete in its space.
@@ -539,7 +668,10 @@ async fn sign_in_to_a_broker_reembeds_local_vectors_through_the_broker() {
     );
     // The same space again: compatible vectors are kept and nothing is sent.
     assert!(matches!(
-        resources.index(&project, &context, &cancel).await.unwrap(),
+        resources
+            .index(&project, &context, Corpus::Memory, &cancel)
+            .await
+            .unwrap(),
         MemoryEmbeddingIndexRead::Complete { .. }
     ));
     let requests = http.server.await.unwrap();

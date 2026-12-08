@@ -6,6 +6,7 @@ pub use native::NativeBinding;
 pub mod file_payload;
 pub mod hook;
 pub mod materialization;
+pub mod mcp_server;
 pub mod native;
 pub mod native_package;
 pub mod native_root;

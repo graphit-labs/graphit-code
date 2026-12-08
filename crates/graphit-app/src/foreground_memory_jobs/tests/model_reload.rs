@@ -595,11 +595,11 @@ async fn run_global_model_refresh(disabled_modules: &[&str]) {
             generation = Some(selected.generation);
             let indexed = current.index(project, &graphit_daemon::supervisor::ProjectContext {
                 id: *id, version: version.clone(),
-            }, &cancellation).await.unwrap();
+            }, graphit_records::corpus::Corpus::Memory, &cancellation).await.unwrap();
             assert!(!matches!(indexed, model_api::MemoryEmbeddingIndexRead::NoCorpus));
         }
         let wrong = graphit_daemon::supervisor::ProjectContext { id: projects[1].1, version: projects[1].2.clone() };
-        assert_eq!(current.index(&projects[0].0, &wrong, &cancellation).await.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(current.index(&projects[0].0, &wrong, graphit_records::corpus::Corpus::Memory, &cancellation).await.unwrap_err().kind(), io::ErrorKind::InvalidInput);
         refreshes.borrow_and_update();
         global.set(ConfigKey::new("daemon.models").unwrap(), json!({"slots":"invalid"}), Duration::from_secs(5), &cancellation).unwrap();
         refresh_error(&mut refreshes).await;

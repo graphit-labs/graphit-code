@@ -337,6 +337,8 @@ async fn fenced_and_ordinary_authority_boundaries_cancel_deadline() {
     .await
     .unwrap();
     let ordinary_update = UpdateMemory {
+        annotation: Default::default(),
+        extension: Default::default(),
         title: Some("Denied".into()),
         body: None,
         classification: None,

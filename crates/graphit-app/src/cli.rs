@@ -78,6 +78,8 @@ enum Command {
     Knowledge(KnowledgeArguments),
     /// Search, read, save, delete or index Memory records.
     Memory(MemoryArguments),
+    /// List, search, read, save, delete and share Answers.
+    Answer(AnswerArguments),
     /// Manage authentication providers in the private installation.
     Provider(Box<auth_cli::ProviderArguments>),
     /// List, inspect or select local profiles.
@@ -102,6 +104,8 @@ enum Command {
     Models(ModelsArguments),
     /// Find, read, save, note and export tasks and sessions.
     Task(TaskArguments),
+    /// Search tasks, sessions, Memory, Answers, Knowledge and code at once.
+    Search(cli_catalog::Search),
     /// List references from or to a task, session or Knowledge page.
     References(cli_catalog::References),
     /// Inspect indexes or request project reprocessing.
@@ -142,6 +146,11 @@ enum MemoryCommand {
     Index(graphit_app::memory_index_entry::Arguments),
 }
 #[derive(clap::Args)]
+struct AnswerArguments {
+    #[command(subcommand)]
+    command: cli_catalog::AnswerCommand,
+}
+#[derive(clap::Args)]
 struct AstArguments {
     #[command(subcommand)]
     command: AstCommand,
@@ -159,7 +168,10 @@ struct TaskArguments {
     command: cli_catalog::TaskCommand,
 }
 #[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
 struct McpArguments {
+    #[command(subcommand)]
+    command: Option<McpCommand>,
     /// Explicit spelling of the default stdio transport.
     #[arg(long, hide = true)]
     stdio: bool,
@@ -172,6 +184,20 @@ struct McpArguments {
     /// Default PROJECT locator for the authenticated Root Source consumer.
     #[arg(long, conflicts_with_all = ["role", "live_user"])]
     project_dir: Option<PathBuf>,
+}
+/// MCP server artifacts: a Python server in `.graphit/mcp/<name>/`, run through uv.
+#[derive(Subcommand)]
+enum McpCommand {
+    /// Start the MCP server artifact <name> over stdio through uv (what agents run).
+    Run {
+        /// The server's folder name.
+        name: String,
+    },
+    /// Write `graphit mcp run <name>` into the MCP config of this project's agents.
+    Add {
+        /// The server's folder name.
+        name: String,
+    },
 }
 #[derive(clap::Args)]
 struct DaemonArguments {
@@ -773,6 +799,13 @@ fn dispatch(
         }
         Route::Standard(command) => *command,
     };
+    if let Command::Mcp(McpArguments {
+        command: Some(command),
+        ..
+    }) = command
+    {
+        return mcp_server_dispatch(command, &installation, &cwd, &variables, inline);
+    }
     let command = match command {
         Command::Config(arguments) => {
             if selected_version.is_some() {
@@ -793,8 +826,17 @@ fn dispatch(
                 &cancellation,
                 &mut presentation::stdout(),
             )?;
-            if restart {
-                restart_running_daemon(&installation, &variables, inline, &cancellation)?;
+            // The setting is saved either way; a daemon that cannot be reached or restarted
+            // picks it up at its next start.
+            if restart
+                && let Err(error) =
+                    restart_running_daemon(&installation, &variables, inline, &cancellation)
+            {
+                writeln!(
+                    io::stderr().lock(),
+                    "warning: the setting is saved, but a running daemon could not be restarted \
+                     ({error}); run `graphit daemon restart`."
+                )?;
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -1390,11 +1432,12 @@ fn dispatch(
         )
         .into());
     }
-    let mut builder = match &command {
-        Command::Daemon(_) => tokio::runtime::Builder::new_multi_thread(),
-        _ => tokio::runtime::Builder::new_current_thread(),
+    let runtime = match &command {
+        Command::Daemon(_) => daemon_runtime()?,
+        _ => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?,
     };
-    let runtime = builder.enable_all().build()?;
 
     match command {
         Command::Sync(arguments) => {
@@ -2162,6 +2205,38 @@ fn auth_execute(
     }
 }
 
+/// `graphit mcp run|add`: local, without the daemon.
+fn mcp_server_dispatch(
+    command: McpCommand,
+    installation: &InstallationPaths,
+    cwd: &std::path::Path,
+    variables: &[(OsString, OsString)],
+    inline: Vec<(ConfigKey, serde_json::Value)>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    match command {
+        McpCommand::Run { name } => Ok(graphit_app::mcp_server::run(&name, cwd, installation)?),
+        McpCommand::Add { name } => {
+            let project = ProjectPaths::discover(cwd, installation)?;
+            let config = daemon_global_config(installation, variables, inline)?;
+            let agent = graphit_app::daemon_launcher::configured_agent(
+                &onboarding_project_config(&config, &project)?,
+            )?;
+            let report = graphit_app::mcp_server::add(&name, &project, installation, agent)?;
+            let mut output = presentation::stdout();
+            serde_json::to_writer(&mut output, &report)?;
+            writeln!(output)?;
+            output.flush()?;
+            Ok(
+                if report["conflicts"].as_array().is_some_and(Vec::is_empty) {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                },
+            )
+        }
+    }
+}
+
 fn init_dispatch(
     input: crate::setup::InitArguments,
     installation: &InstallationPaths,
@@ -2825,7 +2900,9 @@ fn catalog_call(
         Command::Memory(MemoryArguments {
             command: MemoryCommand::Records(records),
         }) => records.call(BODY_FILE_LIMIT)?,
+        Command::Answer(answer) => answer.command.call(BODY_FILE_LIMIT)?,
         Command::References(references) => references.call()?,
+        Command::Search(search) => search.call()?,
         Command::Knowledge(KnowledgeArguments {
             command: KnowledgeCommand::Records(records),
         }) => records.call()?,
@@ -2969,6 +3046,16 @@ fn catalog_dispatch(
                 None => dump,
             }
         }
+        // `answer refine` waits in rounds of half a request: a refinement still running is
+        // asked for again by its turn id until it finishes.
+        None if call.tool == "answer_refine" => runtime.block_on(async {
+            let mut value = cli_catalog::call(installation, call.clone(), &original).await?;
+            while value["timed_out"] == true {
+                let round = policy.request_context(Instant::now(), &cancel)?;
+                value = cli_catalog::call(installation, call.clone(), &round).await?;
+            }
+            Ok::<_, Box<dyn std::error::Error>>(value)
+        })?,
         None => runtime.block_on(cli_catalog::call(installation, call, &original))?,
     };
     let mut output = presentation::stdout();
@@ -3272,6 +3359,19 @@ fn daemon_service_dispatch(
     })
 }
 
+/// Stack of each daemon worker thread. A web request runs its whole call chain on one worker
+/// (Broker admission, the record stores, Lance and the S3 client), which overflowed Tokio's
+/// default 2 MiB in debug builds on a USER Answer save; the main thread's 8 MiB leaves room.
+const DAEMON_THREAD_STACK_BYTES: usize = 8 << 20;
+
+/// The daemon's multi-thread runtime.
+fn daemon_runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(DAEMON_THREAD_STACK_BYTES)
+        .enable_all()
+        .build()
+}
+
 fn managed_daemon_dispatch(
     installation: &InstallationPaths,
     variables: Vec<(OsString, OsString)>,
@@ -3293,9 +3393,7 @@ fn managed_daemon_dispatch(
     )?
     .load(original.snapshot())?;
     let selections = daemon_selections(installation, None, &inventory)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let runtime = daemon_runtime()?;
     match run_foreground_daemon(
         installation,
         &config,
@@ -3749,6 +3847,9 @@ mod tests {
             ),
             (vec!["task", "export"], Mount::Catalog, "task_find"),
             (vec!["memory", "search"], Mount::Catalog, "memory_search"),
+            (vec!["answer", "list"], Mount::Catalog, "answer_search"),
+            (vec!["answer", "shares"], Mount::Catalog, "answer_share"),
+            (vec!["search", "retry"], Mount::Catalog, "search"),
             (
                 vec!["references", "T1", "--kind", "task"],
                 Mount::Catalog,

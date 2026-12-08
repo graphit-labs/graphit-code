@@ -2,6 +2,7 @@
 use super::*;
 use graphit_core::{
     git_record_event::{GitRecordEvent, GitRecordFacts},
+    module_settings::Module,
     version_context::Checkout,
 };
 use graphit_records::{
@@ -259,6 +260,10 @@ async fn execute(
         // cannot reconstruct missing history from present working records.
         return Ok(json!({"state":"pending_snapshot","commit":head}));
     }
+    // Shared Answers follow Git when their module is on and the caller may write them.
+    let answer_limits = (principal.has(Permission::MutateModule(Module::Answer))
+        && answers_enabled(state, &paths, original.snapshot())?)
+    .then_some(memory_limits);
     let mut results = Vec::new();
     for transition in transitions {
         original.check()?;
@@ -268,6 +273,7 @@ async fn execute(
             transition,
             memory_limits,
             state.policy.write,
+            answer_limits,
         )
         .await
         {
@@ -310,6 +316,35 @@ async fn execute(
     Ok(
         json!({"state":"applied","commit":head,"project_version":version.version(),"results":results}),
     )
+}
+
+/// Whether the selected project enables Answers; `false` until the daemon attached its
+/// project configuration.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn answers_enabled(
+    state: &State,
+    paths: &ProjectPaths,
+    original: &Arc<graphit_core::file_io::SnapshotContext>,
+) -> io::Result<bool> {
+    let configuration = state
+        .project_configuration
+        .read()
+        .map_err(|_| io::Error::other("project configuration lock poisoned"))?
+        .clone();
+    let Some((installation, hook)) = configuration else {
+        return Ok(false);
+    };
+    Ok(hook
+        .selected_modules(&installation, paths, original)?
+        .enabled(Module::Answer))
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn answers_enabled(
+    _state: &State,
+    _paths: &ProjectPaths,
+    _original: &Arc<graphit_core::file_io::SnapshotContext>,
+) -> io::Result<bool> {
+    Ok(false)
 }
 
 fn transitions(

@@ -2,6 +2,154 @@
   "description": "Root agent MCP catalogue (input schemas) from agent_catalog. Root serves entries whose module is enabled; Role and Live serve subsets. CLI-only operations live on the hidden /admin/mcp mount.",
   "tools": [
     {
+      "name": "graphit_search",
+      "description": "Search everything at once: tasks, sessions, project and personal memories and Answers, Knowledge and code. Hits carry their dates; since/until narrow them, sort recent or timeline (with day, week or month buckets) shows how things evolved. Start recall here.",
+      "inputSchema": {
+        "required": [
+          "text"
+        ],
+        "$defs": {
+          "TextMode": {
+            "type": "string",
+            "enum": [
+              "fts",
+              "semantic",
+              "hybrid"
+            ]
+          },
+          "SearchKind": {
+            "description": "A record kind `search` covers.",
+            "type": "string",
+            "enum": [
+              "task",
+              "session",
+              "memory",
+              "answer",
+              "knowledge",
+              "ast"
+            ]
+          },
+          "SearchScope": {
+            "type": "string",
+            "enum": [
+              "project",
+              "user",
+              "all"
+            ]
+          },
+          "SearchSort": {
+            "type": "string",
+            "enum": [
+              "relevance",
+              "recent",
+              "timeline"
+            ]
+          },
+          "Period": {
+            "type": "string",
+            "enum": [
+              "day",
+              "week",
+              "month"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "Default hybrid; without an embedding model each source falls back to fts.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kinds": {
+            "description": "Omitted: every kind.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/SearchKind"
+            }
+          },
+          "scope": {
+            "description": "project, user (your personal memories and Answers) or all (default).",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SearchScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "since": {
+            "description": "Only hits updated at or after this: an RFC 3339 time, a date (YYYY-MM-DD) or a\nspan back from now (7d, 2w). Undated hits (code) are left out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "description": "Only hits updated at or before this (a date includes the whole day).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sort": {
+            "description": "relevance (default), recent (newest first) or timeline (oldest first, bucketed).",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SearchSort"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "period": {
+            "description": "Timeline bucket size; omitted: chosen from the hits' span.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Period"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limit": {
+            "description": "At most 100 (default 20).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
       "name": "graphit_ast_search",
       "description": "Search code entities by text or meaning.",
       "inputSchema": {
@@ -1046,6 +1194,480 @@
             ]
           }
         }
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "graphit_answer_search",
+      "description": "Search saved Answers (explanations kept from Live search or saved by agents) by text, or list the newest when text is omitted. Scope user (default on Root) is your private Answers, project the shared ones.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "$defs": {
+          "TextMode": {
+            "type": "string",
+            "enum": [
+              "fts",
+              "semantic",
+              "hybrid"
+            ]
+          },
+          "Scope": {
+            "type": "string",
+            "enum": [
+              "project",
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "Omitted: list the most recently updated Answers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TextMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "graphit_answer_get",
+      "description": "Read one Answer's document, optionally with its revisions (history) and its question-and-refinement thread.",
+      "inputSchema": {
+        "required": [
+          "id"
+        ],
+        "$defs": {
+          "Scope": {
+            "type": "string",
+            "enum": [
+              "project",
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "history": {
+            "description": "Include every revision.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "thread": {
+            "description": "Include the question and refinement thread.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "graphit_answer_save",
+      "description": "Create an Answer (no id: question and markdown document) or revise one (id: the whole document, or a replacement of one quoted passage). revision is the one you read; a changed Answer is refused.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "$defs": {
+          "Replacement": {
+            "type": "object",
+            "properties": {
+              "quote": {
+                "$ref": "#/$defs/Quote"
+              },
+              "text": {
+                "description": "Markdown that replaces the quoted passage.",
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "quote",
+              "text"
+            ]
+          },
+          "Quote": {
+            "description": "A passage of the current document; without start and end (byte offsets) its text must\noccur exactly once.",
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "start": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0
+              },
+              "end": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "text"
+            ]
+          },
+          "Reference": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/Target"
+              },
+              "relation": {
+                "type": "string"
+              },
+              "field": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "target",
+              "relation"
+            ]
+          },
+          "Target": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "scope": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "scope_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "context": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "id"
+            ]
+          },
+          "Scope": {
+            "type": "string",
+            "enum": [
+              "project",
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "Omitted: create (`question` and `document` required).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "document": {
+            "description": "Markdown; on update it replaces the whole document.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "Omitted: derived from the question.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replacement": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Replacement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "description": "The revision you read; omitted: the current one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "note": {
+            "description": "Why the Answer changed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "references": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/Reference"
+            }
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "graphit_answer_delete",
+      "description": "Delete one Answer; its history stays readable.",
+      "inputSchema": {
+        "required": [
+          "id"
+        ],
+        "$defs": {
+          "Scope": {
+            "type": "string",
+            "enum": [
+              "project",
+              "user"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "revision": {
+            "description": "The revision you read; omitted: the current one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "graphit_answer_share",
+      "description": "List your Answers with their share state and the project's shared ones (list), share a private Answer with the project (share), or take back one you shared (unshare).",
+      "inputSchema": {
+        "required": [
+          "operation"
+        ],
+        "$defs": {
+          "ShareOperation": {
+            "type": "string",
+            "enum": [
+              "list",
+              "share",
+              "unshare"
+            ]
+          },
+          "ShareState": {
+            "type": "string",
+            "enum": [
+              "all",
+              "private",
+              "shared"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "operation": {
+            "$ref": "#/$defs/ShareOperation"
+          },
+          "id": {
+            "description": "share: your private Answer; unshare: the shared Answer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "description": "The revision you read; omitted: the current one.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "state": {
+            "description": "list: which of your Answers (default all).",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ShareState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "annotations": {
         "readOnlyHint": false

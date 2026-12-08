@@ -26,6 +26,7 @@ pub mod project_inventory;
 pub mod project_paths;
 pub mod project_root;
 pub mod project_version;
+pub mod rank;
 pub mod runtime_key;
 pub mod startup_priority;
 pub mod structured_output;

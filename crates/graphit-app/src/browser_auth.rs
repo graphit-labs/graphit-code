@@ -33,6 +33,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod answer;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod ast;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod daemon;
@@ -62,6 +64,8 @@ pub(crate) mod live_mcp;
 mod live_page;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod now;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod search;
 mod session;
 mod task;
 
@@ -323,7 +327,18 @@ impl BrowserAuth {
             .merge(unavailable_hub_file_reads(StatusCode::NOT_IMPLEMENTED));
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let router = router
+            .merge(answer::router(
+                self.clone(),
+                server.clone(),
+                backend.clone(),
+            ))
             .merge(live::router(self.clone(), server.clone()))
+            .merge(search::router(
+                self.clone(),
+                server.clone(),
+                backend.clone(),
+                source.clone(),
+            ))
             .merge(live_catalog::router(
                 self.clone(),
                 server.clone(),

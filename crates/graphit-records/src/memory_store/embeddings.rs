@@ -1,4 +1,5 @@
 use super::{Memory, MemoryId, MemoryStoreError, MemoryStoreWriteLimits, charge, rows};
+use crate::corpus::Corpus;
 use arrow_array::{
     Array, BooleanArray, FixedSizeBinaryArray, Float32Array, ListArray, RecordBatch, StringArray,
     UInt32Array, UInt64Array,
@@ -41,20 +42,22 @@ impl SourceOwner<'_> {
     pub(crate) fn column(self, project: usize) -> usize {
         column(self.layout(), project)
     }
-    pub(crate) fn schema(self) -> Arc<arrow_schema::Schema> {
-        rows::schema_for(self.layout())
+    pub(crate) fn schema(self, corpus: Corpus) -> Arc<arrow_schema::Schema> {
+        rows::schema_for(corpus, self.layout())
     }
     pub(crate) fn decode(
         self,
+        corpus: Corpus,
         batch: &RecordBatch,
         row: usize,
         original: &graphit_core::file_io::SnapshotContext,
     ) -> Result<bool, MemoryStoreError> {
         match self {
-            Self::Project(id) => Ok(rows::decode(batch, row, original, id)?.is_some()),
-            Self::User(owner) => {
-                Ok(crate::user_memory_store::rows::decode(batch, row, original, owner)?.is_some())
-            }
+            Self::Project(id) => Ok(rows::decode(corpus, batch, row, original, id)?.is_some()),
+            Self::User(owner) => Ok(crate::user_memory_store::rows::decode(
+                corpus, batch, row, original, owner,
+            )?
+            .is_some()),
         }
     }
 }
@@ -169,15 +172,14 @@ pub(super) fn memory_embedding_fingerprint(
     let mut digest = Sha256::new();
     digest.update(&header);
     digest.update(b",\"");
-    serde_json::to_writer(
-        DocumentFingerprintWriter(&mut digest),
-        &(&memory.title, &memory.body, &memory.tags),
-    )?;
+    identity
+        .corpus()
+        .write_embedding_source(memory, DocumentFingerprintWriter(&mut digest))?;
     digest.update(b"\"]");
     Ok(digest.finalize().into())
 }
 
-pub const MEMORY_DOCUMENT_RECIPE: &str = "memory-document-json-v1";
+pub use crate::corpus::MEMORY_DOCUMENT_RECIPE;
 
 /// Portable vector-space identity paired with the exact Document projection recipe.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -192,7 +194,7 @@ impl MemoryEmbeddingIdentity {
         dimensions: NonZeroU32,
         recipe: String,
     ) -> Result<Self, MemoryStoreError> {
-        if recipe != MEMORY_DOCUMENT_RECIPE {
+        if Corpus::from_recipe(&recipe).is_none() {
             return Err(MemoryStoreError::Invalid("Memory embedding recipe"));
         }
         Ok(Self {
@@ -209,6 +211,10 @@ impl MemoryEmbeddingIdentity {
     }
     pub fn recipe(&self) -> &str {
         &self.recipe
+    }
+    /// The corpus whose documents this recipe projects.
+    pub fn corpus(&self) -> Corpus {
+        Corpus::from_recipe(&self.recipe).expect("identity recipes are validated")
     }
 }
 
@@ -260,7 +266,7 @@ pub fn prepare_memory_embedding_document(
             "Memory embedding source revision",
         ));
     }
-    let text = serde_json::to_string(&(&memory.title, &memory.body, &memory.tags))?;
+    let text = identity.corpus().embedding_text(memory)?;
     let bytes = serde_json::to_vec(&(
         &identity.recipe,
         "Document",
@@ -395,14 +401,22 @@ pub(crate) fn encode_row(
         Arc::new(UInt32Array::from(vec![document.identity.dimensions.get()])),
         Arc::new(values.finish()),
     ]);
-    Ok(RecordBatch::try_new(rows::schema_for(layout), columns)?)
+    Ok(RecordBatch::try_new(
+        rows::schema_for(document.identity.corpus(), layout),
+        columns,
+    )?)
 }
 
 /// Validate shape and canonical headers while borrowing vector storage.
-pub(super) fn validate_row(batch: &RecordBatch, row: usize) -> Result<(), MemoryStoreError> {
-    validate_row_for_layout(batch, row, rows::MemoryLayout::Project)
+pub(super) fn validate_row(
+    corpus: Corpus,
+    batch: &RecordBatch,
+    row: usize,
+) -> Result<(), MemoryStoreError> {
+    validate_row_for_layout(corpus, batch, row, rows::MemoryLayout::Project)
 }
 pub(crate) fn validate_row_for_layout(
+    corpus: Corpus,
     batch: &RecordBatch,
     row: usize,
     layout: rows::MemoryLayout,
@@ -459,7 +473,7 @@ pub(crate) fn validate_row_for_layout(
             return Err(MemoryStoreError::Invalid("Memory embedding binary width"));
         }
     }
-    if rows::text(batch, column(layout, 20), row)? != MEMORY_DOCUMENT_RECIPE
+    if rows::text(batch, column(layout, 20), row)? != corpus.recipe()
         || rows::text(batch, column(layout, 21), row)? != "Document"
     {
         return Err(MemoryStoreError::Invalid("Memory embedding identity"));
@@ -509,6 +523,7 @@ mod tests {
 
     fn fingerprint_source(body: String) -> Memory {
         Memory {
+            extension: Default::default(),
             id: "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap(),
             revision: 7,
             title: "título β \"\\\n".into(),
@@ -597,6 +612,7 @@ mod tests {
     #[test]
     fn memory_embedding_document_into_text_preserves_allocation_and_metadata() {
         let memory = Memory {
+            extension: Default::default(),
             id: "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap(),
             revision: 7,
             title: "título β".into(),
@@ -661,6 +677,7 @@ mod tests {
         let project_id: ProjectId = "01KSH1CRFFG8Z74B5ZS78WW808".parse().unwrap();
         let id: MemoryId = "01KSH1CRFFG8Z74B5ZS78WW809".parse().unwrap();
         let memory = Memory {
+            extension: Default::default(),
             id,
             revision: 1,
             title: "title".into(),
@@ -695,25 +712,45 @@ mod tests {
         .unwrap();
         let document = prepare_memory_embedding_document(&memory, &identity).unwrap();
         let batch = encode_memory_embedding_row(project_id, &document, &[1., 0.], write).unwrap();
-        LanceModuleStore::create(&uri, rows::schema(), vec![batch])
-            .await
-            .unwrap();
-        let store = LanceBranchStore::open(&uri, rows::schema(), None)
+        LanceModuleStore::create(
+            &uri,
+            rows::schema(crate::corpus::Corpus::Memory),
+            vec![batch],
+        )
+        .await
+        .unwrap();
+        let store = LanceBranchStore::open(&uri, rows::schema(crate::corpus::Corpus::Memory), None)
             .await
             .unwrap();
         let pin = store.capture_target(None).await.unwrap();
         let before = || original.check().map_err(MemoryStoreError::from);
-        let logical =
-            super::super::read::exact_rows(&pin, "true", &original, project_id, read, before)
-                .await
-                .unwrap();
+        let logical = super::super::read::exact_rows(
+            crate::corpus::Corpus::Memory,
+            &pin,
+            "true",
+            &original,
+            project_id,
+            read,
+            before,
+        )
+        .await
+        .unwrap();
         assert!(logical.is_empty());
         assert!(matches!(
-            super::super::read::ensure_id_available(&pin, id, &original, project_id, read, before)
-                .await,
+            super::super::read::ensure_id_available(
+                crate::corpus::Corpus::Memory,
+                &pin,
+                id,
+                &original,
+                project_id,
+                read,
+                before
+            )
+            .await,
             Err(MemoryStoreError::Invalid("generated Memory ID collision"))
         ));
         super::super::read::ensure_id_available(
+            crate::corpus::Corpus::Memory,
             &pin,
             "01KSH1CRFFG8Z74B5ZS78WW80A".parse().unwrap(),
             &original,
@@ -732,13 +769,22 @@ mod tests {
         let mut query_only = read;
         query_only.max_query_bytes = NonZeroUsize::MIN;
         assert!(
-            super::super::read::exact_rows(&pin, "true", &original, project_id, query_only, before)
-                .await
-                .unwrap()
-                .is_empty()
+            super::super::read::exact_rows(
+                crate::corpus::Corpus::Memory,
+                &pin,
+                "true",
+                &original,
+                project_id,
+                query_only,
+                before
+            )
+            .await
+            .unwrap()
+            .is_empty()
         );
         assert!(
             super::super::read::exact_rows(
+                crate::corpus::Corpus::Memory,
                 &pin,
                 "true",
                 &original,

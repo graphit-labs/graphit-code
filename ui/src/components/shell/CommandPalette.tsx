@@ -3,9 +3,9 @@ import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { Brain, FileText, FolderGit2, ListChecks, Moon, Search, Sun } from 'lucide-react'
+import { Brain, FileText, FolderGit2, ListChecks, MessageSquareText, Moon, Search, SearchCode, Sun } from 'lucide-react'
 import { post } from '@/api/client'
-import { useCapabilities, useDocHeads, useMemories, useSelection, useSessionHeads } from '@/api/queries'
+import { useAnswers, useCapabilities, useDocHeads, useMemories, useSelection, useSessionHeads } from '@/api/queries'
 import { astSearch } from '@/api/schemas'
 import { visibleNav } from '@/app/nav'
 import { usePalette } from '@/app/palette'
@@ -22,6 +22,7 @@ import {
 } from '@/components/ui/command'
 import { Kbd } from '@/components/ui/kbd'
 import { useTheme } from '@/lib/theme'
+import { answerPath } from '@/features/answers/paths'
 import { symbolPath } from '@/features/code/paths'
 import { SymbolIcon } from '@/features/code/SymbolIcon'
 import { IndexBadge } from './IndexBadge'
@@ -40,7 +41,7 @@ function filter(value: string, search: string, keywords?: string[]): number {
   return words.every((word) => new RegExp(`(^|[\\s/_.:-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(haystack)) ? 1 : 0.5
 }
 
-/** Ctrl/Cmd+K: go to an area, switch project, or open a session, symbol, memory or doc page. */
+/** Ctrl/Cmd+K: go to an area, switch project, search everything, or open a session, symbol, memory, Answer or doc page. */
 export function CommandPalette() {
   const { t } = useTranslation()
   const { open, setOpen } = usePalette()
@@ -54,6 +55,7 @@ export function CommandPalette() {
   const { resolved, setPreference } = useTheme()
   const docs = useDocHeads()
   const memories = useMemories('project', {}, deferred.length >= 2 ? deferred : '')
+  const answers = useAnswers('user', deferred.length >= 2 ? deferred : '', open)
 
   // Quick text search over symbol names while the palette is open.
   const symbols = useQuery({
@@ -94,6 +96,16 @@ export function CommandPalette() {
               ))}
             </CommandGroup>
 
+            {/* Always offered for what was typed, whatever else matches. */}
+            {search.trim().length >= 2 && (
+              <CommandGroup forceMount>
+                <CommandItem forceMount value="search everything" onSelect={() => run(() => navigate(`/search?q=${encodeURIComponent(search.trim())}`))}>
+                  <Search />
+                  {t('palette.searchAll', { query: search.trim() })}
+                </CommandItem>
+              </CommandGroup>
+            )}
+
             {deferred.length >= 2 && (
               <CommandGroup heading={t('palette.symbols')}>
                 {symbols.isFetching && <CommandLoading>{t('palette.searching')}</CommandLoading>}
@@ -114,7 +126,7 @@ export function CommandPalette() {
                   keywords={[deferred]}
                   onSelect={() => run(() => navigate(`/code?q=${encodeURIComponent(deferred)}`))}
                 >
-                  <Search />
+                  <SearchCode />
                   {t('palette.searchCode', { query: deferred })}
                 </CommandItem>
               </CommandGroup>
@@ -146,6 +158,22 @@ export function CommandPalette() {
                   >
                     <Brain />
                     <span className="truncate">{memory.title}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+
+            {(answers.data?.items.length ?? 0) > 0 && (
+              <CommandGroup heading={t('palette.answers')}>
+                {answers.data!.items.slice(0, 6).map((answer) => (
+                  <CommandItem
+                    key={answer.id}
+                    value={`answer ${answer.title} ${answer.id}`}
+                    keywords={deferred ? [deferred] : undefined}
+                    onSelect={() => run(() => navigate(answerPath('user', answer.id)))}
+                  >
+                    <MessageSquareText />
+                    <span className="truncate">{answer.title}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>

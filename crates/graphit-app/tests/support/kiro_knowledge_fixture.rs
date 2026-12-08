@@ -108,8 +108,9 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
         .map(|value| serde_json::from_str::<serde_json::Value>(&value))
         .transpose()
         .map_err(Error::into_internal_error)?;
-    // Live tools list in catalogue order: AST (when selected) before Knowledge and projects.
-    let mut expected = Vec::new();
+    // Live tools list in catalogue order: search, AST (when selected), Knowledge, Answers,
+    // projects.
+    let mut expected = vec!["graphit_search"];
     if ast_context.is_some() {
         expected.extend([
             "graphit_ast_search",
@@ -122,6 +123,8 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
         "graphit_knowledge_search",
         "graphit_knowledge_get",
         "graphit_knowledge_list",
+        "graphit_answer_search",
+        "graphit_answer_get",
         "graphit_projects",
     ]);
     let rules = profile["permissions"]["rules"]
@@ -303,9 +306,9 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
         return Err(Error::internal_error());
     }
     journal(if ast_context.is_some() {
-        "live_mcp_eight_tools_joined"
+        "live_mcp_ast_tools_joined"
     } else {
-        "live_mcp_four_tools_joined"
+        "live_mcp_tools_joined"
     });
     Ok(())
 }

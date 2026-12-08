@@ -67,8 +67,12 @@ mod search_fixture {
     }
     impl Fixture {
         pub(super) async fn new() -> Self {
+            Self::with_permissions(&[Permission::Read(Module::Memory), Permission::WriteMemory])
+                .await
+        }
+        pub(super) async fn with_permissions(permissions: &[Permission]) -> Self {
             let mut source = super::super::test_fixture::fixture_with_projects(
-                &[Permission::Read(Module::Memory), Permission::WriteMemory],
+                permissions,
                 Brand::default(),
                 NativeBinding::KiroV3,
                 &["first-memory", "second-memory"],
@@ -252,6 +256,28 @@ mod search_fixture {
         NativeMemoryStore::create(request.snapshot(), &write, input(key, body), write_limits())
             .await
             .unwrap()
+    }
+    /// A shared Answer in project `index`.
+    pub(super) async fn create_answer(
+        source: &SourceFixture,
+        index: usize,
+        question: &str,
+    ) -> graphit_records::answer_store::Answer {
+        admissions!(source, index, cancel, request, _issuer, _read, write);
+        graphit_records::answer_store::NativeAnswerStore::create(
+            request.snapshot(),
+            &write,
+            graphit_records::answer_store::NewAnswer {
+                question: question.into(),
+                document: format!("{question}: indexed with the project"),
+                title: None,
+                origin: graphit_records::answer_store::model::AnswerOrigin::Cli,
+                references: None,
+            },
+            write_limits(),
+        )
+        .await
+        .unwrap()
     }
     /// FTS over the project's Memory, as the catalogue search reads it.
     pub(super) async fn search(
@@ -701,6 +727,89 @@ async fn configured_index_uses_existing_model_and_preserves_lexical_publication_
     assert_eq!(failed.is_error, Some(true));
     let failed = failed.structured_content.as_ref().unwrap();
     assert_eq!(failed["error"]["code"], "model_failed");
+    let serving = connection.close().await;
+    fixture.close().await;
+    serving.await.unwrap().unwrap();
+}
+
+/// A caller who may write Answers refreshes the Answers index too, reported under `answers`;
+/// one who may not sees Memory only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configured_index_covers_answers_for_answer_writers() {
+    let fixture = search_fixture::Fixture::with_permissions(&[
+        Permission::Read(Module::Memory),
+        Permission::WriteMemory,
+        Permission::Read(Module::Answer),
+        Permission::MutateModule(Module::Answer),
+    ])
+    .await;
+    search_fixture::create(&fixture.source, 0, "with-answers", "memory beside answers").await;
+    let cancel = Cancellation::default();
+    let request = request(&cancel);
+    let connection = Connection::new(&fixture.source, &request).await;
+    let before = connection.tool(TOOL, json!({})).await;
+    assert_eq!(payload(&before)["semantic"]["state"], "complete");
+    assert_eq!(payload(&before)["answers"]["lexical"]["state"], "no_corpus");
+    assert_eq!(
+        payload(&before)["answers"]["semantic"]["state"],
+        "no_corpus"
+    );
+    let answer = search_fixture::create_answer(&fixture.source, 0, "Indexed answer?").await;
+    let indexed = connection.tool(TOOL, json!({})).await;
+    assert_eq!(payload(&indexed)["lexical"]["state"], "ready");
+    assert_eq!(payload(&indexed)["answers"]["lexical"]["state"], "ready");
+    assert_eq!(
+        payload(&indexed)["answers"]["semantic"]["state"],
+        "complete"
+    );
+    assert_eq!(
+        payload(&indexed)["answers"]["semantic"]["last_attachment"]["state"],
+        "published"
+    );
+    // Memory's vectors were already complete; only the Answer needed inference.
+    assert!(payload(&indexed)["semantic"]["last_attachment"].is_null());
+    let refreshed = connection.tool(TOOL, json!({"refresh":true})).await;
+    assert_eq!(
+        payload(&refreshed)["answers"]["lexical"]["state"],
+        "published"
+    );
+    let (paths, id, version) = &fixture.source.projects[0];
+    let live = PublicationScope::project(paths, *id).unwrap();
+    let reader = fixture
+        .source
+        .auth
+        .issuer()
+        .authenticate_runtime(&fixture.source.raw)
+        .unwrap()
+        .with_project(ProjectSelection {
+            scope: &live,
+            version,
+        })
+        .unwrap();
+    let found = graphit_records::answer_store::NativeAnswerStore::search_lexical(
+        request.snapshot(),
+        &reader,
+        "indexed",
+        NonZeroUsize::new(4).unwrap(),
+        MemoryStoreReadLimits {
+            max_query_bytes: NonZeroUsize::new(65536).unwrap(),
+            batch_rows: NonZeroU32::new(64).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(found.hits[0].answer.id, answer.id);
+    let serving = connection.close().await;
+    fixture.close().await;
+    serving.await.unwrap().unwrap();
+
+    // Without Answer writes the index covers Memory only.
+    let fixture = search_fixture::Fixture::new().await;
+    search_fixture::create(&fixture.source, 0, "memory-only", "memory without answers").await;
+    let connection = Connection::new(&fixture.source, &request).await;
+    let memory_only = connection.tool(TOOL, json!({})).await;
+    assert_eq!(payload(&memory_only)["semantic"]["state"], "complete");
+    assert!(payload(&memory_only).get("answers").is_none());
     let serving = connection.close().await;
     fixture.close().await;
     serving.await.unwrap().unwrap();

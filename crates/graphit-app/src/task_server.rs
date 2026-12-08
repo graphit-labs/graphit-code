@@ -27,6 +27,7 @@ use std::{
 };
 use tokio::{runtime::Handle, sync::oneshot, task::JoinSet};
 use tokio_util::sync::CancellationToken;
+mod answers;
 pub(crate) mod browser;
 mod git_records;
 pub(crate) mod native_records;
@@ -70,6 +71,13 @@ struct State {
     agent: std::sync::RwLock<Option<Arc<crate::agent_service::AgentAvailability>>>,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     memory_model: std::sync::RwLock<Option<Arc<crate::foreground_memory_jobs::MemoryJobResources>>>,
+    /// Answer refinements, running and recently finished.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    refines: crate::answer_refine::Refines,
+    /// USER Answer embeddings running per writer (actor id); `Some` asks for one more pass
+    /// with that admission after the current one.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    user_answer_embeddings: std::sync::Mutex<std::collections::HashMap<String, Option<Principal>>>,
     rescans: std::sync::RwLock<Arc<[graphit_daemon::supervisor::ProjectRescanHandle]>>,
     live_projects: Arc<crate::live_project_selections::LiveProjectSelections>,
     auth: Arc<DaemonAuth>,
@@ -129,6 +137,10 @@ impl TaskServer {
             agent: std::sync::RwLock::new(None),
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             memory_model: std::sync::RwLock::new(None),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            refines: crate::answer_refine::Refines::default(),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            user_answer_embeddings: std::sync::Mutex::default(),
             rescans: std::sync::RwLock::new(Arc::from([])),
             live_projects: Arc::new(crate::live_project_selections::LiveProjectSelections::new(
                 Arc::clone(&projects),
@@ -304,6 +316,15 @@ impl TaskServer {
         Ok(())
     }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    /// The write limits Answers saved for this record service use.
+    pub(crate) fn answer_write_limits(
+        &self,
+    ) -> Result<
+        graphit_records::memory_store::MemoryStoreWriteLimits,
+        graphit_records::memory_store::MemoryStoreError,
+    > {
+        crate::foreground_memory::mutation::write_limits(&self.0.policy)
+    }
     pub(crate) fn memory_model(
         &self,
     ) -> io::Result<Option<Arc<crate::foreground_memory_jobs::MemoryJobResources>>> {

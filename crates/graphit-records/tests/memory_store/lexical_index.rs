@@ -124,6 +124,8 @@ async fn lexical_index_publication_preserves_history_rows_and_real_key_reobserva
         &write,
         a.id,
         UpdateMemory {
+            annotation: Default::default(),
+            extension: Default::default(),
             title: Some("Updated title".into()),
             body: None,
             classification: None,

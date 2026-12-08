@@ -71,6 +71,64 @@ pub(crate) struct Launcher {
     pub turn_timeout: Duration,
     /// Whether meaning (semantic) search works on this machine; the agent is told when not.
     pub semantic: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Saves each completed turn as the owner's USER Answer; `None` keeps none.
+    pub answers: Option<LocalAnswers>,
+}
+
+/// How a local daemon keeps completed turns: as its owner's USER Answers.
+#[derive(Clone)]
+pub(crate) struct LocalAnswers {
+    /// The installation owner, admitted afresh for each save, and the record service's
+    /// write limits; `None` when either is unavailable.
+    pub caller: Arc<
+        dyn Fn(
+                &SnapshotContext,
+            ) -> Option<(graphit_auth::Principal, crate::live_answers::LiveAnswers)>
+            + Send
+            + Sync,
+    >,
+}
+impl LocalAnswers {
+    async fn save(
+        &self,
+        session: &Session,
+        sources: &[Source],
+        input: &SendRequest,
+        answer: &str,
+    ) -> crate::knowledge_live::AnswerLink {
+        let original = Arc::new(SnapshotContext::new(
+            Instant::now() + Duration::from_secs(60),
+            Cancellation::default(),
+        ));
+        let Some((caller, recorder)) = (self.caller)(&original) else {
+            return crate::knowledge_live::AnswerLink {
+                answer_id: None,
+                revision: None,
+                saved: false,
+            };
+        };
+        let (project_id, project_version) = sources
+            .first()
+            .map(|source| (source.id.as_str(), source.version.as_str()))
+            .unwrap_or_default();
+        recorder
+            .capture(
+                &original,
+                &caller,
+                crate::live_answers::LiveTurn {
+                    session_id: &session.id,
+                    turn_id: &input.turn_id,
+                    question: &input.text,
+                    answer,
+                    project_id,
+                    project_version,
+                    binding: session.binding.as_str(),
+                    model: &session.model,
+                    artifacts: &session.artifacts,
+                },
+            )
+            .await
+    }
 }
 impl Launcher {
     fn info(&self) -> AgentInfo {
@@ -325,7 +383,7 @@ impl LiveLocal {
         let task = Arc::clone(entry);
         let turn = input.turn_id.clone();
         let work = async move {
-            let (outcome, error, native) = run_turn(
+            let (outcome, error, native, answer) = run_turn(
                 &launcher,
                 &task,
                 &session,
@@ -335,12 +393,22 @@ impl LiveLocal {
                 cancellation.clone(),
             )
             .await;
+            // A completed turn is kept as an Answer before it is reported done.
+            let saved = match (&launcher.answers, outcome, answer) {
+                (Some(answers), TurnOutcome::Completed, Some(answer)) => {
+                    Some(answers.save(&session, &sources, &input, &answer).await)
+                }
+                _ => None,
+            };
             if let Ok(mut state) = task.lock() {
                 if native.is_some() {
                     state.native = native;
                 }
                 if let Some(code) = error {
                     state.push(Some(&turn), EventData::Error { code });
+                }
+                if let Some(link) = saved {
+                    state.push(Some(&turn), link.into());
                 }
                 state.push(
                     Some(&turn),
@@ -501,8 +569,13 @@ async fn run_turn(
     native: Option<String>,
     input: &SendRequest,
     cancellation: Cancellation,
-) -> (TurnOutcome, Option<FailureCode>, Option<String>) {
-    let failed = |code| (TurnOutcome::Failed, Some(code), None);
+) -> (
+    TurnOutcome,
+    Option<FailureCode>,
+    Option<String>,
+    Option<String>,
+) {
+    let failed = |code| (TurnOutcome::Failed, Some(code), None, None);
     let Some(service) = launcher.agent.as_ref().and_then(|agent| agent.service()) else {
         return failed(FailureCode::Unavailable);
     };
@@ -535,10 +608,10 @@ async fn run_turn(
     let result = service.run(run, &input.text, &original, &mut sink).await;
     let native = sink.session.or(native);
     if cancellation.is_cancelled() {
-        return (TurnOutcome::Cancelled, None, native);
+        return (TurnOutcome::Cancelled, None, native, None);
     }
     match result {
-        Ok(_) => (TurnOutcome::Completed, None, native),
+        Ok(outcome) => (TurnOutcome::Completed, None, native, Some(outcome.answer)),
         Err(error) => {
             tracing::warn!(agent = session.binding.as_str(), %error, "Live turn failed");
             let code = match error {
@@ -548,7 +621,7 @@ async fn run_turn(
                 agent::Error::Spawn(_) | agent::Error::Unsupported(_) => FailureCode::Unavailable,
                 agent::Error::Sink(_) | agent::Error::Agent(_) => FailureCode::Native,
             };
-            (TurnOutcome::Failed, Some(code), native)
+            (TurnOutcome::Failed, Some(code), native, None)
         }
     }
 }

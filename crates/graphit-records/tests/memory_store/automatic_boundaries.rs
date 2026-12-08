@@ -19,15 +19,15 @@ fn fenced(key: &str) -> FencedCreateMemory {
     FencedCreateMemory {
         idempotency_key: key.into(),
         input: CreateMemory {
-        title: "Observed memory".into(),
-        body: "Actual source content".into(),
-        attributes: MemoryAttributes {
-            classification: crate::memory_attributes::MemoryClass::Fact,
-            important: false,
-            mandatory: false,
-        },
-        tags: vec![],
-        references: None,
+            title: "Observed memory".into(),
+            body: "Actual source content".into(),
+            attributes: MemoryAttributes {
+                classification: crate::memory_attributes::MemoryClass::Fact,
+                important: false,
+                mandatory: false,
+            },
+            tags: vec![],
+            references: None,
         },
     }
 }
@@ -118,8 +118,20 @@ async fn group_batches(
     )
     .unwrap();
     vec![
-        rows::mutation_batch(&a.creation, &anchor, write_limits()).unwrap(),
-        rows::mutation_batch(&b.creation, &removal, write_limits()).unwrap(),
+        rows::mutation_batch(
+            crate::corpus::Corpus::Memory,
+            &a.creation,
+            &anchor,
+            write_limits(),
+        )
+        .unwrap(),
+        rows::mutation_batch(
+            crate::corpus::Corpus::Memory,
+            &b.creation,
+            &removal,
+            write_limits(),
+        )
+        .unwrap(),
     ]
 }
 
@@ -144,6 +156,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
         .unwrap()
         .creation;
     let capture = write::acquire_with_check(
+        crate::corpus::Corpus::Memory,
         ctx.snapshot(),
         &admission,
         false,
@@ -168,7 +181,7 @@ async fn automatic_real_sdk_predecessor_conflict_leaves_entire_group_unpublished
     capture
         .pin
         .prepare_merge(
-            vec![rows::batch(&external, write_limits()).unwrap()],
+            vec![rows::batch(crate::corpus::Corpus::Memory, &external, write_limits()).unwrap()],
             vec!["row_key".into()],
         )
         .await
@@ -248,6 +261,7 @@ async fn automatic_real_confirmed_group_cancel_then_fresh_read_only_observation(
         .unwrap();
         let input = proposal(&a, &b);
         let capture = write::acquire_with_check(
+            crate::corpus::Corpus::Memory,
             ctx.snapshot(),
             &admission,
             false,
@@ -308,14 +322,9 @@ async fn automatic_real_confirmed_group_cancel_then_fresh_read_only_observation(
                 .is_none()
         );
         assert_eq!(
-            NativeMemoryStore::automatic_fold(
-                fresh.snapshot(),
-                &admission,
-                input,
-                write_limits()
-            )
-            .await
-            .unwrap(),
+            NativeMemoryStore::automatic_fold(fresh.snapshot(), &admission, input, write_limits())
+                .await
+                .unwrap(),
             observation
         );
         assert_eq!(

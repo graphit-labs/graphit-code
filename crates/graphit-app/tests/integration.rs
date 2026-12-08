@@ -71,6 +71,7 @@ mod knowledge_source;
 mod knowledge_source_cli;
 mod managed_role_run;
 mod managed_roles;
+mod mcp_server_cli;
 mod mcp_source;
 mod model_provision;
 mod models_cli;

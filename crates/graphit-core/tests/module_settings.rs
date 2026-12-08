@@ -32,9 +32,9 @@ fn registry_defaults_and_explicit_flags_cover_every_builtin() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<ModuleSettings>();
     let defaults = ModuleSettings::resolve(&snapshot([])).unwrap();
-    assert_eq!(Module::ALL.len(), 12);
+    assert_eq!(Module::ALL.len(), 13);
     let names: BTreeSet<_> = Module::ALL.map(Module::name).into_iter().collect();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 13);
     for (module, name, enabled) in [
         (Module::Task, "task", true),
         (Module::Memory, "memory", true),
@@ -48,6 +48,7 @@ fn registry_defaults_and_explicit_flags_cover_every_builtin() {
         (Module::Agent, "agent", true),
         (Module::Dream, "dream", false),
         (Module::DaemonUi, "daemon_ui", false),
+        (Module::Answer, "answer", true),
     ] {
         assert_eq!(module.name(), name);
         assert_eq!(defaults.enabled(module), enabled);

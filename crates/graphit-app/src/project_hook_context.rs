@@ -548,6 +548,7 @@ mod tests {
     }
     fn row() -> Memory {
         Memory {
+            extension: Default::default(),
             id: MemoryId::new(NonZeroU128::new(1).unwrap()),
             revision: 1,
             title: "quote \" α".into(),

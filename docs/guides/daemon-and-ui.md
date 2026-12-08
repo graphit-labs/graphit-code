@@ -62,7 +62,7 @@ graphit ui --no-open  # print the URL
 Locally it opens without sign-in. When your active account is on a Graphit Broker, the UI signs you
 in through the Broker and shows the projects you can access. Pick the project in the header; press
 <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd> to jump to an area, a project, a session, a symbol, a
-memory or a docs page.
+memory, an Answer or a docs page, or to search everything for what you typed.
 
 | Area | What it is for |
 |---|---|
@@ -71,7 +71,9 @@ memory or a docs page.
 | **Code** | Search the code, read a symbol's source next to its callers, calls and impact; graph queries under *Advanced query* |
 | **Memory** | Project and personal memories: search, filter, read earlier versions, create, edit and delete |
 | **Docs** | The project's documentation as a wiki, grouped by folder and searchable; *Ask in Live search* opens Live search for a question |
-| **Live search** | Ask a question about one or more projects; your default agent reads their code, docs, memories, tasks and sessions, read-only, shows each step and cites what it used as links |
+| **Search** | Everything at once: tasks, sessions, memories, Answers, docs and code, filtered by kind, owner and period, by relevance, recency or on a timeline; see [Search](search.md#in-the-web-ui) |
+| **Answers** | Your [Answers](answers.md#in-the-web-ui) and the project's shared ones: read, select a passage to correct, clarify, expand or ask about it, follow the revisions as word diffs, share, unshare and delete |
+| **Live search** | Ask a question about one or more projects; your default agent reads their code, docs, memories, tasks and sessions, read-only, shows each step and cites what it used as links; each answer is kept as one of your [Answers](answers.md) |
 | **Hub** | With a Broker account: what is installed for this project and machine, and the catalogue to install from |
 | **Status** | Daemon, indexing per project with *Rescan*, local models (their automatic download, then the device they run on), Dream, and how to connect an agent |
 
@@ -88,7 +90,8 @@ MCP can run the same job itself with the `live-search` prompt.
 
 ![Live search: the agent's steps through code, docs, memory and tasks, then an answer with linked sources](../site/assets/code-live.jpg)
 
-The UI shows only what this daemon offers: Hub appears with a Broker account, and Status
+The UI shows only what this daemon offers: Hub appears with a Broker account, Answers when the
+Answer module is on (refining them when the default agent can run), and Status
 shows indexing and models for local daemons. It works offline, in English and Brazilian Portuguese
 (*Preferences* in the header), in light and dark themes, and from phone to wide screens.
 

@@ -1,11 +1,13 @@
 use super::*;
-use crate::memory_store::MemoryStoreError;
+use crate::{
+    corpus::Corpus,
+    memory_store::{MemoryStoreError, WritePolicy},
+};
 use graphit_auth::{Permission, Principal, RemoteRecordStorage, authorize};
 use graphit_core::{
     artifact_store::{PublicationScope, StoreOwner},
     file_io::SnapshotContext,
     file_lock::FileLock,
-    module_settings::Module,
 };
 use graphit_data::{
     lance_branch_store::{BranchSnapshot, LanceBranchStore},
@@ -25,104 +27,106 @@ pub(crate) fn owner(scope: &PublicationScope) -> Result<UserMemoryOwner, MemoryS
         _ => Err(MemoryStoreError::WrongAdmission),
     }
 }
-/// USER Memory reads need `ReadUser` and `Read(Memory)`.
+/// USER reads need `ReadUser` and the corpus read permission.
 pub(super) fn check_read(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
     original.check()?;
     authorize(principal, Permission::ReadUser)?;
-    authorize(principal, Permission::Read(Module::Memory))?;
+    authorize(principal, corpus.read())?;
     Ok(())
 }
-/// USER Memory writes need `MutateUser` plus `WriteMemory` or, when fenced, `WriteFencedMemory`.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum UserWritePolicy {
-    Ordinary,
-    Fenced,
-}
-impl UserWritePolicy {
-    pub fn check(
+/// USER writes need `MutateUser` plus the corpus write permission of the policy
+/// ([`Corpus::write`]).
+pub(super) type UserWritePolicy = WritePolicy;
+impl WritePolicy {
+    pub(super) fn check_user(
         self,
+        corpus: Corpus,
         original: &Arc<SnapshotContext>,
         principal: &Principal,
     ) -> Result<(), MemoryStoreError> {
         original.check()?;
         authorize(principal, Permission::MutateUser)?;
-        authorize(
-            principal,
-            match self {
-                Self::Ordinary => Permission::WriteMemory,
-                Self::Fenced => Permission::WriteFencedMemory,
-            },
-        )?;
+        authorize(principal, corpus.write(self)?)?;
         Ok(())
     }
 }
 pub(super) fn check_write(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    UserWritePolicy::Ordinary.check(original, principal)
+    UserWritePolicy::Ordinary.check_user(corpus, original, principal)
 }
 pub(super) async fn storage(
+    corpus: Corpus,
     principal: &Principal,
 ) -> Result<Option<RemoteRecordStorage>, MemoryStoreError> {
-    crate::storage::user_storage(principal).await
+    crate::storage::user_storage(principal, corpus.dir()).await
 }
-pub(super) fn uri(scope: &PublicationScope) -> Result<String, MemoryStoreError> {
+pub(super) fn uri(corpus: Corpus, scope: &PublicationScope) -> Result<String, MemoryStoreError> {
     scope
         .runtime_root()
-        .join("memory")
+        .join(corpus.dir())
         .join("index.lance")
         .into_os_string()
         .into_string()
         .map_err(|_| MemoryStoreError::Invalid("non-Unicode USER corpus path"))
 }
 pub(super) struct ReadPin {
+    pub corpus: Corpus,
     pub pin: BranchSnapshot,
     pub storage: crate::storage::StorageBinding,
     pub owner: UserMemoryOwner,
 }
 pub(super) async fn read_pin(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
-    read_pin_with_check(original, admission, || Ok(())).await
+    read_pin_with_check(corpus, original, admission, || Ok(())).await
 }
 pub(super) async fn read_pin_with_check(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     extra: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
     let check = || {
-        check_read(original, admission)?;
+        check_read(corpus, original, admission)?;
         extra()
     };
     check()?;
     open_read_pin(
+        corpus,
         original,
         admission.user()?,
         check,
-        storage(admission).await?,
+        storage(corpus, admission).await?,
     )
     .await
 }
 pub(super) async fn read_write_pin(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     policy: UserWritePolicy,
 ) -> Result<Option<ReadPin>, MemoryStoreError> {
-    policy.check(original, admission)?;
+    policy.check_user(corpus, original, admission)?;
     open_read_pin(
+        corpus,
         original,
         admission.user()?,
-        || policy.check(original, admission),
-        storage(admission).await?,
+        || policy.check_user(corpus, original, admission),
+        storage(corpus, admission).await?,
     )
     .await
 }
 async fn open_read_pin(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     scope: &PublicationScope,
     check: impl Fn() -> Result<(), MemoryStoreError>,
@@ -132,8 +136,7 @@ async fn open_read_pin(
     if let Some(storage) = storage {
         storage.check()?;
         let opened =
-            crate::storage::open_remote(original, &storage, rows::user_memory_schema(), false)
-                .await;
+            crate::storage::open_remote(original, &storage, rows::user_schema(corpus), false).await;
         check()?;
         let Some(store) = opened? else {
             check()?;
@@ -143,13 +146,14 @@ async fn open_read_pin(
         check()?;
         storage.check()?;
         return Ok(Some(ReadPin {
+            corpus,
             pin,
             storage: crate::storage::StorageBinding::Remote(storage),
             owner: owner(scope)?,
         }));
     }
 
-    let path = scope.runtime_root().join("memory").join("index.lance");
+    let path = scope.runtime_root().join(corpus.dir()).join("index.lance");
     if !graphit_core::local_files::directory_exists(&path)? {
         check()?;
         return Ok(None);
@@ -159,17 +163,20 @@ async fn open_read_pin(
         Ok::<_, MemoryStoreError>(())
     };
     before()?;
-    let store = LanceBranchStore::open(&uri(scope)?, rows::user_memory_schema(), None).await?;
+    let store =
+        LanceBranchStore::open(&uri(corpus, scope)?, rows::user_schema(corpus), None).await?;
     before()?;
     let pin = crate::storage::read(original, store.capture_target(None)).await??;
     before()?;
     Ok(Some(ReadPin {
+        corpus,
         pin,
         storage: crate::storage::StorageBinding::Local,
         owner: owner(scope)?,
     }))
 }
 pub(super) struct WritePin {
+    pub corpus: Corpus,
     pub pin: BranchSnapshot,
     pub storage: crate::storage::StorageBinding,
     pub owner: UserMemoryOwner,
@@ -182,15 +189,17 @@ impl WritePin {
         original: &Arc<SnapshotContext>,
         admission: &Principal,
     ) -> Result<(), MemoryStoreError> {
-        self.policy.check(original, admission)
+        self.policy.check_user(self.corpus, original, admission)
     }
 }
 pub(super) async fn acquire(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     create: bool,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
     acquire_with_check(
+        corpus,
         original,
         admission,
         create,
@@ -200,6 +209,7 @@ pub(super) async fn acquire(
     .await
 }
 pub(super) async fn acquire_with_check(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     create: bool,
@@ -207,16 +217,16 @@ pub(super) async fn acquire_with_check(
     extra: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<WritePin>, MemoryStoreError> {
     let check = || {
-        policy.check(original, admission)?;
+        policy.check_user(corpus, original, admission)?;
         extra()
     };
     check()?;
     let scope = admission.user()?;
-    if let Some(storage) = storage(admission).await? {
+    if let Some(storage) = storage(corpus, admission).await? {
         check()?;
         storage.check()?;
         let opened =
-            crate::storage::open_remote(original, &storage, rows::user_memory_schema(), create)
+            crate::storage::open_remote(original, &storage, rows::user_schema(corpus), create)
                 .await;
         check()?;
         let Some(store) = opened? else {
@@ -227,6 +237,7 @@ pub(super) async fn acquire_with_check(
         check()?;
         storage.check()?;
         return Ok(Some(WritePin {
+            corpus,
             pin,
             storage: crate::storage::StorageBinding::Remote(storage),
             owner: owner(scope)?,
@@ -234,7 +245,7 @@ pub(super) async fn acquire_with_check(
             policy,
         }));
     }
-    let path = scope.runtime_root().join("memory").join("index.lance");
+    let path = scope.runtime_root().join(corpus.dir()).join("index.lance");
     if !create && !graphit_core::local_files::directory_exists(&path)? {
         check()?;
         return Ok(None);
@@ -247,7 +258,7 @@ pub(super) async fn acquire_with_check(
     .await
     .map_err(MemoryStoreError::WriterAcquisition)??;
     check()?;
-    let address = uri(scope)?;
+    let address = uri(corpus, scope)?;
     if !graphit_core::local_files::directory_exists(&path)? {
         if !create {
             return Ok(None);
@@ -260,10 +271,10 @@ pub(super) async fn acquire_with_check(
         check()?;
         LanceModuleStore::create(
             &address,
-            rows::user_memory_schema(),
-            vec![arrow_array::RecordBatch::new_empty(
-                rows::user_memory_schema(),
-            )],
+            rows::user_schema(corpus),
+            vec![arrow_array::RecordBatch::new_empty(rows::user_schema(
+                corpus,
+            ))],
         )
         .await?;
         check()?;
@@ -274,11 +285,12 @@ pub(super) async fn acquire_with_check(
         Ok::<_, MemoryStoreError>(())
     };
     before()?;
-    let store = LanceBranchStore::open(&address, rows::user_memory_schema(), None).await?;
+    let store = LanceBranchStore::open(&address, rows::user_schema(corpus), None).await?;
     before()?;
     let pin = crate::storage::read(original, store.capture_target(None)).await??;
     before()?;
     Ok(Some(WritePin {
+        corpus,
         pin,
         storage: crate::storage::StorageBinding::Local,
         owner: owner(scope)?,

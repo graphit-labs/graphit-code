@@ -80,6 +80,7 @@ mod remote_hub_catalog;
 pub(crate) mod remote_native;
 mod semantic;
 mod sync;
+mod unified_search;
 pub(crate) mod web_authored_resources;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub(crate) mod web_file_mutations;
@@ -1474,6 +1475,7 @@ const ADMIN_TOOLS: &[&str] = &[
     "graphit_instances",
     "graphit_session_hook",
     "graphit_knowledge_live_history",
+    "graphit_answer_refine",
 ];
 
 impl SourceServer {
@@ -1490,6 +1492,11 @@ impl SourceServer {
             | catalog::MEMORY_SAVE
             | catalog::MEMORY_DELETE
             | catalog::DREAM_APPLY
+            | catalog::ANSWER_SEARCH
+            | catalog::ANSWER_GET
+            | catalog::ANSWER_SAVE
+            | catalog::ANSWER_DELETE
+            | catalog::ANSWER_SHARE
             | catalog::REFERENCES
             | catalog::KNOWLEDGE_LIST => self.0.tasks.is_some(),
             _ => true,
@@ -1537,7 +1544,9 @@ impl SourceServer {
         match name {
             project_hook::TOOL => self.0.hook.is_some(),
             "graphit_now" | "graphit_instances" => false,
-            record_tools::INDEX_STATUS | record_tools::INDEX_RUN => self.0.tasks.is_some(),
+            record_tools::INDEX_STATUS | record_tools::INDEX_RUN | record_tools::ANSWER_REFINE => {
+                self.0.tasks.is_some()
+            }
             _ => true,
         }
     }
@@ -1781,6 +1790,7 @@ impl SourceServer {
                 | record_tools::KNOWLEDGE_REFERENCES
                 | record_tools::INDEX_STATUS
                 | record_tools::INDEX_RUN
+                | record_tools::ANSWER_REFINE
         ) {
             return Ok(record_tools::call(self, call, context).await.into());
         }

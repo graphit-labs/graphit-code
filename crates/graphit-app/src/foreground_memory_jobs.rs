@@ -33,8 +33,9 @@ use graphit_hub::{
     policy::{HubResourcePolicy, LimitOrigin, RequestContext, ResourceSetting},
 };
 use graphit_process::Limits;
-use graphit_records::memory_store::{
-    MEMORY_DOCUMENT_RECIPE, MemoryEmbeddingIdentity, MemoryStoreReadLimits, MemoryStoreWriteLimits,
+use graphit_records::{
+    corpus::Corpus,
+    memory_store::{MemoryEmbeddingIdentity, MemoryStoreReadLimits, MemoryStoreWriteLimits},
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -386,8 +387,10 @@ impl MemoryJobResources {
             binding,
         })
     }
+    /// The vector space of `corpus` documents (Memory or Answers) under this model.
     pub fn memory_identity(
         metadata: &EmbeddingMetadata,
+        corpus: Corpus,
     ) -> Result<MemoryEmbeddingIdentity, graphit_records::memory_store::MemoryStoreError> {
         let dimensions = u32::try_from(metadata.dimensions)
             .ok()
@@ -395,11 +398,7 @@ impl MemoryJobResources {
             .ok_or(graphit_records::memory_store::MemoryStoreError::Invalid(
                 "embedding dimensions",
             ))?;
-        MemoryEmbeddingIdentity::new(
-            metadata.vector_id,
-            dimensions,
-            MEMORY_DOCUMENT_RECIPE.into(),
-        )
+        MemoryEmbeddingIdentity::new(metadata.vector_id, dimensions, corpus.recipe().into())
     }
 
     pub fn execution(&self) -> EmbeddingResources<'_> {
@@ -488,10 +487,12 @@ impl MemoryJobResources {
         original.check()?;
         Ok(output.vectors)
     }
+    /// Embed the project's `corpus` (Memory or shared Answers) for the selected version.
     pub async fn index(
         &self,
         project: &ProjectPaths,
         selected: &ProjectContext,
+        corpus: Corpus,
         cancellation: &Cancellation,
     ) -> io::Result<MemoryEmbeddingIndexRead> {
         if cancellation.is_cancelled() {
@@ -522,12 +523,9 @@ impl MemoryJobResources {
             .ok()
             .and_then(NonZeroU32::new)
             .ok_or(io::ErrorKind::InvalidData)?;
-        let identity = MemoryEmbeddingIdentity::new(
-            metadata.vector_id,
-            dimensions,
-            MEMORY_DOCUMENT_RECIPE.into(),
-        )
-        .map_err(io::Error::other)?;
+        let identity =
+            MemoryEmbeddingIdentity::new(metadata.vector_id, dimensions, corpus.recipe().into())
+                .map_err(io::Error::other)?;
         let rpc = self.rpc_limits();
         let rows = rpc
             .max_texts
@@ -561,6 +559,101 @@ impl MemoryJobResources {
             })
             .await
             .map_err(memory_embedding_failure_into_io)
+    }
+}
+
+impl MemoryJobResources {
+    /// Embed `writer`'s USER `corpus` through the writer's own embedding service, for a
+    /// background pass after a USER write. `None` when that service embeds in another space
+    /// than the installation's: the writer's vectors would not match the installation's
+    /// queries, so the corpus stays searchable by words until an explicit index in that space.
+    pub async fn index_user(
+        &self,
+        writer: &graphit_auth::Principal,
+        corpus: Corpus,
+        cancellation: &Cancellation,
+    ) -> io::Result<Option<graphit_daemon::model_service::UserMemoryEmbeddingIndexRead>> {
+        if cancellation.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let request = RequestContext::service(self.policy.content(), cancellation)
+            .map_err(io::Error::other)?;
+        let model_request =
+            background_embedding_request(&self.policy, request.snapshot(), cancellation)?;
+        let installation = self
+            .metadata(&model_request)
+            .await
+            .map_err(EmbeddingServiceError::into_io)?;
+        let service = self
+            .auth
+            .issuer()
+            .service(writer, ServicePurpose::Embedding)
+            .map_err(|error| EmbeddingServiceError::from(error).into_io())?;
+        let metadata = embedding_service::metadata(&service, &self.execution())
+            .await
+            .map_err(EmbeddingServiceError::into_io)?;
+        if metadata.vector_id != installation.vector_id {
+            return Ok(None);
+        }
+        let identity = Self::memory_identity(&metadata, corpus).map_err(io::Error::other)?;
+        let rpc = self.rpc_limits();
+        let rows = rpc
+            .max_texts
+            .min(rpc.max_output_values / identity.dimensions().get() as usize)
+            .min(8192);
+        let rows = u32::try_from(rows)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let positive =
+            |n| NonZeroUsize::new(n).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput));
+        let content = self.policy.content();
+        let read_limits = MemoryStoreReadLimits {
+            batch_rows: rows,
+            max_query_bytes: positive(content.max_output_bytes)?,
+        };
+        let write_limits = MemoryStoreWriteLimits {
+            read: read_limits,
+            max_input_bytes: positive(content.max_input_bytes)?,
+            max_row_bytes: positive(content.max_input_bytes)?,
+        };
+        let model = MemoryEmbeddingModel::new(
+            request.snapshot(),
+            identity,
+            background_embedding_rpc_timeout(&self.policy),
+        )
+        .map_err(io::Error::other)?;
+        let original = request.snapshot();
+        let read = model
+            .index_user(writer, read_limits, write_limits, rpc, |mut operation| {
+                let service = &service;
+                let metadata = &metadata;
+                async move {
+                    if let Some(parent) = original.deadline() {
+                        operation.deadline = operation.deadline.min(parent);
+                    }
+                    self.embed_within(original, service, metadata, operation)
+                        .await
+                        .map(|result| result.vectors)
+                }
+            })
+            .await
+            .map_err(|error| {
+                use graphit_daemon::model_service::{MemoryEmbeddingCause, ModelErrorKind};
+                let kind = match &error.cause {
+                    MemoryEmbeddingCause::Service(cause) => match cause.kind() {
+                        ModelErrorKind::Cancelled => io::ErrorKind::Interrupted,
+                        ModelErrorKind::Deadline => io::ErrorKind::TimedOut,
+                        _ => io::ErrorKind::Other,
+                    },
+                    MemoryEmbeddingCause::Store(_) => io::ErrorKind::Other,
+                };
+                io::Error::new(kind, error)
+            })?;
+        service
+            .check()
+            .map_err(|error| EmbeddingServiceError::from(error).into_io())?;
+        Ok(Some(read))
     }
 }
 

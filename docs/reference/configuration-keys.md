@@ -15,8 +15,8 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 
 | Key | Default | Meaning |
 |---|---|---|
-| `agent` | `opencode` | Your default agent: `init`/`sync` without `--agent` and the headless runs (Live search, Dream, roles) use it; `init` sets it globally when it is not set; `config set`/`unset` restarts a running daemon, and a daemon started with another agent restarts on the next `init`, `mcp` or `ui` |
-| `ai.cli` | the default agent's executable | Another executable for the default agent, used by Live search, Dream and agent hooks (global only; `config set`/`unset` restarts a running daemon) |
+| `agent` | `opencode` | Your default agent: `init`/`sync` without `--agent` and the headless runs (Live search, Dream, roles) use it; `init` sets it globally when it is not set; global only (`config set`/`unset` write it to the installation even without `--global`); `config set`/`unset` restarts a running daemon, and a daemon started with another agent restarts on the next `init`, `mcp` or `ui` |
+| `ai.cli` | the default agent's executable | Another executable for the default agent, used by Live search, Dream and agent hooks (global only, written to the installation even without `--global`; `config set`/`unset` restarts a running daemon) |
 | `mcp.host` | `127.0.0.1` | Daemon listener address (MCP and web UI) |
 | `mcp.port` | `0` (random free port) | Daemon listener port |
 | `search.rerank` | `false` | Rerank AST and Knowledge search results |
@@ -37,8 +37,10 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 ## Modules
 
 All booleans. `modules.ast`, `modules.knowledge`, `modules.memory`, `modules.task`,
-`modules.hub`, `modules.embedding`, `modules.hooks` default to `true`; `modules.dream` defaults to
-`false`. See [Configuration](../guides/configuration.md#modules).
+`modules.hub`, `modules.answer`, `modules.embedding`, `modules.hooks` default to `true`;
+`modules.dream` defaults to `false`. `modules.answer` serves [Answers](../guides/answers.md): the
+Answer tools, CLI and routes, and keeping completed Live turns. See
+[Configuration](../guides/configuration.md#modules).
 
 ## Knowledge
 
@@ -79,7 +81,7 @@ the key, the defaults below apply (with `allow_loopback_http: true`); set it for
 |---|---|---|
 | `public_origin` | the local listener | Public HTTPS origin of the UI |
 | `allow_loopback_http` | `false` | Allow plain HTTP on localhost (development) |
-| `live_search` | `false` | Let web users run Live search: grants them Knowledge reads and their Live history (needs the provider's MCP resource) |
+| `live_search` | `false` | Let web users run Live search: grants them Knowledge reads, their Live history and their Answers, where each completed turn is kept, plus sharing Answers into projects the Broker lets them write (needs the provider's MCP resource) |
 | `login_timeout_ms` | `300000` | Time allowed to finish sign-in |
 | `session_lifetime_ms` | `3600000` | Browser session lifetime |
 | `refresh_margin_ms` | `60000` | Token refresh margin |

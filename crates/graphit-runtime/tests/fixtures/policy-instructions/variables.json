@@ -40,8 +40,14 @@
     "mcp_tool_hub_install": "catalog_g__hub_install",
     "mcp_tool_projects": "catalog_g__projects",
     "mcp_tool_references": "catalog_g__references",
+    "mcp_tool_search": "catalog_g__search",
     "mcp_tool_module_skill": "catalog_g__module_skill",
-    "mcp_tool_git": "catalog_g__git"
+    "mcp_tool_git": "catalog_g__git",
+    "mcp_tool_answer_search": "catalog_g__answer_search",
+    "mcp_tool_answer_get": "catalog_g__answer_get",
+    "mcp_tool_answer_save": "catalog_g__answer_save",
+    "mcp_tool_answer_delete": "catalog_g__answer_delete",
+    "mcp_tool_answer_share": "catalog_g__answer_share"
   },
   "orbit": {
     "skill_name_ast": "installed-orbit-ast",
@@ -84,7 +90,13 @@
     "mcp_tool_hub_install": "catalog_o__hub_install",
     "mcp_tool_projects": "catalog_o__projects",
     "mcp_tool_references": "catalog_o__references",
+    "mcp_tool_search": "catalog_o__search",
     "mcp_tool_module_skill": "catalog_o__module_skill",
-    "mcp_tool_git": "catalog_o__git"
+    "mcp_tool_git": "catalog_o__git",
+    "mcp_tool_answer_search": "catalog_o__answer_search",
+    "mcp_tool_answer_get": "catalog_o__answer_get",
+    "mcp_tool_answer_save": "catalog_o__answer_save",
+    "mcp_tool_answer_delete": "catalog_o__answer_delete",
+    "mcp_tool_answer_share": "catalog_o__answer_share"
   }
 }

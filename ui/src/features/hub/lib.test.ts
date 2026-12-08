@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Listing } from '@/api/hub'
-import { commitOf, groupBranches, isBranch } from './lib'
+import { commitOf, groupBranches, isBranch, previewFile } from './lib'
 
 const listing = (artifact_type: string, id: string, versions: string[], tags: string[] = [], latest = versions.at(-1) ?? null): Listing => ({
   artifact_type,
@@ -63,5 +63,21 @@ describe('hook names and power manifests', () => {
     ])
     expect(powerMembers('{"v":2,"artifacts":[]}')).toBeNull()
     expect(powerMembers('not json')).toBeNull()
+  })
+})
+
+describe('previewFile', () => {
+  const read = (state: 'pending' | 'found' | 'missing') => ({ isSuccess: state === 'found', isError: state === 'missing' })
+
+  it('opens an MCP server artifact at server.py and a config-only one at mcp.json', () => {
+    expect(previewFile('mcp', 'team/tickets', read('found'))).toBe('server.py')
+    expect(previewFile('mcp', 'team/github', read('missing'))).toBe('mcp.json')
+    // Undecided while server.py is still being read.
+    expect(previewFile('mcp', 'team/tickets', read('pending'))).toBeUndefined()
+  })
+
+  it('opens the main file of every other kind', () => {
+    expect(previewFile('skill', 'release', read('pending'))).toBe('SKILL.md')
+    expect(previewFile('command', 'team/deploy', read('pending'))).toBe('deploy.md')
   })
 })

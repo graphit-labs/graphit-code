@@ -1,5 +1,6 @@
 use super::{native, rows, *};
 use crate::{
+    corpus::Corpus,
     memory_store::{self as domain, read, revision, write, *},
     reference_projection::LogicalScope,
 };
@@ -32,6 +33,7 @@ fn attempt_filter(owner: &UserMemoryOwner, actor: &str, key: &str) -> String {
     )
 }
 pub(super) async fn scan(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     owner: &UserMemoryOwner,
@@ -42,17 +44,18 @@ pub(super) async fn scan(
     read::scan_decoded(
         pin,
         filter,
-        rows::user_memory_schema().as_ref(),
+        rows::user_schema(corpus).as_ref(),
         original,
         limits,
         before,
-        |batch, row| rows::decode(batch, row, original, owner),
+        |batch, row| rows::decode(corpus, batch, row, original, owner),
     )
     .await
 }
 pub(crate) type Chain = domain::history::MemoryChain<UserCreationMemory, UserMemoryRevision>;
 pub(crate) use domain::history::assemble;
 pub(super) async fn chain(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     owner: &UserMemoryOwner,
@@ -60,17 +63,27 @@ pub(super) async fn chain(
     limits: MemoryStoreReadLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<Chain>, MemoryStoreError> {
-    let found = scan(pin, original, owner, &record_filter(id), limits, &before).await?;
+    let found = scan(
+        corpus,
+        pin,
+        original,
+        owner,
+        &record_filter(id),
+        limits,
+        &before,
+    )
+    .await?;
     assemble(found.logical, before)
 }
 pub(super) async fn chains(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     owner: &UserMemoryOwner,
     limits: MemoryStoreReadLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<HashMap<MemoryId, Chain>, MemoryStoreError> {
-    let found = scan(pin, original, owner, "true", limits, &before).await?;
+    let found = scan(corpus, pin, original, owner, "true", limits, &before).await?;
     let mut groups: HashMap<MemoryId, Vec<rows::Row>> = HashMap::new();
     for row in found.logical {
         before()?;
@@ -88,6 +101,7 @@ pub(super) async fn chains(
     Ok(result)
 }
 async fn lookup_create(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     owner: &UserMemoryOwner,
     actor: &str,
@@ -98,6 +112,7 @@ async fn lookup_create(
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<Memory>, MemoryStoreError> {
     let found = scan(
+        corpus,
         pin,
         original,
         owner,
@@ -111,6 +126,7 @@ async fn lookup_create(
         return Ok(None);
     }
     let c = chain(
+        corpus,
         pin,
         original,
         owner,
@@ -154,6 +170,7 @@ pub(super) async fn lookup_mutation(
     let before = || capture.check(original, admission);
     let actor = native::actor(admission)?;
     let event = lookup_attempt(
+        capture.corpus,
         &capture.pin,
         original,
         &capture.owner,
@@ -170,6 +187,7 @@ pub(super) async fn lookup_mutation(
     }
 }
 pub(super) async fn lookup_attempt(
+    corpus: Corpus,
     pin: &BranchSnapshot,
     original: &Arc<SnapshotContext>,
     owner: &UserMemoryOwner,
@@ -179,6 +197,7 @@ pub(super) async fn lookup_attempt(
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<UserMemoryRevision>, MemoryStoreError> {
     let found = scan(
+        corpus,
         pin,
         original,
         owner,
@@ -200,9 +219,17 @@ pub(super) async fn lookup_attempt(
         .next()
         .ok_or(MemoryStoreError::IncompleteCorpus)?;
     let event = row.revision.ok_or(MemoryStoreError::IdempotencyConflict)?;
-    let c = chain(pin, original, owner, event.after.id, limits.read, &before)
-        .await?
-        .ok_or(MemoryStoreError::IncompleteCorpus)?;
+    let c = chain(
+        corpus,
+        pin,
+        original,
+        owner,
+        event.after.id,
+        limits.read,
+        &before,
+    )
+    .await?
+    .ok_or(MemoryStoreError::IncompleteCorpus)?;
     if !c.revisions.contains(&event) {
         return Err(MemoryStoreError::Invalid(
             "USER mutation observation disagrees",
@@ -266,13 +293,21 @@ async fn initialize_lexical_index(
         }
         JsonFtsIndexState::Missing => {}
     }
-    chains(&capture.pin, original, &capture.owner, limits.read, &before).await?;
+    chains(
+        capture.corpus,
+        &capture.pin,
+        original,
+        &capture.owner,
+        limits.read,
+        &before,
+    )
+    .await?;
     before()?;
     let prepared = capture
         .pin
         .prepare_json_fts_index(
             "payload",
-            "memory-json-content-v1",
+            capture.corpus.fts_index(),
             JsonFtsIndexMode::Create,
         )
         .await?;
@@ -327,10 +362,12 @@ impl NativeUserMemoryStore {
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
         create_with_policy(
+            Corpus::Memory,
             original,
             admission,
             None,
             input,
+            RecordExtension::None,
             limits,
             native::UserWritePolicy::Ordinary,
         )
@@ -345,7 +382,18 @@ impl NativeUserMemoryStore {
         input: UpdateMemory,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
+        Self::update_in(Corpus::Memory, original, admission, id, input, limits).await
+    }
+    pub(crate) async fn update_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        input: UpdateMemory,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<Memory, MemoryStoreError> {
         mutate(
+            corpus,
             original,
             admission,
             id,
@@ -365,7 +413,17 @@ impl NativeUserMemoryStore {
         id: MemoryId,
         limits: MemoryStoreWriteLimits,
     ) -> Result<Memory, MemoryStoreError> {
+        Self::delete_in(Corpus::Memory, original, admission, id, limits).await
+    }
+    pub(crate) async fn delete_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<Memory, MemoryStoreError> {
         mutate(
+            corpus,
             original,
             admission,
             id,
@@ -374,21 +432,66 @@ impl NativeUserMemoryStore {
         )
         .await
     }
+    /// An ordinary update or tombstone that applies only to `expected`, the current revision.
+    /// `reason` is recorded with a deletion.
+    pub(crate) async fn mutate_expected_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        expected: std::num::NonZeroU64,
+        change: Option<UpdateMemory>,
+        reason: String,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<Memory, MemoryStoreError> {
+        let operation = match change {
+            Some(change) => MemoryMutation::Update(MemoryUpdate {
+                expected_revision: expected.get(),
+                idempotency_key: String::new(),
+                reason,
+                change,
+            }),
+            None => MemoryMutation::Delete(DeleteMemory {
+                expected_revision: expected.get(),
+                idempotency_key: String::new(),
+                reason,
+            }),
+        };
+        mutate(corpus, original, admission, id, operation, limits).await
+    }
     pub async fn get(
         original: &Arc<SnapshotContext>,
         admission: &Principal,
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<UserMemoryDetail>, MemoryStoreError> {
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::get_in(Corpus::Memory, original, admission, id, limits).await
+    }
+    pub(crate) async fn get_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<Option<UserMemoryDetail>, MemoryStoreError> {
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(None);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
-        let c = chain(&capture.pin, original, &capture.owner, id, limits, &before).await?;
+        let c = chain(
+            corpus,
+            &capture.pin,
+            original,
+            &capture.owner,
+            id,
+            limits,
+            &before,
+        )
+        .await?;
         before()?;
         Ok(c.filter(|c| !c.deleted).map(|c| UserMemoryDetail {
             memory: c.current,
@@ -402,15 +505,33 @@ impl NativeUserMemoryStore {
         id: MemoryId,
         limits: MemoryStoreReadLimits,
     ) -> Result<Option<UserMemoryHistory>, MemoryStoreError> {
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::history_in(Corpus::Memory, original, admission, id, limits).await
+    }
+    pub(crate) async fn history_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        id: MemoryId,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<Option<UserMemoryHistory>, MemoryStoreError> {
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(None);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
-        let c = chain(&capture.pin, original, &capture.owner, id, limits, &before).await?;
+        let c = chain(
+            corpus,
+            &capture.pin,
+            original,
+            &capture.owner,
+            id,
+            limits,
+            &before,
+        )
+        .await?;
         before()?;
         Ok(c.map(|c| UserMemoryHistory {
             creation: c.creation,
@@ -426,19 +547,29 @@ impl NativeUserMemoryStore {
         filter: MemoryListFilter,
         limits: MemoryStoreReadLimits,
     ) -> Result<UserMemoryListRead, MemoryStoreError> {
-        native::check_read(original, admission)?;
+        Self::list_in(Corpus::Memory, original, admission, filter, limits).await
+    }
+    pub(crate) async fn list_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        filter: MemoryListFilter,
+        limits: MemoryStoreReadLimits,
+    ) -> Result<UserMemoryListRead, MemoryStoreError> {
+        native::check_read(corpus, original, admission)?;
         if let Some(tag) = &filter.tag {
             domain::nonblank(tag)?;
         }
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(UserMemoryListRead::NoCorpus);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         let found = scan(
+            corpus,
             &capture.pin,
             original,
             &capture.owner,
@@ -470,12 +601,20 @@ impl NativeUserMemoryStore {
         admission: &Principal,
         limits: MemoryHeadReadLimits,
     ) -> Result<UserMemoryHeadRead, MemoryStoreError> {
-        let Some(capture) = native::read_pin(original, admission).await? else {
-            native::check_read(original, admission)?;
+        Self::observe_heads_in(Corpus::Memory, original, admission, limits).await
+    }
+    pub(crate) async fn observe_heads_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        limits: MemoryHeadReadLimits,
+    ) -> Result<UserMemoryHeadRead, MemoryStoreError> {
+        let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+            native::check_read(corpus, original, admission)?;
             return Ok(UserMemoryHeadRead::NoCorpus);
         };
         let before = || {
-            native::check_read(original, admission)?;
+            native::check_read(corpus, original, admission)?;
             Ok::<_, MemoryStoreError>(())
         };
         let names = [
@@ -503,7 +642,7 @@ impl NativeUserMemoryStore {
                     )
                 })
                 .collect::<Vec<_>>(),
-            rows::user_memory_schema().metadata().clone(),
+            rows::user_schema(corpus).metadata().clone(),
         );
         let mut scanner = capture.pin.scan();
         before()?;
@@ -568,9 +707,19 @@ impl NativeUserMemoryStore {
         operation: MemoryLexicalIndexOperation,
         limits: MemoryStoreWriteLimits,
     ) -> Result<UserMemoryLexicalIndexOutcome, MemoryStoreError> {
+        Self::maintain_lexical_index_in(Corpus::Memory, original, admission, operation, limits)
+            .await
+    }
+    pub(crate) async fn maintain_lexical_index_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        operation: MemoryLexicalIndexOperation,
+        limits: MemoryStoreWriteLimits,
+    ) -> Result<UserMemoryLexicalIndexOutcome, MemoryStoreError> {
         use graphit_data::lance_branch_store::JsonFtsIndexState;
-        let Some(capture) = native::acquire(original, admission, false).await? else {
-            native::check_write(original, admission)?;
+        let Some(capture) = native::acquire(corpus, original, admission, false).await? else {
+            native::check_write(corpus, original, admission)?;
             return Ok(UserMemoryLexicalIndexOutcome::NoCorpus);
         };
         let before = || capture.check(original, admission);
@@ -592,11 +741,19 @@ impl NativeUserMemoryStore {
             }
             (_, state) => return Err(MemoryStoreError::LexicalIndexUnavailable(state)),
         };
-        chains(&capture.pin, original, &capture.owner, limits.read, &before).await?;
+        chains(
+            corpus,
+            &capture.pin,
+            original,
+            &capture.owner,
+            limits.read,
+            &before,
+        )
+        .await?;
         before()?;
         let prepared = capture
             .pin
-            .prepare_json_fts_index("payload", "memory-json-content-v1", mode)
+            .prepare_json_fts_index("payload", corpus.fts_index(), mode)
             .await?;
         let (_, publication) = publish_index(prepared, &capture.owner, before).await?;
         Ok(UserMemoryLexicalIndexOutcome::Published(publication))
@@ -606,16 +763,24 @@ impl NativeUserMemoryStore {
         admission: &Principal,
         key: &DeltaRecoveryKey,
     ) -> Result<DeltaResolution, MemoryStoreError> {
-        native::check_write(original, admission)?;
-        let corpus_uri = match crate::user_memory_store::native::storage(admission).await? {
+        Self::resolve_lexical_index_in(Corpus::Memory, original, admission, key).await
+    }
+    pub(crate) async fn resolve_lexical_index_in(
+        corpus: Corpus,
+        original: &Arc<SnapshotContext>,
+        admission: &Principal,
+        key: &DeltaRecoveryKey,
+    ) -> Result<DeltaResolution, MemoryStoreError> {
+        native::check_write(corpus, original, admission)?;
+        let corpus_uri = match native::storage(corpus, admission).await? {
             Some(storage) => storage.uri,
-            None => native::uri(admission.user()?)?,
+            None => native::uri(corpus, admission.user()?)?,
         };
         if key.corpus_uri() != corpus_uri || key.physical_branch().is_some() {
             return Err(graphit_data::lance_branch_store::BranchError::RecoveryBinding.into());
         }
-        let Some(capture) = native::acquire(original, admission, false).await? else {
-            native::check_write(original, admission)?;
+        let Some(capture) = native::acquire(corpus, original, admission, false).await? else {
+            native::check_write(corpus, original, admission)?;
             return Ok(DeltaResolution::Unresolved);
         };
         capture.check(original, admission)?;
@@ -625,6 +790,7 @@ impl NativeUserMemoryStore {
     }
 }
 async fn mutate(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     id: MemoryId,
@@ -632,6 +798,7 @@ async fn mutate(
     limits: MemoryStoreWriteLimits,
 ) -> Result<Memory, MemoryStoreError> {
     mutate_with_policy(
+        corpus,
         original,
         admission,
         id,
@@ -642,6 +809,7 @@ async fn mutate(
     .await
 }
 pub(super) async fn mutate_with_policy(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     id: MemoryId,
@@ -649,18 +817,25 @@ pub(super) async fn mutate_with_policy(
     limits: MemoryStoreWriteLimits,
     policy: native::UserWritePolicy,
 ) -> Result<Memory, MemoryStoreError> {
-    policy.check(original, admission)?;
+    policy.check_user(corpus, original, admission)?;
     ordinary(&operation)?;
     let owner = native::owner(admission.user()?)?;
     let sid = UserMemoryScopeId::from_owner(&owner)?;
     let scope = LogicalScope::User(sid.as_str());
     let plain = policy == native::UserWritePolicy::Ordinary;
     if !plain {
-        revision::validate_in_scope(original, scope, &operation, limits.max_input_bytes.get())?;
+        revision::validate_in_scope(
+            corpus,
+            original,
+            scope,
+            &operation,
+            limits.max_input_bytes.get(),
+        )?;
     }
-    let mut capture = native::acquire_with_check(original, admission, false, policy, || Ok(()))
-        .await?
-        .ok_or(MemoryStoreError::NotFound)?;
+    let mut capture =
+        native::acquire_with_check(corpus, original, admission, false, policy, || Ok(()))
+            .await?
+            .ok_or(MemoryStoreError::NotFound)?;
     // Fenced (Dream) attempts are idempotent and revision-checked; ordinary writes are not.
     if !plain
         && let Some(event) =
@@ -669,13 +844,35 @@ pub(super) async fn mutate_with_policy(
         return Ok(event.after);
     }
     let before = || capture.check(original, admission);
-    let c = chain(&capture.pin, original, &owner, id, limits.read, &before)
-        .await?
-        .filter(|c| !c.deleted)
-        .ok_or(MemoryStoreError::NotFound)?;
+    let c = chain(
+        corpus,
+        &capture.pin,
+        original,
+        &owner,
+        id,
+        limits.read,
+        &before,
+    )
+    .await?
+    .filter(|c| !c.deleted)
+    .ok_or(MemoryStoreError::NotFound)?;
     if plain {
+        // An ordinary write may still name the revision it was derived from.
+        let requested = operation.expected();
         operation.fill_attempt(id, c.current.revision);
-        revision::validate_in_scope(original, scope, &operation, limits.max_input_bytes.get())?;
+        if requested != 0 && requested != c.current.revision {
+            return Err(MemoryStoreError::RevisionConflict {
+                expected: requested,
+                actual: c.current.revision,
+            });
+        }
+        revision::validate_in_scope(
+            corpus,
+            original,
+            scope,
+            &operation,
+            limits.max_input_bytes.get(),
+        )?;
     }
     if operation.expected() != c.current.revision {
         return Err(MemoryStoreError::RevisionConflict {
@@ -690,6 +887,7 @@ pub(super) async fn mutate_with_policy(
         return Ok(c.current);
     }
     let after = match revision::derive_in_scope(
+        corpus,
         original,
         scope,
         &c.current,
@@ -710,7 +908,7 @@ pub(super) async fn mutate_with_policy(
         before: c.current,
         after: after.clone(),
     };
-    let batch = rows::mutation_batch(&c.creation, &event, limits)?;
+    let batch = rows::mutation_batch(corpus, &c.creation, &event, limits)?;
     before()?;
     let index = initialize_lexical_index(&mut capture, original, admission, limits).await?;
     let result = async {
@@ -739,16 +937,19 @@ fn committed<T>(result: Result<T, MemoryStoreError>, plain: bool) -> Result<(), 
 #[path = "../../tests/user_memory_store/publication.rs"]
 mod publication_tests;
 
-/// `key` is Dream's (fenced) attempt key; a repeated attempt returns the original record.
-pub(super) async fn create_with_policy(
+/// `key` is an explicit attempt key (Dream's fenced attempts, Answer captures); a repeated
+/// attempt returns the original record. `extension` is the corpus head of the new record.
+pub(crate) async fn create_with_policy(
+    corpus: Corpus,
     original: &Arc<SnapshotContext>,
     admission: &Principal,
     key: Option<String>,
     input: CreateMemory,
+    extension: RecordExtension,
     limits: MemoryStoreWriteLimits,
     policy: native::UserWritePolicy,
 ) -> Result<Memory, MemoryStoreError> {
-    policy.check(original, admission)?;
+    policy.check_user(corpus, original, admission)?;
     write::input_budget(original, &input, limits.max_input_bytes.get())?;
     if let Some(key) = &key {
         domain::nonblank(key)?;
@@ -757,11 +958,13 @@ pub(super) async fn create_with_policy(
     let scope_id = UserMemoryScopeId::from_owner(&owner)?;
     let references =
         write::validate_input_in_scope(original, LogicalScope::User(scope_id.as_str()), &input)?;
-    let mut capture = native::acquire_with_check(original, admission, true, policy, || Ok(()))
-        .await?
-        .ok_or(MemoryStoreError::IncompleteCorpus)?;
+    let mut capture =
+        native::acquire_with_check(corpus, original, admission, true, policy, || Ok(()))
+            .await?
+            .ok_or(MemoryStoreError::IncompleteCorpus)?;
     if let Some(key) = &key
         && let Some(existing) = lookup_create(
+            corpus,
             &capture.pin,
             &capture.owner,
             &native::actor(admission)?,
@@ -781,6 +984,7 @@ pub(super) async fn create_with_policy(
     );
     let before = || capture.check(original, admission);
     if scan(
+        corpus,
         &capture.pin,
         original,
         &owner,
@@ -808,7 +1012,9 @@ pub(super) async fn create_with_policy(
         updated_by: actor.clone(),
         created_at: at,
         updated_at: at,
+        extension,
     };
+    corpus.validate(&memory)?;
     let event = UserCreationMemory {
         owner,
         actor,
@@ -816,7 +1022,7 @@ pub(super) async fn create_with_policy(
         input,
         memory: memory.clone(),
     };
-    let batch = rows::creation_batch(&event, limits)?;
+    let batch = rows::creation_batch(corpus, &event, limits)?;
     before()?;
     let index = initialize_lexical_index(&mut capture, original, admission, limits).await?;
     let result = async {
@@ -841,17 +1047,19 @@ pub(super) async fn reobserve_create_with_policy(
     limits: MemoryStoreWriteLimits,
     policy: native::UserWritePolicy,
 ) -> Result<MemoryCreateObservation, MemoryStoreError> {
-    policy.check(original, admission)?;
+    let corpus = Corpus::Memory;
+    policy.check_user(corpus, original, admission)?;
     write::input_budget(original, &input, limits.max_input_bytes.get())?;
     let owner = native::owner(admission.user()?)?;
     let sid = UserMemoryScopeId::from_owner(&owner)?;
     write::validate_input_in_scope(original, LogicalScope::User(sid.as_str()), &input)?;
-    let Some(capture) = native::read_write_pin(original, admission, policy).await? else {
-        policy.check(original, admission)?;
+    let Some(capture) = native::read_write_pin(corpus, original, admission, policy).await? else {
+        policy.check_user(corpus, original, admission)?;
         return Ok(MemoryCreateObservation::Unresolved);
     };
     Ok(
         match lookup_create(
+            corpus,
             &capture.pin,
             &capture.owner,
             &native::actor(admission)?,
@@ -860,7 +1068,7 @@ pub(super) async fn reobserve_create_with_policy(
             &input,
             limits,
             || {
-                policy.check(original, admission)?;
+                policy.check_user(corpus, original, admission)?;
                 original.check()?;
                 Ok(())
             },
@@ -912,4 +1120,137 @@ impl domain::history::ChainRow for rows::Row {
             revision.operation.deleted(),
         )
     }
+}
+
+/// What [`import_chain_in`] does once it has observed the destination chain under the writer.
+pub(crate) enum UserChainImport {
+    /// Publish this whole chain, replacing destination rows with the same keys.
+    Write {
+        creation: Box<UserCreationMemory>,
+        revisions: Vec<UserMemoryRevision>,
+    },
+    /// The destination already holds the wanted state; nothing is written.
+    Keep,
+}
+/// Publish one whole record chain copied from another scope into the caller's USER corpus in
+/// one commit, under the writer lock. `plan` decides from the destination's current chain (if
+/// any) whether to write; every copied event is validated like a stored row.
+pub(crate) async fn import_chain_in(
+    corpus: Corpus,
+    original: &Arc<SnapshotContext>,
+    admission: &Principal,
+    id: MemoryId,
+    limits: MemoryStoreWriteLimits,
+    plan: impl FnOnce(&UserMemoryOwner, Option<&Chain>) -> Result<UserChainImport, MemoryStoreError>,
+) -> Result<Memory, MemoryStoreError> {
+    native::check_write(corpus, original, admission)?;
+    let owner = native::owner(admission.user()?)?;
+    let sid = UserMemoryScopeId::from_owner(&owner)?;
+    let scope = LogicalScope::User(sid.as_str());
+    let mut capture = native::acquire(corpus, original, admission, true)
+        .await?
+        .ok_or(MemoryStoreError::IncompleteCorpus)?;
+    let before = || capture.check(original, admission);
+    let existing = chain(
+        corpus,
+        &capture.pin,
+        original,
+        &owner,
+        id,
+        limits.read,
+        &before,
+    )
+    .await?;
+    let (creation, revisions) = match plan(&owner, existing.as_ref())? {
+        UserChainImport::Keep => {
+            before()?;
+            return existing
+                .map(|c| c.current)
+                .ok_or(MemoryStoreError::NotFound);
+        }
+        UserChainImport::Write {
+            creation,
+            revisions,
+        } => (creation, revisions),
+    };
+    if creation.memory.id != id || creation.owner != owner {
+        return Err(MemoryStoreError::Invalid("imported USER chain identity"));
+    }
+    shared_valid(corpus, original, scope, &creation.memory)?;
+    let mut current = &creation.memory;
+    for event in &revisions {
+        if event.owner != owner || &event.before != current {
+            return Err(MemoryStoreError::Invalid("imported USER chain continuity"));
+        }
+        revision::validate_in_scope(corpus, original, scope, &event.operation, usize::MAX)?;
+        shared_valid(corpus, original, scope, &event.after)?;
+        if event.operation.expected() != event.before.revision
+            || revision::derive_in_scope(
+                corpus,
+                original,
+                scope,
+                &event.before,
+                &event.operation,
+                &event.actor,
+                event.after.updated_at,
+            )? != event.after
+        {
+            return Err(MemoryStoreError::Invalid("imported USER revision outcome"));
+        }
+        current = &event.after;
+    }
+    let after = current.clone();
+    let batch = rows::chain_batch(corpus, &creation, &revisions, limits)?;
+    before()?;
+    let index = initialize_lexical_index(&mut capture, original, admission, limits).await?;
+    let result = async {
+        let before = || capture.check(original, admission);
+        before()?;
+        let pending = capture
+            .pin
+            .prepare_merge(vec![batch], vec!["row_key".into()])
+            .await?;
+        publish(pending, &capture.owner, before).await
+    }
+    .await;
+    committed(preserve_index_publication(result, index), true)?;
+    Ok(after)
+}
+fn shared_valid(
+    corpus: Corpus,
+    original: &SnapshotContext,
+    scope: LogicalScope<'_>,
+    memory: &Memory,
+) -> Result<(), MemoryStoreError> {
+    domain::rows::valid_memory_in_scope(corpus, original, scope, memory)
+}
+/// Every chain of the caller's USER corpus, including deleted ones, from one pin.
+pub(crate) async fn all_chains_in(
+    corpus: Corpus,
+    original: &Arc<SnapshotContext>,
+    admission: &Principal,
+    limits: MemoryStoreReadLimits,
+) -> Result<Option<(UserMemoryGeneration, HashMap<MemoryId, Chain>)>, MemoryStoreError> {
+    let Some(capture) = native::read_pin(corpus, original, admission).await? else {
+        native::check_read(corpus, original, admission)?;
+        return Ok(None);
+    };
+    let before = || {
+        native::check_read(corpus, original, admission)?;
+        Ok::<_, MemoryStoreError>(())
+    };
+    let found = chains(
+        corpus,
+        &capture.pin,
+        original,
+        &capture.owner,
+        limits,
+        &before,
+    )
+    .await?;
+    before()?;
+    Ok(Some((
+        native::generation(&capture.pin, &capture.owner),
+        found,
+    )))
 }

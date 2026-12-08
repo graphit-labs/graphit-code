@@ -63,6 +63,7 @@ async fn confirmed(fold: bool, output_failure: bool) {
         references: Some(vec![]),
     };
     let capture = native::acquire_with_check(
+        crate::corpus::Corpus::Memory,
         ctx.snapshot(),
         &write,
         false,
@@ -77,6 +78,7 @@ async fn confirmed(fold: bool, output_failure: bool) {
         capture.check(ctx.snapshot(), &write)
     };
     let a = store::chain(
+        crate::corpus::Corpus::Memory,
         &capture.pin,
         ctx.snapshot(),
         &capture.owner,
@@ -88,6 +90,7 @@ async fn confirmed(fold: bool, output_failure: bool) {
     .unwrap()
     .unwrap();
     let b = store::chain(
+        crate::corpus::Corpus::Memory,
         &capture.pin,
         ctx.snapshot(),
         &capture.owner,
@@ -120,7 +123,15 @@ async fn confirmed(fold: bool, output_failure: bool) {
         operation,
     )
     .unwrap();
-    let mut batches = vec![rows::mutation_batch(&a.creation, &anchor, write_limits()).unwrap()];
+    let mut batches = vec![
+        rows::mutation_batch(
+            crate::corpus::Corpus::Memory,
+            &a.creation,
+            &anchor,
+            write_limits(),
+        )
+        .unwrap(),
+    ];
     let mut removed_events = Vec::new();
     if fold {
         let deletion = event(
@@ -132,7 +143,15 @@ async fn confirmed(fold: bool, output_failure: bool) {
             shared::delete_operation(&input, &input.members[0]).unwrap(),
         )
         .unwrap();
-        batches.push(rows::mutation_batch(&b.creation, &deletion, write_limits()).unwrap());
+        batches.push(
+            rows::mutation_batch(
+                crate::corpus::Corpus::Memory,
+                &b.creation,
+                &deletion,
+                write_limits(),
+            )
+            .unwrap(),
+        );
         removed_events.push(deletion);
     }
     let version = capture.pin.version();

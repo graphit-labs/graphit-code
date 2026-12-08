@@ -36,6 +36,7 @@ pub enum KnowledgeReferenceTargetKind {
     Session = 2,
     Memory = 3,
     Knowledge = 4,
+    Answer = 5,
 }
 impl KnowledgeReferenceTargetKind {
     fn decode(value: u8) -> Result<Self, KnowledgeIndexError> {
@@ -44,6 +45,7 @@ impl KnowledgeReferenceTargetKind {
             2 => Ok(Self::Session),
             3 => Ok(Self::Memory),
             4 => Ok(Self::Knowledge),
+            5 => Ok(Self::Answer),
             _ => Err(KnowledgeIndexError::InvalidField("reference_target_kind")),
         }
     }

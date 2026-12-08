@@ -181,8 +181,10 @@ impl Fixture {
     }
 }
 
-pub const PERMISSIONS: [Permission; 7] = [
+pub const PERMISSIONS: [Permission; 9] = [
     Permission::Read(Module::Memory),
+    Permission::Read(Module::Answer),
+    Permission::MutateModule(Module::Answer),
     Permission::WriteMemory,
     Permission::WriteFencedMemory,
     Permission::Read(Module::Task),

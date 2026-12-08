@@ -12,13 +12,16 @@ use graphit_core::file_io::SnapshotContext;
 use graphit_data::{lance_branch_store::BranchSnapshot, lance_module_store::StoreError};
 use std::{collections::HashSet, sync::Arc};
 
+/// Fenced and automatic (Dream) writes are Memory-only.
+const CORPUS: crate::corpus::Corpus = crate::corpus::Corpus::Memory;
+
 /// Automatic folds read USER Memory and write it under the fence.
 fn check_pair(
     original: &Arc<SnapshotContext>,
     principal: &Principal,
 ) -> Result<(), MemoryStoreError> {
-    native::check_read(original, principal)?;
-    UserWritePolicy::Fenced.check(original, principal)
+    native::check_read(CORPUS, original, principal)?;
+    UserWritePolicy::Fenced.check_user(CORPUS, original, principal)
 }
 fn effect(event: &UserMemoryRevision, version: Option<u64>) -> AutomaticMemoryEffect {
     shared::effect_parts(&event.before, &event.after, &event.operation, version)
@@ -33,6 +36,7 @@ async fn observe_fold(
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<Option<MemoryFoldReceipt>, MemoryStoreError> {
     let anchor = store::lookup_attempt(
+        CORPUS,
         pin,
         original,
         owner,
@@ -45,6 +49,7 @@ async fn observe_fold(
     let Some(anchor) = anchor else {
         for member in &input.members {
             if store::lookup_attempt(
+                CORPUS,
                 pin,
                 original,
                 owner,
@@ -72,6 +77,7 @@ async fn observe_fold(
     {
         before()?;
         let event = store::lookup_attempt(
+            CORPUS,
             pin,
             original,
             owner,
@@ -108,7 +114,7 @@ async fn live_chain(
     limits: MemoryStoreReadLimits,
     before: impl Fn() -> Result<(), MemoryStoreError>,
 ) -> Result<store::Chain, MemoryStoreError> {
-    let chain = store::chain(pin, original, owner, member.id, limits, &before)
+    let chain = store::chain(CORPUS, pin, original, owner, member.id, limits, &before)
         .await?
         .filter(|c| !c.deleted)
         .ok_or(MemoryStoreError::NotFound)?;
@@ -131,6 +137,7 @@ fn event(
 ) -> Result<UserMemoryRevision, MemoryStoreError> {
     let sid = UserMemoryScopeId::from_owner(owner)?;
     let after = revision::derive_in_scope(
+        CORPUS,
         original,
         LogicalScope::User(sid.as_str()),
         before,
@@ -182,12 +189,16 @@ impl NativeUserMemoryStore {
     ) -> Result<MemoryFoldReceipt, MemoryStoreError> {
         check_pair(original, principal)?;
         shared::validate_input(original, &input, limits.max_input_bytes.get())?;
-        let capture =
-            native::acquire_with_check(original, principal, false, UserWritePolicy::Fenced, || {
-                check_pair(original, principal)
-            })
-            .await?
-            .ok_or(MemoryStoreError::NotFound)?;
+        let capture = native::acquire_with_check(
+            CORPUS,
+            original,
+            principal,
+            false,
+            UserWritePolicy::Fenced,
+            || check_pair(original, principal),
+        )
+        .await?
+        .ok_or(MemoryStoreError::NotFound)?;
         let before = || {
             check_pair(original, principal)?;
             capture.check(original, principal)
@@ -247,7 +258,12 @@ impl NativeUserMemoryStore {
                 &chain.current,
                 shared::delete_operation(&input, member)?,
             )?;
-            batches.push(rows::mutation_batch(&chain.creation, &deletion, limits)?);
+            batches.push(rows::mutation_batch(
+                CORPUS,
+                &chain.creation,
+                &deletion,
+                limits,
+            )?);
             removed.push(effect(&deletion, None));
         }
         let anchor = event(
@@ -260,7 +276,7 @@ impl NativeUserMemoryStore {
         )?;
         batches.insert(
             0,
-            rows::mutation_batch(&survivor.creation, &anchor, limits)?,
+            rows::mutation_batch(CORPUS, &survivor.creation, &anchor, limits)?,
         );
         before()?;
         let publication = commit(&capture, original, principal, batches).await?;
@@ -283,9 +299,10 @@ impl NativeUserMemoryStore {
     ) -> Result<Option<MemoryFoldReceipt>, MemoryStoreError> {
         check_pair(original, principal)?;
         shared::validate_input(original, &input, limits.max_input_bytes.get())?;
-        let Some(capture) =
-            native::read_pin_with_check(original, principal, || check_pair(original, principal))
-                .await?
+        let Some(capture) = native::read_pin_with_check(CORPUS, original, principal, || {
+            check_pair(original, principal)
+        })
+        .await?
         else {
             check_pair(original, principal)?;
             return Ok(None);
@@ -318,23 +335,29 @@ impl NativeUserMemoryStore {
         let sid = UserMemoryScopeId::from_owner(&owner)?;
         let operation = MemoryMutation::AutomaticDelete(input);
         revision::validate_in_scope(
+            CORPUS,
             original,
             LogicalScope::User(sid.as_str()),
             &operation,
             limits.max_input_bytes.get(),
         )?;
-        let capture =
-            native::acquire_with_check(original, principal, false, UserWritePolicy::Fenced, || {
-                check_pair(original, principal)
-            })
-            .await?
-            .ok_or(MemoryStoreError::NotFound)?;
+        let capture = native::acquire_with_check(
+            CORPUS,
+            original,
+            principal,
+            false,
+            UserWritePolicy::Fenced,
+            || check_pair(original, principal),
+        )
+        .await?
+        .ok_or(MemoryStoreError::NotFound)?;
         let before = || {
             check_pair(original, principal)?;
             capture.check(original, principal)
         };
         let actor = native::actor(principal)?;
         if let Some(found) = store::lookup_attempt(
+            CORPUS,
             &capture.pin,
             original,
             &capture.owner,
@@ -396,7 +419,7 @@ impl NativeUserMemoryStore {
             &chain.current,
             operation,
         )?;
-        let batch = rows::mutation_batch(&chain.creation, &event, limits)?;
+        let batch = rows::mutation_batch(CORPUS, &chain.creation, &event, limits)?;
         let publication = commit(&capture, original, principal, vec![batch]).await?;
         let outcome = AutomaticDeleteOutcome::Deleted(effect(
             &event,
@@ -417,14 +440,16 @@ impl NativeUserMemoryStore {
         let sid = UserMemoryScopeId::from_owner(&owner)?;
         let operation = MemoryMutation::AutomaticDelete(input);
         revision::validate_in_scope(
+            CORPUS,
             original,
             LogicalScope::User(sid.as_str()),
             &operation,
             limits.max_input_bytes.get(),
         )?;
-        let Some(capture) =
-            native::read_pin_with_check(original, principal, || check_pair(original, principal))
-                .await?
+        let Some(capture) = native::read_pin_with_check(CORPUS, original, principal, || {
+            check_pair(original, principal)
+        })
+        .await?
         else {
             check_pair(original, principal)?;
             return Ok(None);
@@ -435,6 +460,7 @@ impl NativeUserMemoryStore {
             Ok(())
         };
         let found = store::lookup_attempt(
+            CORPUS,
             &capture.pin,
             original,
             &capture.owner,

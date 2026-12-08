@@ -7,11 +7,13 @@ import { ACTOR, ACTORS, PROJECT, ns } from './fixtures/ids'
 import { data, empty, fail, latency, projectOf, withActors } from './util'
 import { projectSelection, projects } from './fixtures/projects'
 import { sessions as seedSessions, tasks as seedTasks } from './fixtures/tasks'
+import { answerHandlers, resetAnswers } from './answers'
 import { docsHandlers } from './docs'
 import { hubHandlers, resetHub } from './hub'
 import { liveHandlers, mockAgent, resetLive } from './live'
 import { memoryHandlers, resetMemories } from './memory'
 import { presenceHandlers, resetPresence } from './presence'
+import { searchHandlers } from './search'
 import { statusHandlers } from './status'
 
 /*
@@ -29,6 +31,7 @@ export function resetMockDb() {
   db.sessions = structuredClone(seedSessions)
   db.tasks = structuredClone(seedTasks)
   resetMemories()
+  resetAnswers()
   resetHub()
   resetLive()
   resetPresence()
@@ -136,6 +139,8 @@ export const handlers = [
         task_write: !broker,
         memory_write: true,
         semantic_search: mockScenario() !== 'no_model',
+        answers: true,
+        answer_refine: agent.available,
       },
       agent,
     })
@@ -436,6 +441,8 @@ export const handlers = [
   ),
 
   ...memoryHandlers,
+  ...answerHandlers,
+  ...searchHandlers,
   ...docsHandlers,
   ...statusHandlers,
   ...hubHandlers,

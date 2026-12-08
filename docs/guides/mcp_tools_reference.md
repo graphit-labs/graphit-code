@@ -5,7 +5,7 @@ description: "The Graphit tools agents call over MCP: what each does, its key ar
 
 # MCP tools
 
-Agents use Graphit through 23 MCP tools served by `graphit mcp` (stdio) or
+Agents use Graphit through 29 MCP tools served by `graphit mcp` (stdio) or
 `http://<host>:<port>/mcp`. A tool is listed only when its module is enabled and the caller may use
 it. The full input schemas are generated into
 [mcp-input-schemas.json](../reference/mcp-input-schemas.json).
@@ -14,16 +14,35 @@ it. The full input schemas are generated into
 
 - **`project?`** selects what a tool reads or writes: a project ID, name, absolute directory, or an
   installed context `id@version`. Omitted: the current project. Memory tools also take
-  **`scope?`**: `project` (default) or `user`.
+  **`scope?`**: `project` (default) or `user`; Answer tools take it too, with `user` as the
+  default.
 - **`published?`** `{provider, producer}` on the AST and Knowledge read tools, with
   `project: "id@version"`: read a release published on that Broker provider by that project without
   installing it, with your own Hub read access.
 - Lists take `limit?` (default 20) and return `{items, cursor?}`; pass `cursor` back for the next
   page.
 - Results are compact TOON text. Errors are `{error: {code, message}}`.
-- Writes return `{id, status}` (task save), `{id}` (task note) or `{id, revision}` (memory save).
-  Fields you leave out are kept. The last write wins; there are no locks, tokens or required
-  reasons.
+- Writes return `{id, status}` (task save), `{id}` (task note), `{id, revision}` (memory save)
+  or `{id, scope, revision, title}` (Answer save and share). Fields you leave out are kept. The
+  last write wins, except for Answers: a change may pass the `revision` it read and is refused
+  (`answer_changed`) when that is no longer current.
+
+## Search
+
+| Tool | Does | Key arguments |
+|---|---|---|
+| `graphit_search` | one ranked search over tasks, sessions, memories, Answers, Knowledge and code; start recall here | `text`, `mode?` (`hybrid` default, `fts`, `semantic`), `kinds?` (`task`, `session`, `memory`, `answer`, `knowledge`, `ast`), `scope?` (`project`, `user`, `all` default), `since?`, `until?`, `sort?` (`relevance` default, `recent`, `timeline`), `period?` (`day`, `week`, `month`), `limit?` (20, at most 100) |
+
+The modules' rankings are merged with reciprocal rank fusion. `since`/`until` take an RFC 3339
+time, a date or a span back from now (`7d`, `2w`) and leave out undated code hits. The result is
+`{mode, sort, total, hits, legs, timeline?}`: each hit has `kind`, `id`, `scope`, `title`,
+`snippet?`, `score`, `created_at`, `updated_at` and, for project hits, `version`; each leg reports
+`ok`, `degraded` (searched by words only, with `reason`), `skipped` (`disabled`, `permission` or
+`unavailable`) or `failed` (`code`). See [Search](search.md).
+
+```json
+{"text": "webhook retries", "kinds": ["memory", "answer", "session"], "since": "30d", "sort": "timeline"}
+```
 
 ## Code (AST)
 
@@ -62,6 +81,32 @@ it. The full input schemas are generated into
 The first is a `graphit_memory_save` create, the second a change of one field; the third deletes a
 personal memory with `graphit_memory_delete`.
 
+## Answers
+
+An Answer is a saved explanation: a question and its Markdown document, with every revision
+kept. Completed Live search turns become the asker's Answers; agents and the CLI save more. See
+[Answers](answers.md).
+
+| Tool | Does | Key arguments |
+|---|---|---|
+| `graphit_answer_search` | search Answers; without `text`, list the latest | `text?`, `mode?` (`hybrid` default, `fts`, `semantic`), `limit?`, `cursor?`, `scope?` |
+| `graphit_answer_get` | read one Answer | `id`, `thread?` (question and refinements), `history?` (every revision), `scope?` |
+| `graphit_answer_save` | create (`question`, `document`, no `id`) or change one: a whole `document`, a `replacement` of a quoted passage, or `references` | `id?`, `question?`, `document?`, `title?`, `replacement? {quote {text, start?, end?}, text}`, `revision?`, `note?`, `references?`, `scope?` |
+| `graphit_answer_delete` | delete an Answer (history is kept) | `id`, `revision?`, `scope?` |
+| `graphit_answer_share` | list your Answers' share state, share one into the project, or take a shared one back | `operation` (`list`, `share`, `unshare`), `id?`, `revision?`, `state?` (`all`, `private`, `shared`), `limit?`, `cursor?` |
+
+```json
+{"question": "How are refunds retried?", "document": "The queue redelivers three times …"}
+{"id": "01JG…", "revision": 2, "replacement": {"quote": {"text": "three times"}, "text": "five times"}, "note": "retry count changed"}
+{"operation": "share", "id": "01JG…"}
+```
+
+The first two are `graphit_answer_save` calls (keep an explanation, fix one passage); the third
+shares it with `graphit_answer_share`. A quote without `start`/`end` must occur exactly once
+(`quote_ambiguous` otherwise). Sharing moves the Answer from your own into the project; only its
+sharer may unshare it, which moves it back. Without an embedding model, search falls back to
+`fts` and says `degraded: "model_unavailable"`.
+
 ## Tasks
 
 | Tool | Does | Key arguments |
@@ -96,6 +141,10 @@ two are `graphit_task_note` calls. Status values: `open`, `in_progress`, `comple
 
 Publishing, local and native installs, sync and forget are CLI-only (`graphit hub …`).
 
+Installing an `mcp` server artifact runs `uv sync` first; a failure leaves nothing written and the
+error's `message` says why, with the code `uv_missing` when uv is not on `PATH` (see
+[MCP server artifacts](hub.md#mcp-server-artifacts)).
+
 ## Shared
 
 | Tool | Does | Key arguments |
@@ -106,19 +155,20 @@ Publishing, local and native installs, sync and forget are CLI-only (`graphit hu
 
 ## Helper agents and Live
 
-The helper agents run on a filtered set of the same tools:
+The helper agents run on a filtered set of the same tools; their `graphit_search` covers the run's project only, and skips what the role may not read:
 
 | Role | Tools |
 |---|---|
-| Scout (16, read-only) | AST (5), Knowledge search/get/list, Memory search/get, Task find/get, Hub search/read, references, module skill |
-| Tracker (13, read-only) | AST (5), Knowledge search/get/list, Task find/get, references, module skill, `graphit_git` |
-| Scribe (9) | Memory search/get/save/delete, Task find/get/note, references, module skill |
+| Scout (19, read-only) | search, AST (5), Knowledge search/get/list, Memory search/get, Answer search/get, Task find/get, Hub search/read, references, module skill |
+| Tracker (16, read-only) | search, AST (5), Knowledge search/get/list, Answer search/get, Task find/get, references, module skill, `graphit_git` |
+| Scribe (14) | search, Memory search/get/save/delete, Answer search/get/save/delete, Task find/get/note, references, module skill |
 
 `graphit_git` returns Git status, or the `worktree` or `staged` diff when `diff` is given; only
-the Tracker role has it. **Live search** gives its agent the read-only tools: on a local daemon
-every read-only Root tool (AST, Knowledge, Memory, Task and sessions, references, projects, Hub
-reads) for the chosen projects; with a Broker account, AST search/query/schema/source, Knowledge
-search/get/list and `graphit_projects`, scoped to the selected Hub contexts, installed or
+the Tracker role has it. Roles keep project Answers only and cannot share. **Live search** gives
+its agent the read-only tools: on a local daemon every read-only Root tool (AST, Knowledge,
+Memory, Answers, Task and sessions, references, projects, Hub reads) for the chosen projects; with
+a Broker account, `graphit_search`, AST search/query/schema/source, Knowledge search/get/list, Answer search/get
+(the asker's own) and `graphit_projects`, scoped to the selected Hub contexts, installed or
 published.
 
 The same operations are available from the [CLI](../reference/cli.md).

@@ -16,7 +16,12 @@ use graphit_daemon::model_service::{
     MemoryEmbeddingCause, MemoryEmbeddingIndexRead, MemoryEmbeddingModel, ModelSettings,
     UserMemoryEmbeddingIndexRead,
 };
-use graphit_records::{memory_store::*, user_memory_store::*};
+use graphit_records::{
+    answer_store::{NativeAnswerStore, NativeUserAnswerStore},
+    corpus::Corpus,
+    memory_store::*,
+    user_memory_store::*,
+};
 use std::num::{NonZeroU32, NonZeroUsize};
 
 pub(super) const TOOL: &str = "graphit_memory_index";
@@ -320,7 +325,8 @@ async fn execute(
         issuer.authenticate_runtime(credential)
     }?;
     let config = selected_configuration(state, selection.map(|(paths, _, _)| paths), &request)?;
-    if !ModuleSettings::resolve(&config)?.enabled(Module::Memory) {
+    let modules = ModuleSettings::resolve(&config)?;
+    if !modules.enabled(Module::Memory) {
         return Err(Failure::new(
             "module_disabled",
             "Memory is disabled for this selection",
@@ -332,6 +338,11 @@ async fn execute(
         MemoryLexicalIndexOperation::Ensure
     };
     let limits = write_limits(state)?;
+    // Answers share the Memory index machinery; a caller allowed to write them refreshes theirs
+    // too, reported under `answers`.
+    let answers = |write: &graphit_auth::Principal| {
+        modules.enabled(Module::Answer) && write.has(Permission::MutateModule(Module::Answer))
+    };
     if let Some((paths, id, version)) = selection {
         if !state.live_projects.is_active(paths, *id, version)? {
             return Err(Failure::new(
@@ -346,66 +357,33 @@ async fn execute(
             version,
         })?;
         authorize(&write, Permission::WriteMemory)?;
-        let lexical = NativeMemoryStore::maintain_lexical_index(
-            request.snapshot(),
-            &write,
+        let mut output = json!({"scope":"project","project":{"id":id,"version":version.version()}});
+        let context = Context {
+            state,
+            request: &request,
+            write: &write,
             operation,
             limits,
-        )
-        .await?;
-        let no_corpus = matches!(lexical, MemoryLexicalIndexOutcome::NoCorpus);
-        let lexical = match lexical {
-            MemoryLexicalIndexOutcome::NoCorpus => json!({"state":"no_corpus"}),
-            MemoryLexicalIndexOutcome::Ready(generation) => {
-                json!({"state":"ready","generation":project_generation(&generation)})
-            }
-            MemoryLexicalIndexOutcome::Published(publication) => project_publication(&publication),
         };
-        let mut output = json!({"scope":"project","project":{"id":id,"version":version.version()},"lexical":lexical});
-        if no_corpus {
-            output["semantic"] = json!({"state":"no_corpus"});
+        let memory = context
+            .project(Corpus::Memory, paths)
+            .await
+            .map_err(|failure| failure.within(&output, None))?;
+        merge(&mut output, memory);
+        if answers(&write) {
+            output["answers"] = context
+                .project(Corpus::Answer, paths)
+                .await
+                .map_err(|failure| failure.within(&output, Some("answers")))?;
         }
-        let result: Result<(), Failure> = async {
-            if !no_corpus {
-                if let Some(resources) = model_resources(state, Some(paths), &request)? {
-                    let service = issuer.service(&write, ServicePurpose::Embedding)?;
-                    let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
-                    same_space(&resources, &metadata, &request).await?;
-                    let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata)?;
-                    let model = MemoryEmbeddingModel::new(request.snapshot(), identity, state.policy.timeout)?;
-                    let limits = model_limits(limits, &resources, &metadata)?;
-                    output["semantic"] = match model.index(&write, limits.read, limits, resources.rpc_limits(), |operation| {
-                        let resources = &resources;
-                        let metadata = &metadata;
-                        let service = &service;
-                        async move {
-                            resources.embed(service, metadata, operation).await.map(|result| result.vectors)
-                        }
-                    }).await {
-                        Ok(MemoryEmbeddingIndexRead::NoCorpus) => json!({"state":"no_corpus"}),
-                        Ok(MemoryEmbeddingIndexRead::Complete { generation, last_attachment }) => json!({"state":"complete","generation":project_generation(&generation),"last_attachment":last_attachment.map(|value| project_attachment(*value))}),
-                        Err(error) => {
-                            let mut failure = model_failure(error.cause);
-                            failure.0["last_attachment"] = json!(error.last_attachment.map(|value| project_attachment(*value)));
-                            return Err(failure);
-                        }
-                    };
-                    service.check()?;
-                } else { output["semantic"] = json!({"state":"not_configured"}); }
-            }
-            request.snapshot().check()?;
-            if !state.live_projects.is_active(paths, *id, version)? { return Err(Failure::new("selection_unavailable", "PROJECT selection inactive")); }
-            Ok(())
-        }.await;
-        match result {
-            Ok(()) => Ok(output),
-            Err(error) => {
-                if output.get("semantic").is_none() {
-                    output["semantic"] = json!({"state":"failed"});
-                }
-                Err(error.with_result(output))
-            }
+        request.snapshot().check()?;
+        if !state.live_projects.is_active(paths, *id, version)? {
+            return Err(
+                Failure::new("selection_unavailable", "PROJECT selection inactive")
+                    .with_result(output),
+            );
         }
+        Ok(output)
     } else {
         let verifier = crate::foreground_user_memory::native_verifier(
             issuer,
@@ -421,13 +399,156 @@ async fn execute(
             caller
         };
         authorize(&write, Permission::MutateUser)?;
-        let lexical = NativeUserMemoryStore::maintain_lexical_index(
-            request.snapshot(),
-            &write,
+        let mut output = json!({"scope":"user"});
+        let context = Context {
+            state,
+            request: &request,
+            write: &write,
             operation,
             limits,
-        )
-        .await?;
+        };
+        let memory = context
+            .user(Corpus::Memory)
+            .await
+            .map_err(|failure| failure.within(&output, None))?;
+        merge(&mut output, memory);
+        if answers(&write) {
+            output["answers"] = context
+                .user(Corpus::Answer)
+                .await
+                .map_err(|failure| failure.within(&output, Some("answers")))?;
+        }
+        request.snapshot().check()?;
+        Ok(output)
+    }
+}
+
+fn merge(output: &mut Value, corpus: Value) {
+    if let (Some(output), Value::Object(corpus)) = (output.as_object_mut(), corpus) {
+        output.extend(corpus);
+    }
+}
+impl Failure {
+    /// Place this corpus failure's partial `{lexical, semantic}` result into `output`: at its
+    /// top level (Memory) or under `key` (Answers, after the published Memory result).
+    fn within(mut self, output: &Value, key: Option<&str>) -> Self {
+        let partial = self.0.get_mut("result").map(Value::take);
+        let mut result = output.clone();
+        match (key, partial) {
+            (None, None) => return self,
+            (None, Some(partial)) => merge(&mut result, partial),
+            (Some(key), partial) => {
+                if let Some(partial) = partial {
+                    result[key] = partial;
+                }
+            }
+        }
+        self.with_result(result)
+    }
+}
+
+/// One explicit maintenance request: the admitted writer, its operation and limits.
+struct Context<'a> {
+    state: &'a State,
+    request: &'a RequestContext<'a>,
+    write: &'a graphit_auth::Principal,
+    operation: MemoryLexicalIndexOperation,
+    limits: MemoryStoreWriteLimits,
+}
+impl Context<'_> {
+    /// The project's `corpus` full-text index, then its vectors: `{lexical, semantic}`.
+    async fn project(&self, corpus: Corpus, paths: &ProjectPaths) -> Result<Value, Failure> {
+        let (request, write) = (self.request, self.write);
+        let lexical = match corpus {
+            Corpus::Memory => {
+                NativeMemoryStore::maintain_lexical_index(
+                    request.snapshot(),
+                    write,
+                    self.operation,
+                    self.limits,
+                )
+                .await?
+            }
+            Corpus::Answer => {
+                NativeAnswerStore::maintain_lexical_index(
+                    request.snapshot(),
+                    write,
+                    self.operation,
+                    self.limits,
+                )
+                .await?
+            }
+        };
+        let no_corpus = matches!(lexical, MemoryLexicalIndexOutcome::NoCorpus);
+        let lexical = match lexical {
+            MemoryLexicalIndexOutcome::NoCorpus => json!({"state":"no_corpus"}),
+            MemoryLexicalIndexOutcome::Ready(generation) => {
+                json!({"state":"ready","generation":project_generation(&generation)})
+            }
+            MemoryLexicalIndexOutcome::Published(publication) => project_publication(&publication),
+        };
+        let mut output = json!({"lexical":lexical});
+        if no_corpus {
+            output["semantic"] = json!({"state":"no_corpus"});
+            return Ok(output);
+        }
+        let result: Result<(), Failure> = async {
+            let Some(resources) = model_resources(self.state, Some(paths), request)? else {
+                output["semantic"] = json!({"state":"not_configured"});
+                return Ok(());
+            };
+            let issuer = self.state.auth.issuer();
+            let service = issuer.service(write, ServicePurpose::Embedding)?;
+            let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
+            same_space(&resources, &metadata, request).await?;
+            let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata, corpus)?;
+            let model = MemoryEmbeddingModel::new(request.snapshot(), identity, self.state.policy.timeout)?;
+            let limits = model_limits(self.limits, &resources, &metadata)?;
+            output["semantic"] = match model.index(write, limits.read, limits, resources.rpc_limits(), |operation| {
+                let resources = &resources;
+                let metadata = &metadata;
+                let service = &service;
+                async move {
+                    resources.embed(service, metadata, operation).await.map(|result| result.vectors)
+                }
+            }).await {
+                Ok(MemoryEmbeddingIndexRead::NoCorpus) => json!({"state":"no_corpus"}),
+                Ok(MemoryEmbeddingIndexRead::Complete { generation, last_attachment }) => json!({"state":"complete","generation":project_generation(&generation),"last_attachment":last_attachment.map(|value| project_attachment(*value))}),
+                Err(error) => {
+                    let mut failure = model_failure(error.cause);
+                    failure.0["last_attachment"] = json!(error.last_attachment.map(|value| project_attachment(*value)));
+                    return Err(failure);
+                }
+            };
+            service.check()?;
+            Ok(())
+        }
+        .await;
+        corpus_result(output, result)
+    }
+    /// The caller's USER `corpus` full-text index, then its vectors: `{lexical, semantic}`.
+    async fn user(&self, corpus: Corpus) -> Result<Value, Failure> {
+        let (request, write) = (self.request, self.write);
+        let lexical = match corpus {
+            Corpus::Memory => {
+                NativeUserMemoryStore::maintain_lexical_index(
+                    request.snapshot(),
+                    write,
+                    self.operation,
+                    self.limits,
+                )
+                .await?
+            }
+            Corpus::Answer => {
+                NativeUserAnswerStore::maintain_lexical_index(
+                    request.snapshot(),
+                    write,
+                    self.operation,
+                    self.limits,
+                )
+                .await?
+            }
+        };
         let no_corpus = matches!(lexical, UserMemoryLexicalIndexOutcome::NoCorpus);
         let lexical = match lexical {
             UserMemoryLexicalIndexOutcome::NoCorpus => json!({"state":"no_corpus"}),
@@ -436,49 +557,55 @@ async fn execute(
             }
             UserMemoryLexicalIndexOutcome::Published(publication) => user_publication(&publication),
         };
-        let mut output = json!({"scope":"user","lexical":lexical});
+        let mut output = json!({"lexical":lexical});
         if no_corpus {
             output["semantic"] = json!({"state":"no_corpus"});
+            return Ok(output);
         }
         let result: Result<(), Failure> = async {
-            if !no_corpus {
-                if let Some(resources) = model_resources(state, None, &request)? {
-                    let service = issuer.service(&write, ServicePurpose::Embedding)?;
-                    let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
-                    same_space(&resources, &metadata, &request).await?;
-                    let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata)?;
-                    let model = MemoryEmbeddingModel::new(request.snapshot(), identity, state.policy.timeout)?;
-                    let limits = model_limits(limits, &resources, &metadata)?;
-                    output["semantic"] = match model.index_user(&write, limits.read, limits, resources.rpc_limits(), |operation| {
-                        let resources = &resources;
-                        let metadata = &metadata;
-                        let service = &service;
-                        async move {
-                            resources.embed(service, metadata, operation).await.map(|result| result.vectors)
-                        }
-                    }).await {
-                        Ok(UserMemoryEmbeddingIndexRead::NoCorpus) => json!({"state":"no_corpus"}),
-                        Ok(UserMemoryEmbeddingIndexRead::Complete { generation, last_attachment }) => json!({"state":"complete","generation":generation,"last_attachment":last_attachment.map(|value| user_attachment(*value))}),
-                        Err(error) => {
-                            let mut failure = model_failure(error.cause);
-                            failure.0["last_attachment"] = json!(error.last_attachment.map(|value| user_attachment(*value)));
-                            return Err(failure);
-                        }
-                    };
-                    service.check()?;
-                } else { output["semantic"] = json!({"state":"not_configured"}); }
-            }
-            request.snapshot().check()?;
-            Ok(())
-        }.await;
-        match result {
-            Ok(()) => Ok(output),
-            Err(error) => {
-                if output.get("semantic").is_none() {
-                    output["semantic"] = json!({"state":"failed"});
+            let Some(resources) = model_resources(self.state, None, request)? else {
+                output["semantic"] = json!({"state":"not_configured"});
+                return Ok(());
+            };
+            let issuer = self.state.auth.issuer();
+            let service = issuer.service(write, ServicePurpose::Embedding)?;
+            let metadata = crate::embedding_service::metadata(&service, &resources.execution()).await?;
+            same_space(&resources, &metadata, request).await?;
+            let identity = crate::foreground_memory_jobs::MemoryJobResources::memory_identity(&metadata, corpus)?;
+            let model = MemoryEmbeddingModel::new(request.snapshot(), identity, self.state.policy.timeout)?;
+            let limits = model_limits(self.limits, &resources, &metadata)?;
+            output["semantic"] = match model.index_user(write, limits.read, limits, resources.rpc_limits(), |operation| {
+                let resources = &resources;
+                let metadata = &metadata;
+                let service = &service;
+                async move {
+                    resources.embed(service, metadata, operation).await.map(|result| result.vectors)
                 }
-                Err(error.with_result(output))
+            }).await {
+                Ok(UserMemoryEmbeddingIndexRead::NoCorpus) => json!({"state":"no_corpus"}),
+                Ok(UserMemoryEmbeddingIndexRead::Complete { generation, last_attachment }) => json!({"state":"complete","generation":generation,"last_attachment":last_attachment.map(|value| user_attachment(*value))}),
+                Err(error) => {
+                    let mut failure = model_failure(error.cause);
+                    failure.0["last_attachment"] = json!(error.last_attachment.map(|value| user_attachment(*value)));
+                    return Err(failure);
+                }
+            };
+            service.check()?;
+            Ok(())
+        }
+        .await;
+        corpus_result(output, result)
+    }
+}
+/// A corpus failure carries what was already published (its lexical result).
+fn corpus_result(mut output: Value, result: Result<(), Failure>) -> Result<Value, Failure> {
+    match result {
+        Ok(()) => Ok(output),
+        Err(error) => {
+            if output.get("semantic").is_none() {
+                output["semantic"] = json!({"state":"failed"});
             }
+            Err(error.with_result(output))
         }
     }
 }

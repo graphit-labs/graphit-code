@@ -26,6 +26,8 @@ pub(crate) enum BrowserReadOutput {
     Json(Value),
     Encoded(Vec<u8>),
     MemoryWrite(crate::foreground_memory::mutation::Output),
+    /// A committed Answer write: reported as done even when delivery is cancelled.
+    AnswerWrite(Value),
 }
 impl IntoResponse for BrowserReadOutput {
     fn into_response(self) -> Response {
@@ -37,6 +39,7 @@ impl IntoResponse for BrowserReadOutput {
             )
                 .into_response(),
             Self::MemoryWrite(output) => Json(output).into_response(),
+            Self::AnswerWrite(value) => Json(value).into_response(),
         }
     }
 }
@@ -49,6 +52,7 @@ enum Kind {
     Knowledge(crate::foreground_knowledge::Failure),
     Project(BrokerProjectError),
     Records(crate::reference_explorer::Failure),
+    Answer(crate::foreground_answers::Failure),
 }
 impl ReadFailure {
     pub(crate) fn native(value: Value) -> Self {
@@ -72,10 +76,14 @@ impl ReadFailure {
     fn project(error: BrokerProjectError) -> Self {
         Self(Kind::Project(error))
     }
+    pub(crate) fn answer(error: crate::foreground_answers::Failure) -> Self {
+        Self(Kind::Answer(error))
+    }
 }
 impl IntoResponse for ReadFailure {
     fn into_response(self) -> Response {
         let (status, error) = match self.0 {
+            Kind::Answer(failure) => return failure.into_response(),
             Kind::Native(value) => {
                 let code = value
                     .get("code")
@@ -361,6 +369,26 @@ impl TaskServer {
         let failure = |code| ReadFailure::task(Failure::new(code));
         if self.0.stop.is_cancelled() {
             return Err(failure("stopped"));
+        }
+        if operation.starts_with("answer_") || operation.starts_with("user_answer_") {
+            let scope = if operation.starts_with("user_") {
+                crate::foreground_answers::Scope::User
+            } else {
+                crate::foreground_answers::Scope::Project
+            };
+            let write = ["save", "delete", "share", "unshare"]
+                .iter()
+                .any(|name| operation.ends_with(&format!("answer_{name}")));
+            let value = Box::pin(
+                self.broker_answer(arguments, operation, scope, principal, backend, original),
+            )
+            .await
+            .map_err(ReadFailure::answer)?;
+            return Ok(if write {
+                BrowserReadOutput::AnswerWrite(value)
+            } else {
+                BrowserReadOutput::Json(value)
+            });
         }
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if operation == "records_references" {
