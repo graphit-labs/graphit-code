@@ -202,6 +202,8 @@ async fn web_users_save_edit_share_and_unshare_answers_through_both_admissions()
     f.finish_tasks().await;
 }
 
+// The refine agent is a shell script stand-in.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn web_users_refine_their_answers_and_follow_the_progress() {
     let (_temp, tasks, raw) = fixture_with_user_permissions(
