@@ -377,10 +377,16 @@ impl LiveGraph {
     }
     fn current_capture(&self) -> io::Result<Arc<graphit_data::CapturedLocalGraph>> {
         use graphit_core::{brand::Brand, config::ConfigSnapshot};
+        // A kept capture answers only while the directory still holds its manifest:
+        // one stat, so a graph replaced or removed underneath is captured again.
         let cached = || {
             self.published
                 .lock()
-                .map(|published| published.clone())
+                .map(|published| {
+                    published
+                        .clone()
+                        .filter(|(_, graph)| graph.manifest_unchanged(&self.directory))
+                })
                 .map_err(|_| invalid("graph capture poisoned"))
         };
         let state = match self.state.try_lock() {

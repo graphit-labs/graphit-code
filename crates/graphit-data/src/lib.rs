@@ -517,6 +517,23 @@ impl CapturedLocalGraph {
     ) -> Result<Self> {
         Self::capture_generated(source, context, policy, Some(carry))
     }
+    /// Whether `source/icebug.json` is still the manifest this capture opened (same
+    /// length and modification time). A capture keeps its files open, so a graph
+    /// directory replaced or removed underneath it is only noticed by asking.
+    pub fn manifest_unchanged(&self, source: &Path) -> bool {
+        let Some(file) = self.files.get(Path::new("icebug.json")) else {
+            return false;
+        };
+        let Ok(current) = std::fs::metadata(source.join("icebug.json")) else {
+            return false;
+        };
+        current.is_file()
+            && current.len() == file.len()
+            && matches!(
+                (current.modified(), file.last_modified()),
+                (Ok(now), Ok(captured)) if now == captured
+            )
+    }
     fn capture_generated(
         source: &Path,
         context: Arc<SnapshotContext>,
