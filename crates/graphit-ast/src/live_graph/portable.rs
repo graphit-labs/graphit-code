@@ -7,14 +7,14 @@ use graphit_data::graph_writer::{
 use rusqlite::{Connection, params};
 use std::io::Write;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct NodePart {
     pub shard: FileNodeShard,
     pub row_base: u64,
     #[serde(default)]
     pub row_offset: u64,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct FileRecord {
     pub observation: LiveFileObservation,
     pub facts: String,
@@ -25,13 +25,43 @@ pub(super) struct FileRecord {
     pub pending_compiler: bool,
     pub scip_document: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// The writer's FILE catalogue. Readers never need it, so the manifest keeps only its
+/// header; the FILE records live in bucket files beside the shards, and a publication
+/// rewrites only the buckets whose records changed.
+#[derive(Clone, Debug)]
 pub(super) struct Catalog {
     pub namespace: [u8; 32],
     pub schema: LiveGraphSchema,
     pub next_rows: BTreeMap<String, u64>,
     pub files: BTreeMap<String, FileRecord>,
     pub externals: BTreeMap<String, String>,
+    /// The published bucket files of `files`, by bucket name.
+    pub buckets: BTreeMap<String, CatalogBucket>,
+}
+/// One immutable file of FILE records, all of whose paths hash to `bucket`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CatalogBucket {
+    pub bucket: String,
+    pub file: String,
+    pub files: u64,
+    /// Lowercase hex SHA-256 of the bucket file's bytes.
+    pub sha256: String,
+}
+/// The manifest's `live` object.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CatalogHeader {
+    pub namespace: [u8; 32],
+    pub schema: LiveGraphSchema,
+    pub next_rows: BTreeMap<String, u64>,
+    pub externals: BTreeMap<String, String>,
+    pub buckets: Vec<CatalogBucket>,
+}
+/// The bucket of a FILE path: the first byte of its SHA-256, so buckets stay balanced
+/// and one FILE's change rewrites about 1/256 of the catalogue.
+fn bucket_of(path: &str) -> String {
+    format!("{:02x}", Sha256::digest(path.as_bytes())[0])
 }
 impl Catalog {
     pub fn new(namespace: [u8; 32]) -> Self {
@@ -41,7 +71,50 @@ impl Catalog {
             next_rows: BTreeMap::new(),
             files: BTreeMap::new(),
             externals: BTreeMap::new(),
+            buckets: BTreeMap::new(),
         }
+    }
+    /// Read the catalogue a manifest header names, verifying every bucket's digest,
+    /// count and membership.
+    pub fn load(
+        root: &Path,
+        header: CatalogHeader,
+        original: &Arc<SnapshotContext>,
+    ) -> io::Result<Self> {
+        let mut catalog = Self {
+            namespace: header.namespace,
+            schema: header.schema,
+            next_rows: header.next_rows,
+            files: BTreeMap::new(),
+            externals: header.externals,
+            buckets: BTreeMap::new(),
+        };
+        for bucket in header.buckets {
+            original.check()?;
+            let bytes = std::fs::read(owned_path(root, &bucket.file)?)?;
+            if hex::encode(Sha256::digest(&bytes)) != bucket.sha256 {
+                return Err(invalid("FILE catalogue bucket digest mismatch"));
+            }
+            let records: BTreeMap<String, FileRecord> =
+                serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
+            if records.len() as u64 != bucket.files || records.is_empty() {
+                return Err(invalid("FILE catalogue bucket count mismatch"));
+            }
+            for (path, record) in records {
+                if bucket_of(&path) != bucket.bucket {
+                    return Err(invalid("FILE catalogue bucket membership mismatch"));
+                }
+                catalog.files.insert(path, record);
+            }
+            if catalog
+                .buckets
+                .insert(bucket.bucket.clone(), bucket)
+                .is_some()
+            {
+                return Err(invalid("duplicate FILE catalogue bucket"));
+            }
+        }
+        Ok(catalog)
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -118,6 +191,7 @@ impl Index {
         };
         result.database.execute_batch("BEGIN").map_err(sql)?;
         let mut ranges = BTreeMap::<String, Vec<(u64, u64)>>::new();
+        let mut bundles = BTreeMap::<&str, Vec<(&String, &FileRecord)>>::new();
         for (path, file) in &catalog.files {
             original.check()?;
             if path.is_empty() || path.contains('\0') || file.observation.path != *path {
@@ -142,46 +216,115 @@ impl Index {
                     .or_default()
                     .push((part.row_base, end));
             }
-            let nodes = result.index_nodes(root, path, &file.nodes, original)?;
-            let facts = read_facts(root, &file.facts, file.facts_row, original)?;
-            if file.pending_compiler != facts.pending_compiler.is_some()
-                || file.scip_document != facts.scip_document.is_some()
-            {
-                return Err(invalid("FILE payload membership differs from catalogue"));
-            }
-            let mut actual_schema = LiveGraphSchema::default();
-            validate_nodes(&mut actual_schema, &nodes)?;
-            for (label, columns) in actual_schema.nodes {
-                for (name, kind) in columns {
-                    if catalog
-                        .schema
-                        .nodes
-                        .get(&label)
-                        .and_then(|columns| columns.get(&name))
-                        != Some(&kind)
-                    {
-                        return Err(invalid("FILE schema differs from catalogue"));
+            bundles
+                .entry(file.facts.as_str())
+                .or_default()
+                .push((path, file));
+        }
+        // FILEs consolidated together share their Parquet files: read each physical file
+        // once per bundle, not once per FILE, so a rebuild is linear in the graph's size.
+        for members in bundles.into_values() {
+            original.check()?;
+            let mut shards = BTreeMap::<&str, Vec<GraphNode>>::new();
+            let mut facts_rows = BTreeMap::<u64, FileFacts>::new();
+            let wanted = members
+                .iter()
+                .map(|(_, file)| file.facts_row)
+                .collect::<BTreeSet<_>>();
+            let mut row = 0u64;
+            visit_fact_rows(
+                &owned_path(root, &members[0].1.facts)?,
+                ..,
+                original,
+                |payload| {
+                    if wanted.contains(&row) {
+                        facts_rows.insert(row, decoded(payload)?);
+                    }
+                    row = row
+                        .checked_add(1)
+                        .ok_or_else(|| invalid("FILE fact row overflow"))?;
+                    Ok(())
+                },
+            )?;
+            for (path, file) in members {
+                original.check()?;
+                let mut nodes = Vec::new();
+                for part in &file.nodes {
+                    if !shards.contains_key(part.shard.file.as_str()) {
+                        let mut rows = Vec::new();
+                        visit_node_shard(
+                            &owned_path(root, &part.shard.file)?,
+                            &part.shard.label,
+                            ..,
+                            original,
+                            |node| {
+                                rows.push(node);
+                                Ok(())
+                            },
+                        )?;
+                        shards.insert(part.shard.file.as_str(), rows);
+                    }
+                    let start = usize::try_from(part.row_offset)
+                        .map_err(|_| invalid("FILE physical range overflow"))?;
+                    let slice = usize::try_from(part.shard.rows)
+                        .ok()
+                        .and_then(|rows| start.checked_add(rows))
+                        .and_then(|end| shards[part.shard.file.as_str()].get(start..end))
+                        .ok_or_else(|| invalid("FILE node rows differ from manifest"))?;
+                    for (row, node) in slice.iter().enumerate() {
+                        result.insert_node(
+                            path,
+                            node,
+                            part.row_base,
+                            row as u64,
+                            part.shard.rows,
+                        )?;
+                        nodes.push(node.clone());
                     }
                 }
+                let facts = facts_rows
+                    .get(&file.facts_row)
+                    .cloned()
+                    .ok_or_else(|| invalid("missing FILE fact row"))?;
+                if file.pending_compiler != facts.pending_compiler.is_some()
+                    || file.scip_document != facts.scip_document.is_some()
+                {
+                    return Err(invalid("FILE payload membership differs from catalogue"));
+                }
+                let mut actual_schema = LiveGraphSchema::default();
+                validate_nodes(&mut actual_schema, &nodes)?;
+                for (label, columns) in actual_schema.nodes {
+                    for (name, kind) in columns {
+                        if catalog
+                            .schema
+                            .nodes
+                            .get(&label)
+                            .and_then(|columns| columns.get(&name))
+                            != Some(&kind)
+                        {
+                            return Err(invalid("FILE schema differs from catalogue"));
+                        }
+                    }
+                }
+                scip::validate(
+                    &LiveFileInput {
+                        path,
+                        source_sha256: file.observation.source_sha256,
+                        raw_version: file.observation.raw_version,
+                        nodes: &nodes,
+                        edges: &facts.parser_edges,
+                        definitions: &facts.definitions,
+                        references: &facts.references,
+                        scip_document: None,
+                        oracle: &facts.oracle,
+                        oracle_file: facts.oracle_file.as_ref(),
+                        pending_compiler: facts.pending_compiler.as_deref(),
+                        scip_compiler: file.observation.scip_compiler.as_deref(),
+                    },
+                    original,
+                )?;
+                result.index_facts(path, &facts)?;
             }
-            scip::validate(
-                &LiveFileInput {
-                    path,
-                    source_sha256: file.observation.source_sha256,
-                    raw_version: file.observation.raw_version,
-                    nodes: &nodes,
-                    edges: &facts.parser_edges,
-                    definitions: &facts.definitions,
-                    references: &facts.references,
-                    scip_document: None,
-                    oracle: &facts.oracle,
-                    oracle_file: facts.oracle_file.as_ref(),
-                    pending_compiler: facts.pending_compiler.as_deref(),
-                    scip_compiler: file.observation.scip_compiler.as_deref(),
-                },
-                original,
-            )?;
-            result.index_facts(path, &facts)?;
         }
         for ranges in ranges.values_mut() {
             ranges.sort();
@@ -193,40 +336,6 @@ impl Index {
         }
         result.database.execute_batch("COMMIT").map_err(sql)?;
         Ok(result)
-    }
-    fn index_nodes(
-        &self,
-        root: &Path,
-        path: &str,
-        parts: &[NodePart],
-        original: &Arc<SnapshotContext>,
-    ) -> io::Result<Vec<GraphNode>> {
-        let mut nodes = Vec::new();
-        for part in parts {
-            let mut row = 0u64;
-            visit_node_shard(
-                &owned_path(root, &part.shard.file)?,
-                &part.shard.label,
-                part.row_offset
-                    ..part
-                        .row_offset
-                        .checked_add(part.shard.rows)
-                        .ok_or_else(|| invalid("FILE physical range overflow"))?,
-                original,
-                |node| {
-                    self.insert_node(path, &node, part.row_base, row, part.shard.rows)?;
-                    nodes.push(node);
-                    row = row
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("FILE row overflow"))?;
-                    Ok(())
-                },
-            )?;
-            if row != part.shard.rows {
-                return Err(invalid("FILE node rows differ from manifest"));
-            }
-        }
-        Ok(nodes)
     }
     fn insert_node(
         &self,
@@ -897,7 +1006,7 @@ pub(super) fn mutate(
             }
         }
         original.check()?;
-        publish(&graph.directory, &next, original)?;
+        publish(&graph.directory, Some(&state.catalog), &mut next, original)?;
         // The atomic manifest replacement is the effect; acknowledge before post-commit cancellation.
         state.catalog = next;
         committed = true;
@@ -997,13 +1106,73 @@ impl FileFacts {
     }
 }
 
+/// Point `next.buckets` at a file for every bucket of `next.files`: a bucket whose records
+/// equal `previous`'s keeps its published file; any other is written to `directory`.
+fn stage_catalog(
+    directory: &Path,
+    relative: &str,
+    previous: Option<&Catalog>,
+    next: &mut Catalog,
+    original: &Arc<SnapshotContext>,
+) -> io::Result<()> {
+    let mut groups = BTreeMap::<String, Vec<(&String, &FileRecord)>>::new();
+    for (path, record) in &next.files {
+        groups
+            .entry(bucket_of(path))
+            .or_default()
+            .push((path, record));
+    }
+    let mut buckets = BTreeMap::new();
+    for (bucket, records) in groups {
+        original.check()?;
+        // Equal counts and every path present with an equal record mean an equal set.
+        let kept = previous.and_then(|previous| {
+            let published = previous.buckets.get(&bucket)?;
+            (published.files == records.len() as u64
+                && records
+                    .iter()
+                    .all(|(path, record)| previous.files.get(*path) == Some(*record)))
+            .then(|| published.clone())
+        });
+        let published = match kept {
+            Some(published) => published,
+            None => {
+                let bytes =
+                    serde_json::to_vec(&records.iter().copied().collect::<BTreeMap<_, _>>())
+                        .map_err(io::Error::other)?;
+                let filename = format!("catalog-{bucket}.json");
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(directory.join(&filename))?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+                CatalogBucket {
+                    bucket: bucket.clone(),
+                    file: format!("{relative}/{filename}"),
+                    files: records.len() as u64,
+                    sha256: hex::encode(Sha256::digest(&bytes)),
+                }
+            }
+        };
+        buckets.insert(bucket, published);
+    }
+    next.buckets = buckets;
+    Ok(())
+}
+
+/// Publish `catalog` with one atomic manifest replacement. `previous` is the catalogue
+/// last published, whose unchanged buckets are kept instead of rewritten.
 pub(super) fn publish(
     root: &Path,
-    catalog: &Catalog,
+    previous: Option<&Catalog>,
+    catalog: &mut Catalog,
     original: &Arc<SnapshotContext>,
 ) -> io::Result<()> {
     original.check()?;
     let (directory, relative) = stage_directory(root)?;
+    stage_catalog(&directory, &relative, previous, catalog, original)?;
+    let catalog = &*catalog;
     let mut node_tables = Vec::new();
     let mut schema = String::new();
     for (label, columns) in &catalog.schema.nodes {
@@ -1124,7 +1293,7 @@ pub(super) fn publish(
         ));
     }
     std::fs::write(directory.join("schema.cypher"), schema)?;
-    let manifest = json!({"manifest_version":3,"format":"icebug-canonical","storage":"direct-parquet","finished":true,"add_reverse_edges":false,"schema_file":format!("{relative}/schema.cypher"),"node_tables":node_tables,"relationships":relationships.into_iter().map(|(kind,members)|json!({"type":kind,"members":members})).collect::<Vec<_>>(),"relation_uids":true,"n_edges":n_edges,"repaired_strings":0,"invariants":{"indptr_row_groups":1,"self_loops":"forward-once"},"live":catalog});
+    let manifest = json!({"manifest_version":3,"format":"icebug-canonical","storage":"direct-parquet","finished":true,"add_reverse_edges":false,"schema_file":format!("{relative}/schema.cypher"),"node_tables":node_tables,"relationships":relationships.into_iter().map(|(kind,members)|json!({"type":kind,"members":members})).collect::<Vec<_>>(),"relation_uids":true,"n_edges":n_edges,"repaired_strings":0,"invariants":{"indptr_row_groups":1,"self_loops":"forward-once"},"live":CatalogHeader{namespace:catalog.namespace,schema:catalog.schema.clone(),next_rows:catalog.next_rows.clone(),externals:catalog.externals.clone(),buckets:catalog.buckets.values().cloned().collect()}});
     let mut temporary = tempfile::Builder::new().make_in(root, |path| {
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create_new(true);
@@ -1225,6 +1394,9 @@ pub(super) fn prune(
     }
     for file in catalog.externals.values() {
         retain(file)?;
+    }
+    for bucket in catalog.buckets.values() {
+        retain(&bucket.file)?;
     }
     let manifest: Value = serde_json::from_reader(std::fs::File::open(root.join("icebug.json"))?)
         .map_err(io::Error::other)?;

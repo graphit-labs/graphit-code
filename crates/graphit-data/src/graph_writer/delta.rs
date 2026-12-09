@@ -4,7 +4,7 @@ use arrow_array_parquet::{Array, BooleanArray, Int64Array, RecordBatchReader, St
 use arrow_schema_parquet::DataType;
 use std::ops::RangeBounds;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileNodeShard {
     pub label: String,
     pub file: String,

@@ -39,6 +39,38 @@ fn count(g: &LiveGraph, q: &str) -> String {
         .to_owned()
 }
 
+/// The manifest's catalogue bucket holding `file`, and that bucket's path on disk.
+fn catalog_bucket(root: &Path, file: &str) -> (Value, PathBuf) {
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(root.join("icebug.json")).unwrap()).unwrap();
+    let name = format!("{:02x}", Sha256::digest(file.as_bytes())[0]);
+    let bucket = manifest["live"]["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bucket| bucket["bucket"] == name.as_str())
+        .unwrap()
+        .clone();
+    let on_disk = root.join(bucket["file"].as_str().unwrap());
+    (bucket, on_disk)
+}
+/// Rewrite one FILE record in its bucket and repoint the manifest's digest at the result.
+fn edit_catalog_record(root: &Path, file: &str, edit: impl FnOnce(&mut Value)) {
+    let (bucket, on_disk) = catalog_bucket(root, file);
+    let mut records: Value = serde_json::from_slice(&std::fs::read(&on_disk).unwrap()).unwrap();
+    edit(&mut records[file]);
+    let bytes = serde_json::to_vec(&records).unwrap();
+    std::fs::write(&on_disk, &bytes).unwrap();
+    let manifest_path = root.join("icebug.json");
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    for entry in manifest["live"]["buckets"].as_array_mut().unwrap() {
+        if entry["bucket"] == bucket["bucket"] {
+            entry["sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
+        }
+    }
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+}
 fn disk_image(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn visit(root: &Path, path: &Path, output: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in std::fs::read_dir(path).unwrap() {
@@ -2385,11 +2417,10 @@ fn pending_compiler_work_survives_reopen_and_clears_only_after_current_enrichmen
     g.remove_file("b.rs", &context).unwrap();
     assert!(g.pending_compiler_file("b.rs", &context).unwrap().is_none());
     assert!(g.pending_compiler_files(&context).unwrap().is_empty());
-    let manifest_path = path.join("icebug.json");
-    let mut manifest: Value =
-        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    manifest["live"]["files"]["a.rs"]["pending_compiler"] = json!("invalid");
-    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    // A well-formed bucket (digest updated) with an invalid record is still refused.
+    edit_catalog_record(&path, "a.rs", |record| {
+        record["pending_compiler"] = json!("invalid");
+    });
     drop(g);
     assert_eq!(
         LiveGraph::open_path_owned(path, &context, [14; 32], true)
@@ -2655,5 +2686,93 @@ fn exact_compiler_identity_survives_reopen_and_retires_only_unreferenced_externa
             .scip_compiler
             .as_deref(),
         Some("registry/parser:two")
+    );
+}
+
+#[test]
+fn catalogue_lives_in_buckets_and_a_write_rewrites_only_its_bucket() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("graph");
+    let context = original();
+    let bucket = |file: &str| format!("{:02x}", Sha256::digest(file.as_bytes())[0]);
+    let other = (0..)
+        .map(|index| format!("other-{index}.rs"))
+        .find(|file| bucket(file) != bucket("a.rs"))
+        .unwrap();
+    let write = |g: &LiveGraph, file: &str, key: &str, digest: u8| {
+        g.replace_file(
+            LiveFileInput {
+                path: file,
+                source_sha256: [digest; 32],
+                raw_version: u64::from(digest),
+                nodes: &[node(key, key)],
+                edges: &[],
+                definitions: &[],
+                references: &[],
+                scip_document: None,
+                oracle: &[],
+                oracle_file: None,
+                pending_compiler: None,
+                scip_compiler: None,
+            },
+            &context,
+        )
+        .unwrap();
+    };
+    let g = LiveGraph::open_path_owned(path.clone(), &context, [31; 32], true).unwrap();
+    write(&g, "a.rs", "a", 1);
+    write(&g, &other, "o", 2);
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(path.join("icebug.json")).unwrap()).unwrap();
+    assert!(
+        manifest["live"].get("files").is_none(),
+        "readers' manifest carries no FILE records"
+    );
+    assert_eq!(manifest["live"]["buckets"].as_array().unwrap().len(), 2);
+    let (a_before, _) = catalog_bucket(&path, "a.rs");
+    let (other_before, _) = catalog_bucket(&path, &other);
+    write(&g, "a.rs", "a", 3);
+    let (a_after, _) = catalog_bucket(&path, "a.rs");
+    let (other_after, _) = catalog_bucket(&path, &other);
+    assert_ne!(
+        a_before["file"], a_after["file"],
+        "the changed bucket is rewritten"
+    );
+    assert_eq!(
+        other_before, other_after,
+        "an unchanged bucket keeps its file"
+    );
+    g.remove_file(&other, &context).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(path.join("icebug.json")).unwrap()).unwrap();
+    assert_eq!(manifest["live"]["buckets"].as_array().unwrap().len(), 1);
+    // Collection keeps the published bucket and drops the superseded ones.
+    g.maintain_shards(&context).unwrap();
+    let observation = g.file_observation("a.rs", &context).unwrap().unwrap();
+    assert_eq!(observation.source_sha256, [3; 32]);
+    drop(g);
+    let g = LiveGraph::open_path_owned(path.clone(), &context, [31; 32], false).unwrap();
+    assert_eq!(
+        g.file_observation("a.rs", &context).unwrap(),
+        Some(observation)
+    );
+    assert!(g.file_observation(&other, &context).unwrap().is_none());
+    drop(g);
+    // A bucket whose bytes no longer match the manifest's digest is refused.
+    let (_, on_disk) = catalog_bucket(&path, "a.rs");
+    let mut bytes = std::fs::read(&on_disk).unwrap();
+    bytes.push(b' ');
+    std::fs::write(&on_disk, bytes).unwrap();
+    assert_eq!(
+        LiveGraph::open_path_owned(path, &context, [31; 32], false)
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::InvalidData
     );
 }

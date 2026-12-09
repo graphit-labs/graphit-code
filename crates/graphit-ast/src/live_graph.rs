@@ -175,14 +175,14 @@ impl LiveGraph {
         let manifest = path.join("icebug.json");
         let catalog = match std::fs::File::open(&manifest) {
             Ok(file) => {
-                struct LiveManifest(Catalog);
+                struct LiveManifest(portable::CatalogHeader);
                 impl<'de> Deserialize<'de> for LiveManifest {
                     fn deserialize<D: serde::Deserializer<'de>>(
                         deserializer: D,
                     ) -> Result<Self, D::Error> {
                         struct ManifestObject;
                         impl<'de> serde::de::Visitor<'de> for ManifestObject {
-                            type Value = Catalog;
+                            type Value = portable::CatalogHeader;
                             fn expecting(
                                 &self,
                                 f: &mut std::fmt::Formatter<'_>,
@@ -192,7 +192,8 @@ impl LiveGraph {
                             fn visit_map<M: serde::de::MapAccess<'de>>(
                                 self,
                                 mut fields: M,
-                            ) -> Result<Catalog, M::Error> {
+                            ) -> Result<portable::CatalogHeader, M::Error>
+                            {
                                 let mut catalog = None;
                                 while let Some(field) = fields.next_key::<String>()? {
                                     if field == "live" {
@@ -211,11 +212,11 @@ impl LiveGraph {
                 }
                 let manifest: LiveManifest = serde_json::from_reader(std::io::BufReader::new(file))
                     .map_err(|error| invalid(error.to_string()))?;
-                manifest.0
+                Catalog::load(&path, manifest.0, original)?
             }
             Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-                let catalog = Catalog::new(namespace);
-                portable::publish(&path, &catalog, original)?;
+                let mut catalog = Catalog::new(namespace);
+                portable::publish(&path, None, &mut catalog, original)?;
                 catalog
             }
             Err(error) => return Err(error),

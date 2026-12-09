@@ -166,10 +166,19 @@ fn seed(
     Ok(())
 }
 
-fn row_bases(manifest: &serde_json::Value) -> BTreeMap<String, Vec<serde_json::Value>> {
-    manifest["live"]["files"]
-        .as_object()
-        .unwrap()
+/// Each FILE's logical node row bases, read from the catalogue buckets the manifest names.
+fn row_bases(
+    root: &std::path::Path,
+    manifest: &serde_json::Value,
+) -> BTreeMap<String, Vec<serde_json::Value>> {
+    let mut files = serde_json::Map::new();
+    for bucket in manifest["live"]["buckets"].as_array().unwrap() {
+        let bytes = std::fs::read(root.join(bucket["file"].as_str().unwrap())).unwrap();
+        let records: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&bytes).unwrap();
+        files.extend(records);
+    }
+    files
         .iter()
         .map(|(path, file)| {
             (
@@ -417,7 +426,7 @@ async fn maintenance_interleaves_foreground_and_resumes_after_preemption() -> Te
             .join("graph");
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(graph_root.join("icebug.json"))?)?;
-        let bases = row_bases(&manifest);
+        let bases = row_bases(&graph_root, &manifest);
         drop((background, foreground, index, directory));
         let mut resumed = ProgressivePublication::open(
             project,
@@ -441,7 +450,7 @@ async fn maintenance_interleaves_foreground_and_resumes_after_preemption() -> Te
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(graph_root.join("icebug.json"))?)?;
         assert_eq!(
-            row_bases(&manifest),
+            row_bases(&graph_root, &manifest),
             bases,
             "cold resume changes physical slices, never logical row addresses"
         );

@@ -80,7 +80,7 @@ impl LiveGraph {
                     .ok_or_else(|| invalid("invalid external shard directory"))?
             ),
         );
-        portable::publish(&self.directory, &next, original)?;
+        portable::publish(&self.directory, Some(&state.catalog), &mut next, original)?;
         state.catalog = next;
         original.check().map_err(|error| {
             io::Error::new(

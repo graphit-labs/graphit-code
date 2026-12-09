@@ -317,7 +317,7 @@ impl LiveGraph {
                 .checked_add(1)
                 .ok_or_else(|| invalid("graph revision overflow"))?;
             original.check()?;
-            portable::publish(&self.directory, &next, original)?;
+            portable::publish(&self.directory, Some(&state.catalog), &mut next, original)?;
             // Publish is the effect: cache must follow it even if cancelled now.
             state.catalog = next;
         }

@@ -23,8 +23,13 @@ fn live_read_latency() {
             .unwrap();
     let namespace: [u8; 32] =
         serde_json::from_value(manifest["live"]["namespace"].clone()).unwrap();
+    let started = Instant::now();
     let graph =
         LiveGraph::open_path_owned(directory.clone().into(), &original, namespace, false).unwrap();
+    eprintln!(
+        "writer open (catalogue loaded): {:.1} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     let options = QueryOptions {
         buffer_pool_bytes: 256 * 1024 * 1024,
         query_threads: 4,
@@ -172,6 +177,24 @@ fn live_read_latency() {
             "revision {round}: capture {capture:.1} ms, first reach {:.1} ms, nodes {}",
             started.elapsed().as_secs_f64() * 1000.0 - capture,
             reached.nodes.len()
+        );
+    }
+    // One incremental write: the publication rewrites one catalogue bucket, and the next
+    // capture parses the readers' manifest only.
+    // The first write after open also builds the writer's lookup index; later ones do not.
+    for write in 0..3 {
+        let removed = graph.files(&original).unwrap().pop().unwrap().path;
+        let started = Instant::now();
+        graph.remove_file(&removed, &original).unwrap();
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        let started = Instant::now();
+        graph.with_graph(&original, |_| ()).unwrap();
+        eprintln!(
+            "incremental write {write}: {elapsed:.1} ms, next capture {:.1} ms, manifest {} bytes",
+            started.elapsed().as_secs_f64() * 1000.0,
+            std::fs::metadata(Path::new(&directory).join("icebug.json"))
+                .unwrap()
+                .len()
         );
     }
     for round in 0..2 {

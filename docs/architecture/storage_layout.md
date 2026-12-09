@@ -67,7 +67,13 @@ full-text search. Hybrid search fuses both with reciprocal rank fusion (k = 60).
 The code graph is stored as immutable Parquet files plus a JSON manifest (the "Icebug" format,
 `graphit-data` `graph_writer.rs`, `manifest.rs`): one node file per label, CSR edge files per
 relationship, and `icebug.json` listing them. Indexing republishes one file at a time and swaps
-the manifest atomically, so a file is queryable as soon as it is processed. Cypher queries run on
+the manifest atomically, so a file is queryable as soon as it is processed. The indexer's
+per-file catalogue (each source file's hash, compiler, node rows and edges) is not in the
+manifest: it is split into up to 256 bucket files beside the shards, by the first byte of the
+file path's SHA-256, and the manifest's `live` object names each bucket with its entry count
+and SHA-256. A republish rewrites only the buckets whose entries changed, so readers parse a
+manifest of the node and edge files alone, and an edit writes a few kilobytes of catalogue
+instead of the whole catalogue. Cypher queries run on
 an in-memory Ladybug database that mounts these files as external tables
 (`graphit-ast` `icebug_query.rs`); no graph database file is persisted.
 
