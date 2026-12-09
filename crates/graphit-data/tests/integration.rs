@@ -29,6 +29,7 @@ mod lance_fts_index;
 mod lance_fts_index_state;
 mod lance_fts_index_store;
 mod lance_git_refs;
+mod lance_graph_bench;
 mod lance_integrity;
 mod lance_module_creation;
 mod lance_module_store;

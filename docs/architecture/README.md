@@ -47,6 +47,7 @@ The release ships two executables: `graphit` (CLI, daemon, MCP proxy, hooks, tra
 - [Records](records.md) — Task and Memory storage, Git snapshots, Dream.
 - [Servers and CLI](servers-and-cli.md) — CLI, HTTP routes, MCP catalogue, agent integration, UI.
 - [Storage layout](storage_layout.md) — directories, Lance datasets, code graph, S3, packages.
+- [AST storage study](ast_storage_study.md) — code graph size and query cost measured, Lance prototype, recommendation.
 - [Auth and Broker](auth-and-broker.md) — profiles, credentials, permissions, Broker services.
 - [Process and daemon](process-and-daemon.md) — daemon lifecycle, indexing, model server, agent CLIs.
 - [Development](../development/README.md) and [design system](../specs/design_system.md).

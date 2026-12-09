@@ -19,6 +19,9 @@ mod maintenance;
 mod oracle;
 mod pending;
 mod portable;
+#[cfg(test)]
+#[path = "live_graph/remote_bench.rs"]
+mod remote_bench;
 mod scip;
 mod scip_export;
 mod snapshot;

@@ -45,6 +45,8 @@ polars-parquet-format = "=0.1.0"
 rusqlite = { version = "=0.41.0", features = ["bundled", "hooks"] }
 
 [dev-dependencies]
+arrow-select = "=58.3.0"
+chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 graphit-core = { path = "../graphit-core", features = ["test-util"] }
 graphit-hub = { path = "../graphit-hub" }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
