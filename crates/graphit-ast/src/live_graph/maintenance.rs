@@ -319,7 +319,9 @@ impl LiveGraph {
             original.check()?;
             portable::publish(&self.directory, Some(&state.catalog), &mut next, original)?;
             // Publish is the effect: cache must follow it even if cancelled now.
-            state.catalog = next;
+            let previous = std::mem::replace(&mut state.catalog, next).manifest_sha256;
+            // Consolidation moves rows between Parquet files, never a FILE's logical rows.
+            state.restamp(&self.directory, previous);
         }
         let committed = |error: io::Error| {
             io::Error::new(

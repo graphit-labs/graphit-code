@@ -37,6 +37,9 @@ pub(super) struct Catalog {
     pub externals: BTreeMap<String, String>,
     /// The published bucket files of `files`, by bucket name.
     pub buckets: BTreeMap<String, CatalogBucket>,
+    /// SHA-256 of the manifest bytes this catalogue was read from or published as: the
+    /// stamp that ties the persisted lookup index to one graph revision.
+    pub manifest_sha256: [u8; 32],
 }
 /// One immutable file of FILE records, all of whose paths hash to `bucket`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +75,7 @@ impl Catalog {
             files: BTreeMap::new(),
             externals: BTreeMap::new(),
             buckets: BTreeMap::new(),
+            manifest_sha256: [0; 32],
         }
     }
     /// Read the catalogue a manifest header names, verifying every bucket's digest,
@@ -79,6 +83,7 @@ impl Catalog {
     pub fn load(
         root: &Path,
         header: CatalogHeader,
+        manifest_sha256: [u8; 32],
         original: &Arc<SnapshotContext>,
     ) -> io::Result<Self> {
         let mut catalog = Self {
@@ -88,6 +93,7 @@ impl Catalog {
             files: BTreeMap::new(),
             externals: header.externals,
             buckets: BTreeMap::new(),
+            manifest_sha256,
         };
         for bucket in header.buckets {
             original.check()?;
@@ -137,9 +143,30 @@ pub(super) struct State {
 impl State {
     pub fn ensure_index(&mut self, root: &Path, original: &Arc<SnapshotContext>) -> io::Result<()> {
         if self.index.is_none() {
-            self.index = Some(Index::rebuild(root, &self.catalog, original)?);
+            self.index = Some(Index::open(root, &self.catalog, original)?);
         }
         Ok(())
+    }
+    /// After a publication that leaves every FILE's nodes and facts as they were
+    /// (shard maintenance, SCIP externals), move the persisted index's stamp from the
+    /// `previous` manifest to the current one, so the next open reuses it. On any
+    /// failure the stamp stays behind and the next open rebuilds instead.
+    pub fn restamp(&mut self, root: &Path, previous: [u8; 32]) {
+        let next = self.catalog.manifest_sha256;
+        let advanced = match self.index.as_mut() {
+            Some(index) => index.restamp(&previous, &next),
+            None => match Connection::open_with_flags(
+                Index::path(root),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            ) {
+                Ok(database) => Index::restamp_database(&database, &previous, &next),
+                Err(_) => Ok(()),
+            },
+        };
+        if advanced.is_err() {
+            // The in-memory index is still current; only its stamp on disk is stale.
+            tracing::debug!("live graph lookup index stamp not advanced");
+        }
     }
     pub fn index(&self) -> io::Result<&Index> {
         self.index
@@ -152,30 +179,122 @@ impl State {
             .ok_or_else(|| invalid("FILE lookup index is not initialized"))
     }
 }
+/// The writer's lookup index (entity addresses, SCIP and oracle definitions and
+/// references, edge targets by FILE). It is persisted at `writer/locators.sqlite`,
+/// outside `shards/`, stamped with the SHA-256 of the manifest it describes: an open
+/// whose manifest matches the stamp reuses it, and anything else rebuilds it.
 pub(super) struct Index {
     pub database: Connection,
-    _temporary: tempfile::TempDir,
 }
+/// The persisted index's layout; a different value is rebuilt.
+const INDEX_FORMAT: i32 = 1;
 fn sql(error: rusqlite::Error) -> io::Error {
     io::Error::other(error)
 }
+/// The catalogue's own invariants, checked on every open whether the index is reused
+/// or rebuilt: each FILE owns its path, and its node rows are allocated and disjoint.
+fn validate_ranges(catalog: &Catalog, original: &SnapshotContext) -> io::Result<()> {
+    let mut ranges = BTreeMap::<&str, Vec<(u64, u64)>>::new();
+    for (path, file) in &catalog.files {
+        original.check()?;
+        if path.is_empty() || path.contains('\0') || file.observation.path != *path {
+            return Err(invalid("invalid FILE catalogue ownership"));
+        }
+        for part in &file.nodes {
+            let end = part
+                .row_base
+                .checked_add(part.shard.rows)
+                .ok_or_else(|| invalid("FILE range overflow"))?;
+            if end
+                > catalog
+                    .next_rows
+                    .get(&part.shard.label)
+                    .copied()
+                    .unwrap_or(0)
+            {
+                return Err(invalid("FILE range exceeds allocated rows"));
+            }
+            ranges
+                .entry(part.shard.label.as_str())
+                .or_default()
+                .push((part.row_base, end));
+        }
+    }
+    for ranges in ranges.values_mut() {
+        ranges.sort();
+        for pair in ranges.windows(2) {
+            if pair[0].1 > pair[1].0 {
+                return Err(invalid("overlapping FILE node ranges"));
+            }
+        }
+    }
+    Ok(())
+}
 impl Index {
-    pub fn rebuild(
+    pub(super) fn path(root: &Path) -> PathBuf {
+        root.join("writer").join("locators.sqlite")
+    }
+    /// Reuse the persisted index when it describes this catalogue's manifest, or build it.
+    pub fn open(
         root: &Path,
         catalog: &Catalog,
         original: &Arc<SnapshotContext>,
     ) -> io::Result<Self> {
-        let temporary = tempfile::tempdir()?;
-        let mut database =
-            Connection::open(temporary.path().join("locators.sqlite")).map_err(sql)?;
+        original.check()?;
+        let path = Self::path(root);
+        if let Ok(database) =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        {
+            let stamp = database
+                .busy_timeout(std::time::Duration::from_secs(5))
+                .and_then(|()| database.pragma_query_value(None, "user_version", |row| row.get(0)))
+                .and_then(|format: i32| {
+                    if format != INDEX_FORMAT {
+                        return Ok(None);
+                    }
+                    database
+                        .query_row("SELECT stamp FROM meta", [], |row| row.get::<_, Vec<u8>>(0))
+                        .map(Some)
+                });
+            if matches!(stamp, Ok(Some(stamp)) if stamp[..] == catalog.manifest_sha256[..]) {
+                validate_ranges(catalog, original)?;
+                let mut index = Self { database };
+                index.set_context(original)?;
+                return Ok(index);
+            }
+        }
+        Self::rebuild(root, catalog, original)
+    }
+    fn rebuild(
+        root: &Path,
+        catalog: &Catalog,
+        original: &Arc<SnapshotContext>,
+    ) -> io::Result<Self> {
+        #[cfg(test)]
+        INDEX_REBUILDS.with(|count| count.set(count.get() + 1));
+        let path = Self::path(root);
+        std::fs::create_dir_all(path.parent().ok_or_else(|| invalid("index directory"))?)?;
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let mut file = path.clone().into_os_string();
+            file.push(suffix);
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        let mut database = Connection::open(&path).map_err(sql)?;
+        database
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(sql)?;
         database.execute_batch("PRAGMA temp_store=FILE;
+            CREATE TABLE meta(stamp BLOB NOT NULL);
             CREATE TABLE entities(key TEXT PRIMARY KEY,label TEXT NOT NULL,path TEXT NOT NULL,row_base INTEGER NOT NULL,local_row INTEGER NOT NULL,shard_rows INTEGER NOT NULL);
             CREATE INDEX entity_owner ON entities(path);
-            CREATE TABLE scip_def(symbol TEXT NOT NULL,path TEXT NOT NULL,entity TEXT NOT NULL,payload TEXT NOT NULL,UNIQUE(symbol,path,entity,payload));
+            CREATE TABLE scip_def(symbol TEXT NOT NULL,path TEXT NOT NULL,entity TEXT NOT NULL,payload TEXT NOT NULL,digest BLOB NOT NULL,UNIQUE(symbol,path,entity,digest));
             CREATE INDEX scip_definition_symbol ON scip_def(symbol);
             CREATE TABLE scip_ref(symbol TEXT NOT NULL,path TEXT NOT NULL,UNIQUE(symbol,path));
             CREATE INDEX scip_reference_symbol ON scip_ref(symbol);
-            CREATE TABLE oracle_def(lookup TEXT NOT NULL,path TEXT NOT NULL,entity TEXT NOT NULL,payload TEXT NOT NULL,UNIQUE(lookup,path,entity,payload));
+            CREATE TABLE oracle_def(lookup TEXT NOT NULL,path TEXT NOT NULL,entity TEXT NOT NULL,payload TEXT NOT NULL,digest BLOB NOT NULL,UNIQUE(lookup,path,entity,digest));
             CREATE INDEX oracle_definition_lookup ON oracle_def(lookup);
             CREATE TABLE oracle_ref(lookup TEXT NOT NULL,path TEXT NOT NULL,UNIQUE(lookup,path));
             CREATE INDEX oracle_reference_lookup ON oracle_ref(lookup);
@@ -185,37 +304,12 @@ impl Index {
         database
             .progress_handler(1024, Some(move || cancellation.check().is_err()))
             .map_err(sql)?;
-        let result = Self {
-            database,
-            _temporary: temporary,
-        };
+        let result = Self { database };
         result.database.execute_batch("BEGIN").map_err(sql)?;
-        let mut ranges = BTreeMap::<String, Vec<(u64, u64)>>::new();
+        validate_ranges(catalog, original)?;
         let mut bundles = BTreeMap::<&str, Vec<(&String, &FileRecord)>>::new();
         for (path, file) in &catalog.files {
             original.check()?;
-            if path.is_empty() || path.contains('\0') || file.observation.path != *path {
-                return Err(invalid("invalid FILE catalogue ownership"));
-            }
-            for part in &file.nodes {
-                let end = part
-                    .row_base
-                    .checked_add(part.shard.rows)
-                    .ok_or_else(|| invalid("FILE range overflow"))?;
-                if end
-                    > catalog
-                        .next_rows
-                        .get(&part.shard.label)
-                        .copied()
-                        .unwrap_or(0)
-                {
-                    return Err(invalid("FILE range exceeds allocated rows"));
-                }
-                ranges
-                    .entry(part.shard.label.clone())
-                    .or_default()
-                    .push((part.row_base, end));
-            }
             bundles
                 .entry(file.facts.as_str())
                 .or_default()
@@ -326,16 +420,39 @@ impl Index {
                 result.index_facts(path, &facts)?;
             }
         }
-        for ranges in ranges.values_mut() {
-            ranges.sort();
-            for pair in ranges.windows(2) {
-                if pair[0].1 > pair[1].0 {
-                    return Err(invalid("overlapping FILE node ranges"));
-                }
-            }
-        }
+        // The stamp and format land with the rows: an interrupted rebuild leaves no stamp.
+        result
+            .database
+            .execute(
+                "INSERT INTO meta VALUES (?1)",
+                [&catalog.manifest_sha256[..]],
+            )
+            .map_err(sql)?;
+        result
+            .database
+            .pragma_update(None, "user_version", INDEX_FORMAT)
+            .map_err(sql)?;
         result.database.execute_batch("COMMIT").map_err(sql)?;
         Ok(result)
+    }
+    fn restamp(&mut self, previous: &[u8; 32], next: &[u8; 32]) -> io::Result<()> {
+        self.database
+            .progress_handler(0, None::<fn() -> bool>)
+            .map_err(sql)?;
+        Self::restamp_database(&self.database, previous, next)
+    }
+    fn restamp_database(
+        database: &Connection,
+        previous: &[u8; 32],
+        next: &[u8; 32],
+    ) -> io::Result<()> {
+        database
+            .execute(
+                "UPDATE meta SET stamp=?2 WHERE stamp=?1",
+                [&previous[..], &next[..]],
+            )
+            .map(|_| ())
+            .map_err(sql)
     }
     fn insert_node(
         &self,
@@ -361,15 +478,20 @@ impl Index {
         Ok(())
     }
     pub fn index_facts(&self, path: &str, facts: &FileFacts) -> io::Result<()> {
+        // Duplicates are dropped by the payload's digest, so the unique index holds 32
+        // bytes per definition instead of a second copy of every payload.
+        let digest = |payload: &str| Sha256::digest(payload.as_bytes()).to_vec();
         for definition in &facts.definitions {
+            let payload = encoded(definition)?;
             self.database
                 .execute(
-                    "INSERT OR IGNORE INTO scip_def VALUES (?1,?2,?3,?4)",
+                    "INSERT OR IGNORE INTO scip_def VALUES (?1,?2,?3,?4,?5)",
                     params![
                         scip::symbol_key(path, &definition.symbol)?,
                         path,
                         definition.entity_key,
-                        encoded(definition)?
+                        payload,
+                        digest(&payload)
                     ],
                 )
                 .map_err(sql)?;
@@ -386,14 +508,16 @@ impl Index {
         }
         for rows in &facts.oracle {
             for endpoint in rows.endpoints() {
+                let payload = encoded(endpoint)?;
                 self.database
                     .execute(
-                        "INSERT OR IGNORE INTO oracle_def VALUES (?1,?2,?3,?4)",
+                        "INSERT OR IGNORE INTO oracle_def VALUES (?1,?2,?3,?4,?5)",
                         params![
                             endpoint.lookup_key(),
                             path,
                             endpoint.key(),
-                            encoded(endpoint)?
+                            payload,
+                            digest(&payload)
                         ],
                     )
                     .map_err(sql)?;
@@ -1015,7 +1139,14 @@ pub(super) fn mutate(
             .database
             .progress_handler(0, None::<fn() -> bool>)
             .map_err(sql)?;
-        if let Err(error) = state.index()?.database.execute_batch("COMMIT") {
+        // The index now describes the published manifest: its stamp moves in the same
+        // transaction, so a crash before COMMIT leaves the old stamp and a rebuild.
+        let stamp = state.catalog.manifest_sha256;
+        let database = &state.index()?.database;
+        if let Err(error) = database
+            .execute("UPDATE meta SET stamp=?1", [&stamp[..]])
+            .and_then(|_| database.execute_batch("COMMIT"))
+        {
             state.index = None;
             return Err(io::Error::other(format!(
                 "FILE committed at graph revision {}; lookup checkpoint failed: {error}",
@@ -1172,7 +1303,8 @@ pub(super) fn publish(
     original.check()?;
     let (directory, relative) = stage_directory(root)?;
     stage_catalog(&directory, &relative, previous, catalog, original)?;
-    let catalog = &*catalog;
+    let published = catalog;
+    let catalog = &*published;
     let mut node_tables = Vec::new();
     let mut schema = String::new();
     for (label, columns) in &catalog.schema.nodes {
@@ -1304,11 +1436,9 @@ pub(super) fn publish(
         }
         options.open(path)
     })?;
-    {
-        let mut output = std::io::BufWriter::new(&mut temporary);
-        serde_json::to_writer(&mut output, &manifest).map_err(io::Error::other)?;
-        output.flush()?;
-    }
+    let manifest = serde_json::to_vec(&manifest).map_err(io::Error::other)?;
+    let manifest_sha256: [u8; 32] = Sha256::digest(&manifest).into();
+    temporary.write_all(&manifest)?;
     temporary.as_file().sync_all()?;
     #[cfg(test)]
     BEFORE_MANIFEST_REPLACE.with(|slot| {
@@ -1320,6 +1450,7 @@ pub(super) fn publish(
     // Use the replacement semantics supported by the OS and filesystem.
     std::fs::rename(temporary.path(), root.join("icebug.json"))?;
     temporary.disable_cleanup(true);
+    published.manifest_sha256 = manifest_sha256;
     #[cfg(test)]
     AFTER_MANIFEST_REPLACE.with(|slot| {
         if let Some(hook) = slot.borrow_mut().take() {
@@ -1333,6 +1464,8 @@ pub(super) fn publish(
 thread_local! {
     pub(super) static BEFORE_MANIFEST_REPLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(super) static AFTER_MANIFEST_REPLACE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Lookup index rebuilds on this thread.
+    pub(super) static INDEX_REBUILDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn owned_path(root: &Path, relative: &str) -> io::Result<PathBuf> {

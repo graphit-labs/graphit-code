@@ -557,10 +557,14 @@ fn file_delta_reuses_unaffected_parquet_and_preserves_sparse_row_addresses() {
             .keys()
             .all(|file| file.extension().and_then(|value| value.to_str()) != Some("lbug"))
     );
-    assert!(after.keys().all(|file| !matches!(
-        file.extension().and_then(|value| value.to_str()),
-        Some("sqlite" | "wal" | "shadow")
-    )));
+    // The writer's lookup index is the only database file, outside the readers' shards.
+    assert!(after.keys().all(|file| {
+        file == Path::new("writer/locators.sqlite")
+            || !matches!(
+                file.extension().and_then(|value| value.to_str()),
+                Some("sqlite" | "wal" | "shadow")
+            )
+    }));
     drop(graph);
     let reopened = LiveGraph::open_path_owned(path.clone(), &original(), [24; 32], false).unwrap();
     assert_eq!(
@@ -2775,4 +2779,136 @@ fn catalogue_lives_in_buckets_and_a_write_rewrites_only_its_bucket() {
             .kind(),
         io::ErrorKind::InvalidData
     );
+}
+
+#[test]
+fn lookup_index_persists_across_opens_and_is_rebuilt_when_stale() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("graph");
+    let index = path.join("writer/locators.sqlite");
+    let context = original();
+    let rebuilds = || portable::INDEX_REBUILDS.with(std::cell::Cell::get);
+    let write = |g: &LiveGraph, file: &str, key: &str, digest: u8| {
+        g.replace_file(
+            LiveFileInput {
+                path: file,
+                source_sha256: [digest; 32],
+                raw_version: u64::from(digest),
+                nodes: &[node(key, key)],
+                edges: &[],
+                definitions: &[],
+                references: &[],
+                scip_document: None,
+                oracle: &[],
+                oracle_file: None,
+                pending_compiler: None,
+                scip_compiler: None,
+            },
+            &context,
+        )
+        .unwrap();
+    };
+    let open = || LiveGraph::open_path_owned(path.clone(), &context, [32; 32], true).unwrap();
+    // Every table's rows, in a stable order, to compare a reused index with a rebuilt one.
+    let dump = || {
+        let database = rusqlite::Connection::open(&index).unwrap();
+        let mut rows = Vec::new();
+        for table in [
+            "entities",
+            "scip_def",
+            "scip_ref",
+            "oracle_def",
+            "oracle_ref",
+            "edge_ref",
+        ] {
+            let mut statement = database
+                .prepare(&format!("SELECT * FROM {table} ORDER BY 1,2"))
+                .unwrap();
+            let columns = statement.column_count();
+            let mut query = statement.query([]).unwrap();
+            while let Some(row) = query.next().unwrap() {
+                let values = (0..columns)
+                    .map(|column| format!("{:?}", row.get_ref(column).unwrap()))
+                    .collect::<Vec<_>>();
+                rows.push(format!("{table}:{}", values.join("|")));
+            }
+        }
+        rows
+    };
+    let stamp = || -> Vec<u8> {
+        rusqlite::Connection::open(&index)
+            .unwrap()
+            .query_row("SELECT stamp FROM meta", [], |row| row.get(0))
+            .unwrap()
+    };
+    let manifest = || Sha256::digest(std::fs::read(path.join("icebug.json")).unwrap()).to_vec();
+
+    let start = rebuilds();
+    let g = open();
+    write(&g, "a.rs", "a", 1);
+    write(&g, "b.rs", "b", 2);
+    assert_eq!(rebuilds() - start, 1, "the first write builds the index");
+    assert_eq!(
+        stamp(),
+        manifest(),
+        "each write stamps the published manifest"
+    );
+    drop(g);
+
+    // A reopened graph reuses the index its manifest names.
+    let g = open();
+    write(&g, "c.rs", "c", 3);
+    g.remove_file("a.rs", &context).unwrap();
+    assert_eq!(rebuilds() - start, 1, "a matching stamp is reused");
+    // Shard maintenance publishes a new manifest without touching indexed rows.
+    g.maintain_shards(&context).unwrap();
+    assert_eq!(stamp(), manifest(), "maintenance advances the stamp");
+    drop(g);
+    let g = open();
+    write(&g, "b.rs", "b2", 4);
+    assert_eq!(rebuilds() - start, 1, "the index survives maintenance");
+    drop(g);
+    let reused = dump();
+
+    // The same graph indexed from scratch holds exactly the same rows.
+    std::fs::remove_dir_all(path.join("writer")).unwrap();
+    let g = open();
+    g.state
+        .lock()
+        .unwrap()
+        .ensure_index(&path, &context)
+        .unwrap();
+    assert_eq!(rebuilds() - start, 2);
+    drop(g);
+    assert_eq!(dump(), reused, "a reused index equals a rebuilt one");
+
+    // A stamp for another manifest (a crash between publication and COMMIT) is rebuilt.
+    rusqlite::Connection::open(&index)
+        .unwrap()
+        .execute("UPDATE meta SET stamp=x'00'", [])
+        .unwrap();
+    let g = open();
+    write(&g, "c.rs", "c2", 5);
+    assert_eq!(rebuilds() - start, 3, "a stale stamp is rebuilt");
+    assert_eq!(stamp(), manifest());
+    drop(g);
+
+    // An unreadable index file is replaced, not an error.
+    std::fs::write(&index, b"not a database").unwrap();
+    let g = open();
+    write(&g, "d.rs", "d", 6);
+    assert_eq!(rebuilds() - start, 4, "a corrupt index is rebuilt");
+    assert_eq!(
+        g.file_observation("c.rs", &context)
+            .unwrap()
+            .unwrap()
+            .source_sha256,
+        [5; 32]
+    );
+    assert!(g.file_observation("a.rs", &context).unwrap().is_none());
 }

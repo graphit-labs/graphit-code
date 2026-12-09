@@ -173,8 +173,8 @@ impl LiveGraph {
             Err(error) => return Err(error),
         }
         let manifest = path.join("icebug.json");
-        let catalog = match std::fs::File::open(&manifest) {
-            Ok(file) => {
+        let catalog = match std::fs::read(&manifest) {
+            Ok(bytes) => {
                 struct LiveManifest(portable::CatalogHeader);
                 impl<'de> Deserialize<'de> for LiveManifest {
                     fn deserialize<D: serde::Deserializer<'de>>(
@@ -210,9 +210,10 @@ impl LiveGraph {
                         deserializer.deserialize_map(ManifestObject).map(Self)
                     }
                 }
-                let manifest: LiveManifest = serde_json::from_reader(std::io::BufReader::new(file))
-                    .map_err(|error| invalid(error.to_string()))?;
-                Catalog::load(&path, manifest.0, original)?
+                let manifest_sha256: [u8; 32] = Sha256::digest(&bytes).into();
+                let manifest: LiveManifest =
+                    serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
+                Catalog::load(&path, manifest.0, manifest_sha256, original)?
             }
             Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
                 let mut catalog = Catalog::new(namespace);

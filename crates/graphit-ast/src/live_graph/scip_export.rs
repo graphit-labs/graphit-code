@@ -81,7 +81,9 @@ impl LiveGraph {
             ),
         );
         portable::publish(&self.directory, Some(&state.catalog), &mut next, original)?;
-        state.catalog = next;
+        let previous = std::mem::replace(&mut state.catalog, next).manifest_sha256;
+        // External symbols are not indexed; the FILE lookup index is unchanged.
+        state.restamp(&self.directory, previous);
         original.check().map_err(|error| {
             io::Error::new(
                 error.kind(),
