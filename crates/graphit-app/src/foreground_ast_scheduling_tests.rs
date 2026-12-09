@@ -169,7 +169,7 @@ async fn native_rescan_with_file_delta_publishes_before_full_tail_and_resumes_fu
         let mut completed = full_completion(&owner);
         owner.attach_jobs(&installation, &config, NativeBinding::Codex, &environment, &original).await?;
         tokio::time::timeout(Duration::from_secs(30), first).await??;
-        let first_background = tokio::time::timeout(Duration::from_secs(30), first_background).await??;
+        let (first_background, first_preemption) = tokio::time::timeout(Duration::from_secs(30), first_background).await??;
         assert!(!first_background.is_cancelled());
         let alpha_query = "MATCH(n:Function) WHERE n.name='alpha' RETURN n.uid,n.raw_version,n.source_sha256";
         let alpha = read(&source, &selected, &credential, alpha_query, false).await;
@@ -177,7 +177,9 @@ async fn native_rescan_with_file_delta_publishes_before_full_tail_and_resumes_fu
         let handle = owner.supervisors.rescan_handle(&context.key()).unwrap();
         let (delta, release_delta) = ast.hold_after_file_publication("z_probe.lua");
         fs::write(project.root().join("z_probe.lua"), "function delta_probe() end\n")?;
-        tokio::time::timeout(Duration::from_secs(30), first_background.cancelled()).await?;
+        // Wait for the watcher's FILE event itself: an administrative hint also cancels
+        // the background token, but only a FILE event preempts the full source pass.
+        tokio::time::timeout(Duration::from_secs(30), first_preemption.cancelled()).await?;
         fs::remove_dir_all(project.root().join("gone"))?;
         assert!(handle.request_rescan());
         // A real watcher event has preempted the held job. Publication below
@@ -213,12 +215,12 @@ async fn native_rescan_with_file_delta_publishes_before_full_tail_and_resumes_fu
         let acknowledged_background = ast.observe_next_background();
         fs::write(project.root().join("m_ack.lua"), "function acknowledged_delta() end\n")?;
         tokio::time::timeout(Duration::from_secs(30), acknowledged).await??;
-        let acknowledged_background = tokio::time::timeout(Duration::from_secs(30), acknowledged_background).await??;
+        let (acknowledged_background, acknowledged_preemption) = tokio::time::timeout(Duration::from_secs(30), acknowledged_background).await??;
         assert!(!acknowledged_background.is_cancelled());
         let (second, release_second) = ast.hold_after_file_publication("z_second.lua");
         let mut completed = full_completion(&owner);
         fs::write(project.root().join("z_second.lua"), "function second_delta() end\n")?;
-        tokio::time::timeout(Duration::from_secs(30), acknowledged_background.cancelled()).await?;
+        tokio::time::timeout(Duration::from_secs(30), acknowledged_preemption.cancelled()).await?;
         fs::remove_dir_all(project.root().join("gone2"))?;
         assert!(handle.request_rescan());
         release_acknowledged.send(()).unwrap();
@@ -330,7 +332,7 @@ async fn records_notification_preserves_inflight_full_scan_and_remaining_files()
         assert!(handle.request_records());
         // The actual supervisor queues this event while FILE A is still held.
         // Its background cancellation must not preempt the retained Raw iterator.
-        let background = tokio::time::timeout(Duration::from_secs(30), background).await??;
+        let (background, _) = tokio::time::timeout(Duration::from_secs(30), background).await??;
         tokio::time::timeout(Duration::from_secs(30), background.cancelled()).await?;
         release_first.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(30), &mut completed).await??;

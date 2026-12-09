@@ -90,7 +90,9 @@ pub(super) struct ForegroundAstSources {
     #[cfg(all(test, target_os = "linux"))]
     next_raw_batch: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<RawBatchObservation>>>,
     #[cfg(all(test, target_os = "linux"))]
-    next_background: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Cancellation>>>,
+    /// The next job's (background, source preemption) cancellations.
+    next_background:
+        std::sync::Mutex<Option<tokio::sync::oneshot::Sender<(Cancellation, Cancellation)>>>,
     #[cfg(all(test, target_os = "linux"))]
     file_publication_gate: std::sync::Mutex<Option<FilePublicationGate>>,
     #[cfg(all(test, target_os = "linux"))]
@@ -294,7 +296,9 @@ impl ForegroundAstSources {
         receiver
     }
     #[cfg(all(test, target_os = "linux"))]
-    pub(super) fn observe_next_background(&self) -> tokio::sync::oneshot::Receiver<Cancellation> {
+    pub(super) fn observe_next_background(
+        &self,
+    ) -> tokio::sync::oneshot::Receiver<(Cancellation, Cancellation)> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         *self.next_background.lock().unwrap() = Some(sender);
         receiver
@@ -360,7 +364,7 @@ impl ForegroundAstSources {
         let background = background.clone();
         #[cfg(all(test, target_os = "linux"))]
         if let Some(sender) = self.next_background.lock().unwrap().take() {
-            let _ = sender.send(background.clone());
+            let _ = sender.send((background.clone(), source_preemption.clone()));
         }
         let cancellation = cancellation.clone();
         let runtime = tokio::runtime::Handle::current();

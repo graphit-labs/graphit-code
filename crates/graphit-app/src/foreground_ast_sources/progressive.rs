@@ -108,8 +108,10 @@ pub(super) struct CapturedCohort {
 }
 
 // This stable PROJECT/version locator owns the live graph directory only.
-// It is not a search/Source/embedding publication filter.
-const COHORT_FORMAT: &str = "ast-icebug-file-1";
+// It is not a search/Source/embedding publication filter. A new on-disk graph layout
+// takes a new format, so an older graph is not opened but indexed again beside it
+// (format 2: the FILE catalogue lives in bucket files, not in the manifest).
+const COHORT_FORMAT: &str = "ast-icebug-file-2";
 
 pub(crate) fn location(
     project: graphit_auth::ProjectSelection<'_>,
