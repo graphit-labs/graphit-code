@@ -6,7 +6,7 @@ AST is the indexed graph and source of a project: files, entities (functions, me
 
 ## Workflow
 
-Known file → read it with source. Unknown location → search, then read the hits. Structure, callers or impact → read the schema once, then query. For another project or an installed code context, pass `project` (id, name, directory or `id@version`) instead of grepping outside the checkout. Save repository-relative paths and symbol names in tasks and docs, never machine paths. Once AST has located the code, native reads for patching are fine. For a full impact assessment, read [references/impact-assessment.md](references/impact-assessment.md).
+Known file → read it with source. Unknown location → search, then read the hits. Callers, callees or the impact of a change to one symbol → reach from its key and label. Other structure → read the schema once, then query. For another project or an installed code context, pass `project` (id, name, directory or `id@version`) instead of grepping outside the checkout. Save repository-relative paths and symbol names in tasks and docs, never machine paths. Once AST has located the code, native reads for patching are fine. For a full impact assessment, read [references/impact-assessment.md](references/impact-assessment.md).
 
 ## Tools
 
@@ -15,8 +15,9 @@ Known file → read it with source. Unknown location → search, then read the h
 | Read a file, a line range, one entity or the lines matching a pattern | `{{ mcp_tool_ast_source }}` |
 | Find code by name (`mode: fts`) or concept (`semantic`, `vector`, `hybrid`) | `{{ mcp_tool_ast_search }}` |
 | Labels, properties and relationships of the graph (`sample: true` adds rows) | `{{ mcp_tool_ast_schema }}` |
-| Definitions, callers, metrics, impact (readonly Cypher) | `{{ mcp_tool_ast_query }}` |
-| Page the neighbours of one node | `{{ mcp_tool_ast_neighborhood }}` |
+| Callers (`incoming`), callees (`outgoing`) or impact (`depth` > 1) of one entity, nearest first | `{{ mcp_tool_ast_reach }}` |
+| Definitions, metrics and other structure (readonly Cypher) | `{{ mcp_tool_ast_query }}` |
+| Page the neighbours of one node over one relationship | `{{ mcp_tool_ast_neighborhood }}` |
 
 ## Examples
 
@@ -24,6 +25,8 @@ Known file → read it with source. Unknown location → search, then read the h
 - Read lines: `{"path": "src/orders.go", "lines": {"start": 40, "end": 85}}`
 - Read an entity: `{"path": "src/orders.go", "entity": "ParseOrder"}`
 - Grep one file: `{"path": "src/orders.go", "pattern": "return err"}`
+- Callers: `{"key": "<entity_key>", "label": "Function"}`
+- Impact, two hops: `{"key": "<entity_key>", "label": "Function", "direction": "incoming", "depth": 2}`
 - Neighbours: `{"key": "<uid>", "label": "Function", "direction": "incoming", "limit": 20}`
 
 ## Query recipes
@@ -34,12 +37,9 @@ Use only labels and properties the schema returns (`Function` may be `Method` in
 // Definition and complexity
 MATCH (f:Function) WHERE f.name = $name AND f.path = $path
 RETURN f.uid, f.path, f.line_number, f.end_line, f.cyclomatic_complexity LIMIT 5
-// Direct callers
-MATCH (caller)-[:CALLS]->(f:Function) WHERE f.name = $name AND f.path = $path
+// Test callers (reach lists all callers; filter here by the project's test naming)
+MATCH (caller)-[:CALLS]->(f:Function) WHERE f.entity_key = $key AND caller.path ENDS WITH '_test.go'
 RETURN DISTINCT caller.name, caller.path LIMIT 20
-// Potential impact, up to two hops
-MATCH (dependent)-[:CALLS*1..2]->(f:Function) WHERE f.name = $name AND f.path = $path
-RETURN DISTINCT dependent.name, dependent.path LIMIT 20
 // Files by suffix
 MATCH (f:File) WHERE f.relative_path ENDS WITH 'orders.go' RETURN f.relative_path LIMIT 10
 ```

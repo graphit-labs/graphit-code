@@ -41,7 +41,20 @@ graphit ast query "MATCH (a:Function)-[:CALLS]->(b) WHERE a.name = \$name RETURN
 Labels and properties differ by language. A query the engine cannot run returns an error, which
 is not the same as "no callers".
 
-Page through every neighbour of one entity:
+Callers, callees and impact of one entity come straight from the graph's relationships, nearest
+first, without Cypher. The first read of a graph version indexes its `CALLS` and `REFERENCES`
+edges in memory; later reads answer in milliseconds, for local, remote and Hub graphs alike.
+After an incremental index update, the next read rereads only the shards the update rewrote:
+
+```bash
+graphit ast reach <key-from-search> --label Function                       # direct callers
+graphit ast reach <key-from-search> --label Function --direction outgoing  # what it calls
+graphit ast reach <key-from-search> --label Function --depth 3             # impact, three hops
+```
+
+Pass the label from the search result: without it every label is searched for the key.
+
+Page through every neighbour of one entity over any relationship:
 
 ```bash
 graphit ast neighborhood <key-from-search> --label Function --direction incoming

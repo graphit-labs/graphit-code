@@ -4286,6 +4286,7 @@ dependencies = [
  "percent-encoding",
  "process-wrap",
  "protobuf",
+ "quick_cache",
  "reqwest 0.13.5",
  "rmcp",
  "rustix",

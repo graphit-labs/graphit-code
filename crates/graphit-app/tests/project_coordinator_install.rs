@@ -567,12 +567,16 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             assert!(result.stderr.is_empty());
             let context = String::from_utf8(result.stdout)?;
             let args = shlex::split(&hook).unwrap();
-            let context_event = args.windows(2).any(|args| {
-                args[0] == "--event"
-                    && matches!(args[1].as_str(), "SessionStart" | "UserPromptSubmit")
-            });
-            if context_event {
+            let event = args
+                .windows(2)
+                .find(|args| args[0] == "--event")
+                .map(|args| args[1].as_str());
+            // Session start carries the bootstrap; each later prompt a short reminder of it.
+            if event == Some("SessionStart") {
                 assert!(context.contains("MANDATORY-be6e literal {{ untrusted }}"));
+            } else if event == Some("UserPromptSubmit") {
+                assert!(context.contains("rules from session start still apply"));
+                assert!(!context.contains("MANDATORY-be6e"));
             } else {
                 assert!(context.is_empty());
             }

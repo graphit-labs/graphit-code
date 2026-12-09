@@ -16,6 +16,7 @@ pub(crate) enum BrowserOperation {
     Schema,
     Sample,
     Neighborhood,
+    Reach,
     Imports,
     Imported(Operation),
     ImportedSource,
@@ -35,6 +36,7 @@ impl BrowserOperation {
             Self::Schema => Some(Operation::Schema),
             Self::Sample => Some(Operation::Sample),
             Self::Neighborhood => Some(Operation::Neighborhood),
+            Self::Reach => Some(Operation::Reach),
         }
     }
 }
@@ -199,7 +201,7 @@ impl GraphServer {
             return Ok(bytes);
         };
         let graph_operation = operation.graph();
-        let (input, source, search) = if matches!(operation, BrowserOperation::Source) {
+        let (mut input, source, search) = if matches!(operation, BrowserOperation::Source) {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct SourceRequest {
@@ -214,6 +216,7 @@ impl GraphServer {
                     selection: input.selection,
                     query: None,
                     neighborhood: None,
+                    reach: None,
                 },
                 Some(input.source),
                 None,
@@ -232,6 +235,7 @@ impl GraphServer {
                     selection: input.selection,
                     query: None,
                     neighborhood: None,
+                    reach: None,
                 },
                 None,
                 Some(input.search),
@@ -243,6 +247,7 @@ impl GraphServer {
                 None,
             )
         };
+        let traversal = input.traversal();
         let index = select_project(state, &input.selection, &snapshot)?;
         let requires_graph = source.as_ref().is_none_or(|source| source.has_entity());
         let (paths, id, version) = &snapshot.projects[index];
@@ -348,7 +353,7 @@ impl GraphServer {
                         &capture,
                         graph_operation.expect("non-Source graph operation"),
                         input.query,
-                        input.neighborhood,
+                        traversal,
                     )
                 };
                 let _ = send.send(result);

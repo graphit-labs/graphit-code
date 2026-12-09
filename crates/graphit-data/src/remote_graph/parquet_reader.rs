@@ -22,7 +22,11 @@ use parquet::{
     errors::ParquetError,
     file::metadata::{ParquetMetaData, ParquetMetaDataReader},
 };
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 pub(super) struct Object {
     store: Arc<dyn ObjectStore>,
@@ -39,6 +43,14 @@ impl Object {
     }
     pub(super) fn size(&self) -> u64 {
         self.meta.size
+    }
+    /// The same pinned object (location, size, entity tag and version) read through
+    /// another store, such as one holding fresh credentials.
+    fn with_store(&self, store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            store,
+            meta: self.meta.clone(),
+        }
     }
     pub(super) async fn range(
         &self,
@@ -83,6 +95,33 @@ pub(super) struct Table {
     pub(super) rows: u64,
 }
 impl Table {
+    /// The same table and metadata reading through `store`; an object shared by
+    /// several tables stays shared.
+    pub(super) fn with_store(
+        &self,
+        store: &Arc<dyn ObjectStore>,
+        objects: &mut HashMap<Path, Arc<Object>>,
+    ) -> Self {
+        let object = Arc::clone(
+            objects
+                .entry(self.object.meta.location.clone())
+                .or_insert_with(|| Arc::new(self.object.with_store(Arc::clone(store)))),
+        );
+        Self {
+            shards: self
+                .shards
+                .iter()
+                .map(|(base, part)| (*base, Box::new(part.with_store(store, objects))))
+                .collect(),
+            object,
+            metadata: self.metadata.clone(),
+            chunks: Arc::clone(&self.chunks),
+            row_groups: self.row_groups.clone(),
+            row_offset: self.row_offset,
+            fields: self.fields.clone(),
+            rows: self.rows,
+        }
+    }
     pub(super) async fn open_nodes(
         store: Arc<dyn ObjectStore>,
         prefix: &Path,

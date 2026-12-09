@@ -28,6 +28,7 @@ pub(super) fn router(
             "/api/ast/imported/neighborhood",
             post(imported_neighborhood),
         )
+        .route("/api/ast/imported/reach", post(imported_reach))
         .route("/api/ast/imported/source", post(imported_source))
         .route("/api/ast/source", post(source))
         .route("/api/ast/search", post(search))
@@ -36,6 +37,7 @@ pub(super) fn router(
         .route("/api/ast/schema", post(schema))
         .route("/api/ast/sample", post(sample))
         .route("/api/ast/neighborhood", post(neighborhood))
+        .route("/api/ast/reach", post(reach))
         .route("/api/ast/symbol", post(symbol))
         .route("/api/ast/impact", post(impact))
         .layer(DefaultBodyLimit::max(
@@ -192,6 +194,7 @@ route!(query, BrowserOperation::Query);
 route!(schema, BrowserOperation::Schema);
 route!(sample, BrowserOperation::Sample);
 route!(neighborhood, BrowserOperation::Neighborhood);
+route!(reach, BrowserOperation::Reach);
 route!(imports, BrowserOperation::Imports);
 route!(
     imported_schema,
@@ -208,6 +211,10 @@ route!(
 route!(
     imported_neighborhood,
     BrowserOperation::Imported(crate::graph_server::Operation::Neighborhood)
+);
+route!(
+    imported_reach,
+    BrowserOperation::Imported(crate::graph_server::Operation::Reach)
 );
 route!(imported_source, BrowserOperation::ImportedSource);
 
@@ -231,7 +238,7 @@ async fn symbol(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let run = graph_runner(&routes, &jar, &headers);
+    let run = reach_runner(&routes, &jar, &headers);
     crate::ast_symbol::symbol(&body, run).await
 }
 async fn impact(
@@ -240,27 +247,23 @@ async fn impact(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let run = graph_runner(&routes, &jar, &headers);
+    let run = reach_runner(&routes, &jar, &headers);
     crate::ast_symbol::impact(&body, run).await
 }
-fn graph_runner(
+fn reach_runner(
     routes: &Routes,
     jar: &CookieJar,
     headers: &HeaderMap,
 ) -> impl Fn(
-    crate::ast_symbol::GraphRead,
     serde_json::Value,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<serde_json::Value, Box<Response>>> + Send>,
 > {
     let (routes, jar, headers) = (routes.clone(), jar.clone(), headers.clone());
-    move |graph, value| {
+    move |value| {
         let (routes, jar, headers) = (routes.clone(), jar.clone(), headers.clone());
         Box::pin(async move {
-            let operation = match graph {
-                crate::ast_symbol::GraphRead::Query => BrowserOperation::Query,
-                crate::ast_symbol::GraphRead::Schema => BrowserOperation::Schema,
-            };
+            let operation = BrowserOperation::Reach;
             let limit = routes.graphs.browser_policy().0.content.max_output_bytes;
             let response = read(
                 routes,

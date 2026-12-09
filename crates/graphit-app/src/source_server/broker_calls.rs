@@ -191,6 +191,7 @@ fn ast_operation(tool: &str, args: &mut Args) -> Option<crate::graph_server::Bro
         catalog::AST_SOURCE => Op::Source,
         catalog::AST_QUERY => Op::Query,
         catalog::AST_NEIGHBORHOOD => Op::Neighborhood,
+        catalog::AST_REACH => Op::Reach,
         catalog::AST_SCHEMA if args.get("sample") == Some(&Value::Bool(true)) => Op::Sample,
         catalog::AST_SCHEMA => Op::Schema,
         _ => return None,
@@ -241,6 +242,9 @@ fn ast_body(tool: &str, mut args: Args, selection: Value) -> Result<Value, &'sta
                 out.insert("cursor".into(), cursor);
             }
             json!({"selection": selection, "neighborhood": out})
+        }
+        catalog::AST_REACH => {
+            json!({"selection": selection, "reach": catalog::reach_input(&mut args)})
         }
         _ => json!({"selection": selection}),
     })

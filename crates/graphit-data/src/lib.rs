@@ -1,5 +1,6 @@
 //! Icebug reads, native storage locations, record schemas and Lance snapshot/publication adapters.
 //! Authorization and domain effects remain with callers; this library does not execute Cypher.
+mod carry;
 mod code_identity;
 mod error;
 pub mod graph_search_sidecar;
@@ -24,10 +25,12 @@ mod neighborhood;
 mod parquet;
 mod policy;
 mod protocol;
+mod reach;
 pub mod remote_graph;
 pub mod vector_distance;
 
 use ::parquet::record::{Field, Row};
+pub use carry::CaptureCarry;
 pub use code_identity::{
     CODE_ID_TEXT_BYTES, CodeDeclaration, CodeFileId, CodeIdentityError, CodePrimaryKey,
     CodeRelationOccurrence, CodeRelationUid, CodeScope, CodeUid,
@@ -47,6 +50,7 @@ pub use neighborhood::{
 };
 use parquet::{DecodeRequest, Scalar, Shape, Table, Work};
 pub use policy::{GraphSampleLimits, LocalGraphLimits, LocalGraphPolicy};
+pub use reach::{GraphReach, GraphReachNode, GraphReachRequest};
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
@@ -183,6 +187,20 @@ struct MemberTable {
     target_rows: u64,
     indices: Table,
     indptr: Table,
+}
+
+impl MemberTable {
+    fn csr_key(&self) -> Result<carry::CsrKey> {
+        Ok(carry::CsrKey {
+            indices: self.indices.file_key()?,
+            indices_offset: self.indices.row_offset(),
+            indptr: self.indptr.file_key()?,
+            indptr_offset: self.indptr.row_offset(),
+            rows: self.rows,
+            sources: self.source_rows,
+            targets: self.target_rows,
+        })
+    }
 }
 
 /// Metadata borrowed from an already validated local graph; it grants no access.
@@ -378,6 +396,10 @@ pub struct CapturedLocalGraph {
     nodes: Vec<Table>,
     members: Vec<MemberTable>,
     reverse_members: Vec<MemberTable>,
+    /// Structures built on first reach and kept for this immutable capture.
+    reach_cache: reach::ReachCache,
+    /// Footers and CSRs shared with the graph's other revisions.
+    carry: Option<Arc<CaptureCarry>>,
 }
 fn generated_manifest_bytes(
     file: &CapturedSourceFile,
@@ -482,6 +504,25 @@ impl CapturedLocalGraph {
         context: Arc<SnapshotContext>,
         policy: LocalGraphPolicy,
     ) -> Result<Self> {
+        Self::capture_generated(source, context, policy, None)
+    }
+    /// Capture one revision of a graph that is rewritten incrementally: footers and
+    /// relationship CSRs of files the previous revisions already read come from `carry`,
+    /// so a revision costs only the files it added.
+    pub fn capture_generated_carrying(
+        source: &Path,
+        context: Arc<SnapshotContext>,
+        policy: LocalGraphPolicy,
+        carry: &Arc<CaptureCarry>,
+    ) -> Result<Self> {
+        Self::capture_generated(source, context, policy, Some(carry))
+    }
+    fn capture_generated(
+        source: &Path,
+        context: Arc<SnapshotContext>,
+        policy: LocalGraphPolicy,
+        carry: Option<&Arc<CaptureCarry>>,
+    ) -> Result<Self> {
         let read = SourceReadLimits::generated(policy.0.max_chunk_bytes, 64 * 1024)?;
         let manifest_reader = CapturedSourceReader::capture_generated_metadata(
             source,
@@ -517,6 +558,9 @@ impl CapturedLocalGraph {
             read,
             Arc::clone(&context),
         )?;
+        if let Some(carry) = carry {
+            carry.retain(&files.iter().filter_map(|path| path.to_str()).collect())?;
+        }
         Self::from_manifest(
             reader,
             context,
@@ -524,6 +568,7 @@ impl CapturedLocalGraph {
             manifest,
             BTreeMap::from([("icebug.json".into(), file)]),
             true,
+            carry,
         )
     }
     /// Consume a genuine Core reader, preserving its original operation and source guards.
@@ -549,6 +594,7 @@ impl CapturedLocalGraph {
             manifest,
             BTreeMap::from([("icebug.json".into(), manifest_file)]),
             false,
+            None,
         )
     }
     fn from_manifest(
@@ -558,6 +604,7 @@ impl CapturedLocalGraph {
         manifest: Manifest,
         mut files: BTreeMap<std::path::PathBuf, CapturedSourceFile>,
         generated: bool,
+        carry: Option<&Arc<CaptureCarry>>,
     ) -> Result<Self> {
         context.check()?;
         let limits = policy.0;
@@ -579,7 +626,7 @@ impl CapturedLocalGraph {
         for node in &manifest.node_tables {
             context.check()?;
             let table = if generated {
-                Table::open_nodes(&reader, node, limits, &context, &mut captured)?
+                Table::open_nodes(&reader, node, limits, &context, &mut captured, carry)?
             } else {
                 Table::capture_nodes(&reader, node, limits, &mut captured)?
             };
@@ -619,6 +666,7 @@ impl CapturedLocalGraph {
                     Shape::Indices,
                     limits,
                     &mut captured,
+                    carry.map(Arc::as_ref),
                 )?;
                 let indptr = Table::capture(
                     &reader,
@@ -628,6 +676,7 @@ impl CapturedLocalGraph {
                     Shape::Indptr,
                     limits,
                     &mut captured,
+                    carry.map(Arc::as_ref),
                 )?;
                 members
                     .try_reserve(1)
@@ -672,6 +721,7 @@ impl CapturedLocalGraph {
                     Shape::Indices,
                     limits,
                     &mut captured,
+                    carry.map(Arc::as_ref),
                 )?;
                 let indptr = Table::capture(
                     &reader,
@@ -681,6 +731,7 @@ impl CapturedLocalGraph {
                     Shape::Indptr,
                     limits,
                     &mut captured,
+                    carry.map(Arc::as_ref),
                 )?;
                 reverse_members.push(MemberTable {
                     from,
@@ -719,6 +770,8 @@ impl CapturedLocalGraph {
             nodes,
             members,
             reverse_members,
+            reach_cache: reach::ReachCache::default(),
+            carry: carry.cloned(),
         })
     }
     /// Checks the captured operation before exposing its complete metadata.

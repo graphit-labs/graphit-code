@@ -270,18 +270,11 @@ public:
             throw std::runtime_error("query IO already bound");
     }
     void unbind(const lbug::main::ClientContext* context) {
-        bool empty;
-        {
-            std::lock_guard lock(operationsMutex);
-            operations.erase(context);
-            empty=operations.empty();
-        }
-        if(empty) {
-            // Keep only logical engine state between operations, not captured
-            // Parquet footer values or projected buffers from the last request.
-            std::lock_guard lock(metadataMutex);
-            metadata.clear(); footers.clear();
-        }
+        // The mounted capture's shards are immutable, so their Parquet footers stay
+        // valid for the next operation over the same capture; reset() drops them
+        // when another capture is mounted.
+        std::lock_guard lock(operationsMutex);
+        operations.erase(context);
     }
     bool canHandleFile(std::string_view) const override { return true; }
     std::unique_ptr<FileInfo> openFile(const std::string& path, FileOpenFlags flags,

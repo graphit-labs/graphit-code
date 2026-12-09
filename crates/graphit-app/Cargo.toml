@@ -76,6 +76,7 @@ graphit-knowledge = { path = "../graphit-knowledge" }
 serde.workspace = true
 secrecy.workspace = true
 zeroize = "=1.9.1"
+quick_cache = "=0.6.24"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std", "async-await", "io"] }
 tokio-util = { workspace = true, features = ["io", "codec", "compat"] }
 rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest", "transport-io", "schemars"] }

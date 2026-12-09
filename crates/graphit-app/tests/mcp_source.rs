@@ -510,8 +510,8 @@ async fn root_proxy_project_defaults_preserve_explicit_other_project_and_version
     {
         // Valid semantic selections reach the missing hook (503).
         for arguments in [
-            json!({"query":"selection"}),
-            json!({"query":"selection","project":format!("{second}@main")}),
+            json!({"query":"selection","mode":"semantic"}),
+            json!({"query":"selection","mode":"semantic","project":format!("{second}@main")}),
         ] {
             let result = client
                 .peer()

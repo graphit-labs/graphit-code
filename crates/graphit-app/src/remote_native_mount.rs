@@ -86,6 +86,9 @@ impl ErrorKind {
                 S::REQUEST_TIMEOUT
             }
             Self::Credentials(C::Transport(error)) if error.is_timeout() => S::REQUEST_TIMEOUT,
+            Self::Graph(graphit_data::remote_graph::RemoteGraphError::Data(
+                graphit_data::DataReadError::AnchorNotFound,
+            )) => S::NOT_FOUND,
             _ => S::CONFLICT,
         }
     }
@@ -121,6 +124,9 @@ impl ErrorKind {
             Self::InvalidBinding | Self::SelectionChanged => "remote_native_binding_changed",
             Self::RootDigest | Self::ManifestDigest => "remote_native_digest_mismatch",
             Self::UnsupportedComponent => "remote_native_component_unavailable",
+            Self::Graph(graphit_data::remote_graph::RemoteGraphError::Data(
+                graphit_data::DataReadError::AnchorNotFound,
+            )) => "anchor_not_found",
             _ => "remote_native_read_failed",
         }
     }
@@ -324,6 +330,37 @@ pub(crate) fn admitted_session(bucket: &str, store: &Arc<dyn ObjectStore>) -> Ar
         CacheSpec::Default,
         providers,
     ))
+}
+
+/// A remote graph release: where it lives and the manifest digest that pins it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GraphKey {
+    endpoint: Option<String>,
+    bucket: String,
+    location: String,
+    manifest: [u8; 32],
+}
+/// Remote graph releases opened recently. A release is immutable, so its manifest,
+/// Parquet metadata and reach adjacency are read once; each request only rebinds
+/// them to its own store and credentials, and a call admitted again for the same
+/// release keeps the query catalogue mounted on it.
+fn opened_graphs() -> &'static quick_cache::sync::Cache<
+    GraphKey,
+    (
+        graphit_data::LocalGraphPolicy,
+        Arc<graphit_data::remote_graph::RemoteIcebugGraph>,
+    ),
+> {
+    static GRAPHS: std::sync::OnceLock<
+        quick_cache::sync::Cache<
+            GraphKey,
+            (
+                graphit_data::LocalGraphPolicy,
+                Arc<graphit_data::remote_graph::RemoteIcebugGraph>,
+            ),
+        >,
+    > = std::sync::OnceLock::new();
+    GRAPHS.get_or_init(|| quick_cache::sync::Cache::new(8))
 }
 
 /// Immutable data handles only. The caller retains and checks the current service.
@@ -540,15 +577,37 @@ impl Mount {
         if manifest_path != "icebug.json" {
             return Err(ErrorKind::ManifestDigest);
         }
-        let graph = graphit_data::remote_graph::RemoteIcebugGraph::open(
-            Arc::clone(&self.store),
-            self.prefix.clone().join(component.path.as_str()),
-            *manifest_sha256,
-            policy,
-            Arc::clone(selected.request().snapshot()),
-        )
-        .await
-        .map_err(ErrorKind::Graph)?;
+        let location = self.prefix.clone().join(component.path.as_str());
+        let key = GraphKey {
+            endpoint: selected.record().endpoint().map(str::to_owned),
+            bucket: self.bucket.clone(),
+            location: location.to_string(),
+            manifest: *manifest_sha256,
+        };
+        let cached = opened_graphs()
+            .get(&key)
+            .filter(|(admitted, _)| *admitted == policy)
+            .map(|(_, graph)| graph);
+        let opened = match cached {
+            Some(graph) => graph,
+            None => {
+                let graph = Arc::new(
+                    graphit_data::remote_graph::RemoteIcebugGraph::open(
+                        Arc::clone(&self.store),
+                        location,
+                        *manifest_sha256,
+                        policy,
+                        Arc::clone(selected.request().snapshot()),
+                    )
+                    .await
+                    .map_err(ErrorKind::Graph)?,
+                );
+                opened_graphs().insert(key, (policy, Arc::clone(&graph)));
+                graph
+            }
+        };
+        // The same immutable release, read with this request's store and credentials.
+        let graph = opened.with_store(Arc::clone(&self.store));
         selected.check(service)?;
         Ok(Arc::new(graph))
     }

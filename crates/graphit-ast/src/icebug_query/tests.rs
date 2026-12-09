@@ -2261,7 +2261,12 @@ fn queued_slot_wait_observes_original_cancellation_and_deadline() {
             Arc::new(SnapshotContext::service(Cancellation::default()))
         };
         let graph = capture(temp.path(), &ctx);
-        let held = runtime.block_on(slot.state.lock());
+        // Every Database of the catalogue is busy, so the call must queue.
+        let held: Vec<_> = slot
+            .states
+            .iter()
+            .map(|state| runtime.block_on(state.lock()))
+            .collect();
         let (started, ready) = std::sync::mpsc::channel();
         let (done, result) = std::sync::mpsc::channel();
         let observed = std::thread::scope(|scope| {

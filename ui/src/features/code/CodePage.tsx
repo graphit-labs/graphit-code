@@ -83,7 +83,7 @@ export function CodePage() {
                     {query ? t('code.backToResults') : t('code.backToSearch')}
                   </BackLink>
                 )}
-                <SymbolLoader entityKey={key} query={query} />
+                <SymbolLoader entityKey={key} kind={params.get('kind') ?? undefined} query={query} />
               </div>
             )}
           </div>
@@ -154,7 +154,7 @@ function Results({
         {data.results.map((entity) => (
           <li key={entity.entity_key}>
             <Link
-              to={symbolPath(entity.entity_key, query)}
+              to={symbolPath(entity.entity_key, query, entity.kind)}
               aria-current={selected === entity.entity_key ? 'page' : undefined}
               className="flex items-start gap-3 px-4 py-2.5 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-accent-soft/60"
             >
@@ -203,9 +203,9 @@ function Unavailable({ status, onFallback }: { status: AstSearch['status']; onFa
 }
 
 /** Loads a deep-linked symbol by its key. */
-function SymbolLoader({ entityKey, query }: { entityKey: string; query: string }) {
+function SymbolLoader({ entityKey, kind, query }: { entityKey: string; kind?: string; query: string }) {
   const { t } = useTranslation()
-  const symbol = useSymbol(entityKey)
+  const symbol = useSymbol(entityKey, kind)
   if (symbol.isPending) return <SkeletonList rows={8} label={t('common.loading')} />
   if (symbol.isError) {
     if (symbol.error instanceof ApiError && symbol.error.code === 'symbol_not_found') {

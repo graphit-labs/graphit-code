@@ -12,6 +12,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+#[cfg(test)]
+#[path = "live_graph/bench.rs"]
+mod bench;
 mod maintenance;
 mod oracle;
 mod pending;
@@ -89,6 +92,14 @@ pub struct LiveGraph {
     namespace: [u8; 32],
     state: Mutex<portable::State>,
     closed: tokio::sync::watch::Sender<()>,
+    /// The last captured publication and its revision, shared by reads until a
+    /// write publishes another. Captured under the graph's own service context,
+    /// so a request's deadline or cancellation never invalidates it.
+    published: Mutex<Option<(u64, Arc<graphit_data::CapturedLocalGraph>)>>,
+    /// Footers and CSRs one revision's capture hands to the next, so an incremental write
+    /// costs the next read only the shards it rewrote.
+    carry: Arc<graphit_data::CaptureCarry>,
+    service: Arc<SnapshotContext>,
 }
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -221,6 +232,11 @@ impl LiveGraph {
                 index: None,
             }),
             closed: tokio::sync::watch::channel(()).0,
+            published: Mutex::new(None),
+            carry: Arc::default(),
+            service: Arc::new(SnapshotContext::service(
+                graphit_core::file_lock::Cancellation::default(),
+            )),
         })
     }
     pub fn close_notification(&self) -> tokio::sync::watch::Receiver<()> {
@@ -341,33 +357,76 @@ impl LiveGraph {
             )
         })?
     }
-    /// Capture the current immutable shards while publication is serialized.
-    /// The capture retains its open files, so independent reads do not hold the
-    /// writer mutex or coordinate Source, search or embedding publication.
+    /// Read the current publication. Reads share one capture per revision: a read
+    /// recaptures (under the writer mutex, so it sees a whole publication) only after
+    /// a write published a newer revision. While a write is in progress a read uses
+    /// the last capture instead of waiting for it; only the first read waits.
+    /// The capture retains its open files, so reads never coordinate Source,
+    /// search or embedding publication beyond that one capture.
     pub fn with_graph<T>(
         &self,
         original: &Arc<SnapshotContext>,
         read: impl FnOnce(&Arc<graphit_data::CapturedLocalGraph>) -> T,
     ) -> io::Result<T> {
-        use graphit_core::{brand::Brand, config::ConfigSnapshot};
         original.check()?;
-        let snapshot = self
-            .state
-            .lock()
-            .map_err(|_| invalid("graph writer poisoned"))?;
-        let config = ConfigSnapshot::new(&Brand::default(), [])?;
-        let policy = graphit_data::LocalGraphPolicy::resolve(&config, original)?;
-        let graph = Arc::new(
-            graphit_data::CapturedLocalGraph::capture_generated_metadata(
-                &self.directory,
-                Arc::clone(original),
-                policy,
-            )
-            .map_err(io::Error::other)?,
-        );
-        drop(snapshot);
+        let graph = self.current_capture()?;
+        original.check()?;
         let result = read(&graph);
         original.check()?;
         Ok(result)
+    }
+    fn current_capture(&self) -> io::Result<Arc<graphit_data::CapturedLocalGraph>> {
+        use graphit_core::{brand::Brand, config::ConfigSnapshot};
+        let cached = || {
+            self.published
+                .lock()
+                .map(|published| published.clone())
+                .map_err(|_| invalid("graph capture poisoned"))
+        };
+        let state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => match cached()? {
+                Some((_, graph)) => return Ok(graph),
+                None => self
+                    .state
+                    .lock()
+                    .map_err(|_| invalid("graph writer poisoned"))?,
+            },
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(invalid("graph writer poisoned"));
+            }
+        };
+        let revision = state.catalog.schema.revision;
+        if let Some((captured, graph)) = cached()?
+            && captured == revision
+        {
+            return Ok(graph);
+        }
+        let config = ConfigSnapshot::new(&Brand::default(), [])?;
+        let policy = graphit_data::LocalGraphPolicy::resolve(&config, &self.service)?;
+        let graph = Arc::new(
+            graphit_data::CapturedLocalGraph::capture_generated_carrying(
+                &self.directory,
+                Arc::clone(&self.service),
+                policy,
+                &self.carry,
+            )
+            .map_err(io::Error::other)?,
+        );
+        *self
+            .published
+            .lock()
+            .map_err(|_| invalid("graph capture poisoned"))? = Some((revision, Arc::clone(&graph)));
+        drop(state);
+        Ok(graph)
+    }
+    /// Close the shared capture's files before obsolete shards are removed (Windows
+    /// cannot remove a directory while one of its files is still open).
+    fn release_capture(&self) -> io::Result<()> {
+        self.published
+            .lock()
+            .map_err(|_| invalid("graph capture poisoned"))?
+            .take();
+        Ok(())
     }
 }

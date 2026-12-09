@@ -114,7 +114,7 @@ export function CommandPalette() {
                     key={entity.entity_key}
                     value={`symbol ${entity.entity_key}`}
                     keywords={[deferred]}
-                    onSelect={() => run(() => navigate(symbolPath(entity.entity_key, deferred)))}
+                    onSelect={() => run(() => navigate(symbolPath(entity.entity_key, deferred, entity.kind)))}
                   >
                     <SymbolIcon kind={entity.kind} />
                     <span className="font-mono">{entity.name}</span>

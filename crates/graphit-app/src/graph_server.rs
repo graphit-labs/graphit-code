@@ -265,6 +265,7 @@ impl GraphServer {
             "graphit_ast_schema" => Operation::Schema,
             "graphit_ast_sample" => Operation::Sample,
             "graphit_ast_neighborhood" => Operation::Neighborhood,
+            "graphit_ast_reach" => Operation::Reach,
             _ => return failure("unknown graph tool"),
         };
         let mut arguments = call.arguments.unwrap_or_default();
@@ -303,6 +304,7 @@ impl GraphServer {
             match operation {
                 Operation::Query => body["query"] = Value::Object(arguments),
                 Operation::Neighborhood => body["neighborhood"] = Value::Object(arguments),
+                Operation::Reach => body["reach"] = Value::Object(arguments),
                 Operation::Schema | Operation::Sample if arguments.is_empty() => {}
                 _ => return failure("graph arguments invalid"),
             }
@@ -463,7 +465,8 @@ impl GraphServer {
             .route("/api/graphs/query", post(query))
             .route("/api/graphs/schema", post(schema))
             .route("/api/graphs/sample", post(sample))
-            .route("/api/graphs/neighborhood", post(neighborhood));
+            .route("/api/graphs/neighborhood", post(neighborhood))
+            .route("/api/graphs/reach", post(reach));
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let router = if self.0.project.is_some() {
             router
@@ -474,6 +477,7 @@ impl GraphServer {
                     "/api/graphs/project/neighborhood",
                     post(project_neighborhood),
                 )
+                .route("/api/graphs/project/reach", post(project_reach))
         } else {
             router
         };
@@ -716,6 +720,7 @@ pub(crate) enum Operation {
     Schema,
     Sample,
     Neighborhood,
+    Reach,
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -745,6 +750,8 @@ project_route!(project_schema, Schema);
 project_route!(project_sample, Sample);
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 project_route!(project_neighborhood, Neighborhood);
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+project_route!(project_reach, Reach);
 async fn imports(State(server): State<GraphServer>, headers: HeaderMap, body: Bytes) -> Response {
     server.read(headers, body, Operation::Imports).await
 }
@@ -763,6 +770,9 @@ async fn neighborhood(
     body: Bytes,
 ) -> Response {
     server.read(headers, body, Operation::Neighborhood).await
+}
+async fn reach(State(server): State<GraphServer>, headers: HeaderMap, body: Bytes) -> Response {
+    server.read(headers, body, Operation::Reach).await
 }
 
 #[derive(Deserialize)]
@@ -816,7 +826,7 @@ impl GraphKey {
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Direction {
+pub(crate) enum Direction {
     Outgoing,
     Incoming,
 }
@@ -942,6 +952,79 @@ pub(crate) struct NeighborhoodData {
     limit: usize,
     cursor: Option<Cursor>,
 }
+/// Callers, callees or impact: the nodes that reach an anchor, or that it reaches,
+/// within `depth` hops of the given relationships, nearest first.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReachData {
+    /// Narrows the key lookup to one table; without it every table is searched.
+    #[serde(default)]
+    pub(crate) anchor_label: Option<String>,
+    pub(crate) anchor_key: String,
+    pub(crate) relationships: Vec<String>,
+    pub(crate) direction: Direction,
+    #[serde(default = "one_hop")]
+    pub(crate) depth: u8,
+    pub(crate) limit: usize,
+    /// Node properties to return, when a node's table has them.
+    #[serde(default)]
+    pub(crate) properties: Vec<String>,
+}
+fn one_hop() -> u8 {
+    1
+}
+/// Hops a reach may follow, and relationships or properties it may name.
+const MAX_REACH_DEPTH: u8 = 8;
+const MAX_REACH_NAMES: usize = 32;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reach {
+    id: String,
+    version: String,
+    #[serde(default)]
+    anchor_label: Option<String>,
+    anchor_key: String,
+    relationships: Vec<String>,
+    direction: Direction,
+    #[serde(default = "one_hop")]
+    depth: u8,
+    limit: usize,
+    #[serde(default)]
+    properties: Vec<String>,
+}
+impl From<Reach> for ReachData {
+    fn from(value: Reach) -> Self {
+        Self {
+            anchor_label: value.anchor_label,
+            anchor_key: value.anchor_key,
+            relationships: value.relationships,
+            direction: value.direction,
+            depth: value.depth,
+            limit: value.limit,
+            properties: value.properties,
+        }
+    }
+}
+/// The input of a Neighborhood or Reach operation.
+#[derive(Clone)]
+pub(crate) enum Traversal {
+    Neighborhood(Box<NeighborhoodData>),
+    Reach(ReachData),
+}
+impl Traversal {
+    fn neighborhood(self) -> Result<NeighborhoodData, ReadFailure> {
+        match self {
+            Self::Neighborhood(input) => Ok(*input),
+            Self::Reach(_) => Err(ReadFailure::BadInput),
+        }
+    }
+    fn reach(self) -> Result<ReachData, ReadFailure> {
+        match self {
+            Self::Reach(input) => Ok(input),
+            Self::Neighborhood(_) => Err(ReadFailure::BadInput),
+        }
+    }
+}
 impl From<Neighborhood> for NeighborhoodData {
     fn from(value: Neighborhood) -> Self {
         Self {
@@ -969,6 +1052,17 @@ struct ProjectRequest {
     selection: ProjectSelection,
     query: Option<QueryData>,
     neighborhood: Option<NeighborhoodData>,
+    #[serde(default)]
+    reach: Option<ReachData>,
+}
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+impl ProjectRequest {
+    fn traversal(&mut self) -> Option<Traversal> {
+        self.neighborhood
+            .take()
+            .map(|input| Traversal::Neighborhood(Box::new(input)))
+            .or_else(|| self.reach.take().map(Traversal::Reach))
+    }
 }
 
 enum GraphView<'a, 'r> {
@@ -1044,6 +1138,32 @@ impl GraphView<'_, '_> {
                 let result = local_neighborhood(graph, request, limits);
                 original.check().map_err(ReadFailure::Query)?;
 
+                result
+            }
+        }
+    }
+    fn reach(
+        &self,
+        request: graphit_data::GraphReachRequest<'_>,
+    ) -> Result<graphit_data::GraphReach, ReadFailure> {
+        match self {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            Self::Remote(graph, original) => tokio::runtime::Handle::current()
+                .block_on(graph.reach(request, Arc::clone(original)))
+                .map_err(|error| {
+                    ReadFailure::Remote(Box::new(crate::remote_native_mount::ErrorKind::Graph(
+                        error,
+                    )))
+                }),
+            Self::Installed(graph, _) => {
+                let result = graph.reader()?.reach(request).map_err(native_graph_error);
+                graph.check_access()?;
+                result
+            }
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            Self::WebInstalled(graph, original) => {
+                let result = graph.reach(request).map_err(native_graph_error);
+                original.check().map_err(ReadFailure::Query)?;
                 result
             }
         }
@@ -1199,6 +1319,7 @@ impl IntoResponse for ReadFailure {
             Self::Query(error) => {
                 let status = match error.kind() {
                     io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
+                    io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
                     io::ErrorKind::NotConnected => StatusCode::SERVICE_UNAVAILABLE,
                     io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData => {
                         StatusCode::BAD_REQUEST
@@ -1318,22 +1439,34 @@ fn read(
     } else {
         None
     };
+    let reach = if matches!(operation, Operation::Reach) {
+        Some(serde_json::from_slice::<Reach>(body).map_err(|_| ReadFailure::BadInput)?)
+    } else {
+        None
+    };
     let query = if matches!(operation, Operation::Query) {
         Some(serde_json::from_slice::<Query>(body).map_err(|_| ReadFailure::BadInput)?)
     } else {
         None
     };
-    let selection = match (&neighborhood, &query) {
-        (Some(input), _) => Selection {
+    let selection = match (&neighborhood, &query, &reach) {
+        (Some(input), _, _) => Selection {
             id: input.id.clone(),
             version: input.version.clone(),
         },
-        (_, Some(input)) => Selection {
+        (_, Some(input), _) => Selection {
             id: input.id.clone(),
             version: input.version.clone(),
         },
-        (None, None) => serde_json::from_slice(body).map_err(|_| ReadFailure::BadInput)?,
+        (_, _, Some(input)) => Selection {
+            id: input.id.clone(),
+            version: input.version.clone(),
+        },
+        (None, None, None) => serde_json::from_slice(body).map_err(|_| ReadFailure::BadInput)?,
     };
+    let traversal = neighborhood
+        .map(|input| Traversal::Neighborhood(Box::new(input.into())))
+        .or_else(|| reach.map(|input| Traversal::Reach(input.into())));
     let projection = state.policy.registry.limits().projection();
     let id = ArtifactId::new(&selection.id, projection).map_err(|_| ReadFailure::BadInput)?;
     let version =
@@ -1354,9 +1487,7 @@ fn read(
                 query: input.query.clone(),
                 parameters: input.parameters.clone(),
             }),
-            neighborhood
-                .as_ref()
-                .map(|input| NeighborhoodData::from(input.clone())),
+            traversal.clone(),
             &request,
         );
         tracing::debug!(target: "graphit_app::graph_server::timing",
@@ -1398,7 +1529,7 @@ fn read(
         &imported_scope(state, &id, &version)?,
         operation,
         query,
-        neighborhood.map(Into::into),
+        traversal,
         state.policy.native_install.graph,
     )?;
     request
@@ -1419,7 +1550,8 @@ fn read_project(
     deadline: Instant,
 ) -> Result<Vec<u8>, ReadFailure> {
     let resolve_started = Instant::now();
-    let input = parse_project(body, operation)?;
+    let mut input = parse_project(body, operation)?;
+    let traversal = input.traversal();
     let access = state.project.as_ref().ok_or(ReadFailure::Context)?;
     let request = RequestContext::new(state.policy.content, cancel, deadline)
         .map_err(|_| ReadFailure::Context)?;
@@ -1452,7 +1584,7 @@ fn read_project(
                 capture,
                 operation,
                 input.query,
-                input.neighborhood,
+                traversal,
             )
         },
     )
@@ -1466,7 +1598,7 @@ fn render_project_capture(
     capture: &crate::project_graph::PreparedRead,
     operation: Operation,
     query: Option<QueryData>,
-    neighborhood: Option<NeighborhoodData>,
+    traversal: Option<Traversal>,
 ) -> Result<Vec<u8>, ReadFailure> {
     let access = state.project.as_ref().ok_or(ReadFailure::Context)?;
     let open_started = Instant::now();
@@ -1481,55 +1613,57 @@ fn render_project_capture(
         succeeded = fence.is_ok());
     let _fence = fence.map_err(ReadFailure::Project)?;
     if let Some(index) = capture.live_index() {
-        let (sample_limits, neighborhood_limits) =
-            if matches!(operation, Operation::Sample | Operation::Neighborhood) {
-                let config = crate::ast_profile_loader::project_config(
-                    &state.policy.installation,
-                    paths,
-                    &access.config,
-                    capture.original(),
+        let (sample_limits, neighborhood_limits) = if matches!(
+            operation,
+            Operation::Sample | Operation::Neighborhood | Operation::Reach
+        ) {
+            let config = crate::ast_profile_loader::project_config(
+                &state.policy.installation,
+                paths,
+                &access.config,
+                capture.original(),
+            )
+            .map_err(|error| {
+                ReadFailure::Project(crate::project_graph::ReadError::Operation(error))
+            })?;
+            let limits = graphit_data::LocalGraphPolicy::resolve(&config, capture.original())
+                .map_err(|error| ReadFailure::Query(io::Error::other(error)))?
+                .limits();
+            let sample = if matches!(operation, Operation::Sample) {
+                Some(
+                    GraphSampleLimits::new(
+                        300.min(state.policy.graph_query.max_rows),
+                        1000.min(state.policy.graph_query.max_rows),
+                        2300,
+                        state.policy.content.max_scalar_bytes,
+                        limits.query_decoded_rows,
+                        limits.max_pages,
+                        256.min(limits.query_decoded_rows),
+                    )
+                    .map_err(|error| ReadFailure::Query(io::Error::other(error)))?,
                 )
-                .map_err(|error| {
-                    ReadFailure::Project(crate::project_graph::ReadError::Operation(error))
-                })?;
-                let limits = graphit_data::LocalGraphPolicy::resolve(&config, capture.original())
-                    .map_err(|error| ReadFailure::Query(io::Error::other(error)))?
-                    .limits();
-                let sample = if matches!(operation, Operation::Sample) {
-                    Some(
-                        GraphSampleLimits::new(
-                            300.min(state.policy.graph_query.max_rows),
-                            1000.min(state.policy.graph_query.max_rows),
-                            2300,
-                            state.policy.content.max_scalar_bytes,
-                            limits.query_decoded_rows,
-                            limits.max_pages,
-                            256.min(limits.query_decoded_rows),
-                        )
-                        .map_err(|error| ReadFailure::Query(io::Error::other(error)))?,
-                    )
-                } else {
-                    None
-                };
-                let neighborhood = if matches!(operation, Operation::Neighborhood) {
-                    Some(
-                        GraphNeighborhoodLimits::new(
-                            state.policy.content.max_scalar_bytes,
-                            limits.max_columns,
-                            limits.query_decoded_rows,
-                            limits.query_decoded_rows,
-                            limits.max_pages,
-                            256.min(limits.query_decoded_rows),
-                        )
-                        .map_err(native_graph_error)?,
-                    )
-                } else {
-                    None
-                };
-                (sample, neighborhood)
             } else {
-                (None, None)
+                None
             };
+            let neighborhood = if matches!(operation, Operation::Neighborhood | Operation::Reach) {
+                Some(
+                    GraphNeighborhoodLimits::new(
+                        state.policy.content.max_scalar_bytes,
+                        limits.max_columns,
+                        limits.query_decoded_rows,
+                        limits.query_decoded_rows,
+                        limits.max_pages,
+                        256.min(limits.query_decoded_rows),
+                    )
+                    .map_err(native_graph_error)?,
+                )
+            } else {
+                None
+            };
+            (sample, neighborhood)
+        } else {
+            (None, None)
+        };
 
         let project = capture.project();
         let graphit_core::artifact_store::StoreOwner::Project { project_id } =
@@ -1548,7 +1682,7 @@ fn render_project_capture(
             &scope,
             operation,
             query,
-            neighborhood,
+            traversal,
             state.policy.graph_query,
             sample_limits,
             neighborhood_limits,
@@ -1568,10 +1702,11 @@ fn render_project_capture(
 fn parse_project(body: &[u8], operation: Operation) -> Result<ProjectRequest, ReadFailure> {
     let input: ProjectRequest = serde_json::from_slice(body).map_err(|_| ReadFailure::BadInput)?;
     if !matches!(
-        (&operation, &input.query, &input.neighborhood),
-        (Operation::Query, Some(_), None)
-            | (Operation::Neighborhood, None, Some(_))
-            | (Operation::Schema | Operation::Sample, None, None)
+        (&operation, &input.query, &input.neighborhood, &input.reach),
+        (Operation::Query, Some(_), None, None)
+            | (Operation::Neighborhood, None, Some(_), None)
+            | (Operation::Reach, None, None, Some(_))
+            | (Operation::Schema | Operation::Sample, None, None, None)
     ) {
         return Err(ReadFailure::BadInput);
     }
@@ -1624,7 +1759,7 @@ fn render_operation(
     scope: &NeighborhoodScope,
     operation: Operation,
     query: Option<QueryData>,
-    neighborhood: Option<NeighborhoodData>,
+    traversal: Option<Traversal>,
     policy: graphit_data::LocalGraphPolicy,
 ) -> Result<Vec<u8>, ReadFailure> {
     let limits = policy.limits();
@@ -1665,8 +1800,15 @@ fn render_operation(
                 state.policy.content.max_output_bytes,
             )?
         }
+        Operation::Reach => {
+            let input = traversal.ok_or(ReadFailure::BadInput)?.reach()?;
+            let relationships = reach_names(&input.relationships)?;
+            let properties = reach_names(&input.properties)?;
+            let reach = graph.reach(reach_request(&input, &relationships, &properties)?)?;
+            encode(&reach_wire(&reach), state.policy.content.max_output_bytes)?
+        }
         Operation::Neighborhood => {
-            let input = neighborhood.ok_or(ReadFailure::BadInput)?;
+            let input = traversal.ok_or(ReadFailure::BadInput)?.neighborhood()?;
             if input.limit == 0 || input.limit > 1000 {
                 return Err(ReadFailure::BadInput);
             }
@@ -1714,15 +1856,56 @@ fn native_graph_error(error: graphit_data::DataReadError) -> ReadFailure {
         | E::UnknownNodeLabel
         | E::UnknownRelationship
         | E::UnavailableRelationshipEndpoint
-        | E::InvalidAnchorKey
-        | E::AnchorNotFound => {
+        | E::InvalidAnchorKey => {
             ReadFailure::Query(io::Error::new(io::ErrorKind::InvalidInput, error))
         }
+        E::AnchorNotFound => ReadFailure::Query(io::Error::new(io::ErrorKind::NotFound, error)),
         _ => ReadFailure::Imported(ImportedGraphError::Graph(error)),
     }
 }
 fn anchor_key(anchor: &GraphKey) -> Result<GraphAnchorKey<'_>, ReadFailure> {
     anchor.native().map_err(ReadFailure::Query)
+}
+fn reach_names(names: &[String]) -> Result<Vec<&str>, ReadFailure> {
+    if names.len() > MAX_REACH_NAMES
+        || names
+            .iter()
+            .any(|name| name.is_empty() || name.len() > 256 || name.contains('\0'))
+    {
+        return Err(ReadFailure::BadInput);
+    }
+    Ok(names.iter().map(String::as_str).collect())
+}
+fn reach_request<'a>(
+    input: &'a ReachData,
+    relationships: &'a [&'a str],
+    properties: &'a [&'a str],
+) -> Result<graphit_data::GraphReachRequest<'a>, ReadFailure> {
+    if input.anchor_key.is_empty()
+        || input.anchor_key.len() > 512
+        || input.anchor_key.contains('\0')
+        || input
+            .anchor_label
+            .as_deref()
+            .is_some_and(|label| label.is_empty() || label.len() > 256 || label.contains('\0'))
+        || relationships.is_empty()
+        || !(1..=MAX_REACH_DEPTH).contains(&input.depth)
+        || !(1..=1000).contains(&input.limit)
+    {
+        return Err(ReadFailure::BadInput);
+    }
+    Ok(graphit_data::GraphReachRequest {
+        anchor_label: input.anchor_label.as_deref(),
+        anchor_key: &input.anchor_key,
+        relationships,
+        direction: match input.direction {
+            Direction::Outgoing => GraphDirection::Outgoing,
+            Direction::Incoming => GraphDirection::Incoming,
+        },
+        depth: input.depth,
+        limit: input.limit,
+        properties,
+    })
 }
 fn neighborhood_request<'a>(
     input: &'a NeighborhoodData,
@@ -1917,6 +2100,47 @@ fn sample_wire(sample: &graphit_data::GraphSample) -> Sample<'_> {
                 uid: e.uid(),
             })
             .collect(),
+    }
+}
+#[derive(Serialize)]
+struct ReachWire<'a> {
+    anchor: ReachNodeWire<'a>,
+    nodes: Vec<ReachNodeWire<'a>>,
+    truncated: bool,
+    related: bool,
+}
+/// A reached node; its properties by name, integers as JSON numbers.
+#[derive(Serialize)]
+struct ReachNodeWire<'a> {
+    label: &'a str,
+    distance: u8,
+    properties: BTreeMap<&'a str, serde_json::Value>,
+}
+fn reach_node(node: &graphit_data::GraphReachNode) -> ReachNodeWire<'_> {
+    ReachNodeWire {
+        label: &node.label,
+        distance: node.distance,
+        properties: node
+            .properties
+            .iter()
+            .map(|property| {
+                let value = match property.value() {
+                    GraphPropertyValueRef::String(value) => serde_json::Value::from(value),
+                    GraphPropertyValueRef::Int64(value) => serde_json::Value::from(value),
+                    GraphPropertyValueRef::Bool(value) => serde_json::Value::from(value),
+                    GraphPropertyValueRef::Null => serde_json::Value::Null,
+                };
+                (property.name(), value)
+            })
+            .collect(),
+    }
+}
+fn reach_wire(reach: &graphit_data::GraphReach) -> ReachWire<'_> {
+    ReachWire {
+        anchor: reach_node(&reach.anchor),
+        nodes: reach.nodes.iter().map(reach_node).collect(),
+        truncated: reach.truncated,
+        related: reach.related,
     }
 }
 #[derive(Serialize)]

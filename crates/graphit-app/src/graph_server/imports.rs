@@ -29,6 +29,8 @@ struct Request {
     source: Source,
     query: Option<QueryData>,
     neighborhood: Option<NeighborhoodData>,
+    #[serde(default)]
+    reach: Option<ReachData>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,19 +139,24 @@ impl GraphServer {
             }
             return encode(&result, state.policy.content.max_output_bytes);
         }
-        let (selection, query, neighborhood, source) = match operation {
+        let (selection, query, traversal, source) = match operation {
             BrowserOperation::Imported(op) => {
                 let input: Request =
                     serde_json::from_slice(&body).map_err(|_| ReadFailure::BadInput)?;
                 if !matches!(
-                    (&op, &input.query, &input.neighborhood),
-                    (Operation::Query, Some(_), None)
-                        | (Operation::Neighborhood, None, Some(_))
-                        | (Operation::Schema | Operation::Sample, None, None)
+                    (&op, &input.query, &input.neighborhood, &input.reach),
+                    (Operation::Query, Some(_), None, None)
+                        | (Operation::Neighborhood, None, Some(_), None)
+                        | (Operation::Reach, None, None, Some(_))
+                        | (Operation::Schema | Operation::Sample, None, None, None)
                 ) {
                     return Err(ReadFailure::BadInput);
                 }
-                (input.source, input.query, input.neighborhood, None)
+                let traversal = input
+                    .neighborhood
+                    .map(|input| Traversal::Neighborhood(Box::new(input)))
+                    .or(input.reach.map(Traversal::Reach));
+                (input.source, input.query, traversal, None)
             }
             BrowserOperation::ImportedSource => {
                 let input: SourceRequest =
@@ -173,7 +180,7 @@ impl GraphServer {
             selection.published.as_ref(),
             operation,
             query.clone(),
-            neighborhood.clone(),
+            traversal.clone(),
             source.as_ref(),
         )
         .await?
@@ -236,7 +243,7 @@ impl GraphServer {
                             &scope,
                             op,
                             query,
-                            neighborhood,
+                            traversal,
                             owner.policy.native_install.graph,
                         )
                         .map(JobOutput::Graph)

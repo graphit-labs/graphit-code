@@ -71,6 +71,7 @@ Graphit's own installation directory), never an agent's home configuration such 
 | `ast query <cypher> [--param NAME=JSON] [--param-string NAME=TEXT]` | read-only Cypher |
 | `ast schema [--sample]` | labels and relationships, optionally with example rows |
 | `ast neighborhood <key> --label L [--relationship R] [--direction outgoing\|incoming] [--limit N] [--cursor C]` | an entity's neighbours |
+| `ast reach <key> [--label L] [--direction incoming\|outgoing] [--depth N] [--relationship R]... [--limit N]` | callers, callees or impact, nearest first |
 | `ast source --path P\|--entity E [--start A] [--end B] [--pattern P]` | read source |
 | `ast export --output F [--project-dir D \| --context ID@VERSION]` | package a code graph |
 | `index status` | indexing state, and the embedding space with each module's `embedded` of `total` |

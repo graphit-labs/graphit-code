@@ -496,14 +496,16 @@ impl std::fmt::Display for PublicationDeliveryFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The command already printed the outcome; the error names the cause in one line:
         // the service's message and the innermost step failure it reported.
+        // The service's code leads, so scripts can still match it.
         let body = self.result.structured_content.as_ref();
-        let message = body
-            .and_then(|body| {
-                body.get("message")
-                    .or_else(|| body.get("error")?.get("message"))
-            })
-            .and_then(serde_json::Value::as_str);
-        match (message, body.and_then(step_failure)) {
+        let field = |name: &str| {
+            body.and_then(|body| body.get(name).or_else(|| body.get("error")?.get(name)))
+                .and_then(serde_json::Value::as_str)
+        };
+        if let Some(code) = field("code") {
+            write!(f, "{code}: ")?;
+        }
+        match (field("message"), body.and_then(step_failure)) {
             (Some(message), Some(failure)) => write!(f, "{message}: {failure}")?,
             (Some(message), None) => f.write_str(message)?,
             (None, Some(failure)) => f.write_str(failure)?,
@@ -568,11 +570,12 @@ mod tests {
         }}));
         assert_eq!(
             nested.to_string(),
-            "file installation failed: .claude/agents/graphit-scout.md was edited or not written \
-             by Graphit"
+            "file_installation_failed: file installation failed: .claude/agents/graphit-scout.md \
+             was edited or not written by Graphit"
         );
-        let message = failure(serde_json::json!({"message":"unknown provider"}));
-        assert_eq!(message.to_string(), "unknown provider");
+        let message =
+            failure(serde_json::json!({"code":"unknown_provider","message":"unknown provider"}));
+        assert_eq!(message.to_string(), "unknown_provider: unknown provider");
         // An outcome with nothing to name keeps the full result.
         let opaque = failure(serde_json::json!({"status":"uncertain"}));
         assert!(

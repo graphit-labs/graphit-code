@@ -205,15 +205,17 @@ async fn first_sync_reports_unowned_skill_destination_and_preserves_user_files()
             .failure
             .as_deref()
             .expect("foreign destination refused");
-        let (relative, _) = failure
-            .strip_prefix("skill task publication at ")
-            .and_then(|detail| detail.split_once(" failed: "))
+        // The refusal names the foreign destination and what to do about it.
+        let relative = failure
+            .strip_prefix("skill task: ")
+            .and_then(|detail| detail.split_once(" was edited or not written by "))
+            .map(|(relative, _)| relative)
             .unwrap_or_else(|| panic!("unexpected publication failure: {failure}"));
         assert_eq!(
             std::path::Path::new(relative),
             std::path::Path::new(".agents").join("skills").join(&name),
         );
-        assert!(failure.contains("Conflict: AlreadyExists"));
+        assert!(failure.ends_with("move or delete it and run the command again"));
         assert_eq!(result.roles.len(), 1);
         assert!(result.roles[0].definition_configured);
         assert_eq!(result.skills.len(), 1);

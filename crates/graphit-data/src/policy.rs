@@ -6,7 +6,7 @@ use graphit_core::{
 use std::io;
 
 /// Bounds on graph metadata inputs and individual query decoding.
-#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(default = "default_limits", deny_unknown_fields)]
 pub struct LocalGraphLimits {
     pub manifest_bytes: usize,
@@ -54,7 +54,7 @@ fn default_limits() -> LocalGraphLimits {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalGraphPolicy(pub(crate) LocalGraphLimits);
 impl LocalGraphPolicy {
     /// Captured configuration key for an optional object of input limits.

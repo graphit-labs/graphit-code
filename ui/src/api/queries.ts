@@ -285,11 +285,11 @@ export function useAstSearch(query: string, settings: SearchSettings) {
 }
 
 /** One symbol by its entity key: the direct link to a symbol. */
-export function useSymbol(entityKey: string | undefined) {
+export function useSymbol(entityKey: string | undefined, kind?: string) {
   const selection = useGraphSelection()
   return useQuery({
-    queryKey: ['ast', 'symbol', selection, entityKey],
-    queryFn: ({ signal }) => post('/api/ast/symbol', { selection, entity_key: entityKey }, s.symbol, signal),
+    queryKey: ['ast', 'symbol', selection, entityKey, kind],
+    queryFn: ({ signal }) => post('/api/ast/symbol', { selection, entity_key: entityKey, kind }, s.symbol, signal),
     enabled: !!selection && !!entityKey,
     select: (data) => data.entity,
   })
@@ -305,11 +305,11 @@ export function useAstSource(entity: { path: string } | undefined) {
 }
 
 /** What reaches the symbol (incoming) or what it reaches (outgoing) within `depth` hops. */
-export function useReach(entityKey: string | undefined, direction: 'incoming' | 'outgoing', depth: number) {
+export function useReach(entityKey: string | undefined, kind: string | undefined, direction: 'incoming' | 'outgoing', depth: number) {
   const selection = useGraphSelection()
   return useQuery({
-    queryKey: ['ast', 'impact', selection, entityKey, direction, depth],
-    queryFn: ({ signal }) => post('/api/ast/impact', { selection, entity_key: entityKey, direction, depth }, s.impact, signal),
+    queryKey: ['ast', 'impact', selection, entityKey, kind, direction, depth],
+    queryFn: ({ signal }) => post('/api/ast/impact', { selection, entity_key: entityKey, kind, direction, depth }, s.impact, signal),
     enabled: !!selection && !!entityKey,
   })
 }

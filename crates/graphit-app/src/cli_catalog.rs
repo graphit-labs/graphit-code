@@ -914,6 +914,8 @@ pub enum AstCommand {
     Source(AstSource),
     /// List graph neighbours of one entity.
     Neighborhood(AstNeighborhood),
+    /// Callers, callees or impact of one entity, nearest first.
+    Reach(AstReach),
 }
 #[derive(Args, Serialize)]
 pub struct AstSearch {
@@ -1013,6 +1015,33 @@ pub struct AstNeighborhood {
     #[serde(flatten)]
     pub project: Project,
 }
+#[derive(Args, Serialize)]
+pub struct AstReach {
+    /// Entity key.
+    pub key: String,
+    /// The entity's label; narrows the lookup.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// incoming (default): what reaches it; outgoing: what it reaches.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direction: Option<Direction>,
+    /// Hops to follow, 1 to 8 (default 1).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u8>,
+    /// Relationship to follow (default CALLS and REFERENCES); repeat for each.
+    #[arg(long = "relationship")]
+    #[serde(rename = "relationships", skip_serializing_if = "Vec::is_empty")]
+    pub relationships: Vec<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
 impl AstCommand {
     pub fn call(&self) -> io::Result<Call> {
         match self {
@@ -1037,6 +1066,7 @@ impl AstCommand {
             Self::Schema(input) => Call::catalog("ast_schema", input),
             Self::Source(input) => Call::catalog("ast_source", input),
             Self::Neighborhood(input) => Call::catalog("ast_neighborhood", input),
+            Self::Reach(input) => Call::catalog("ast_reach", input),
         }
     }
 }

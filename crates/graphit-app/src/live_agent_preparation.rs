@@ -370,6 +370,7 @@ impl CapturedHubText {
                 "graphit_ast_schema",
                 "graphit_ast_query",
                 "graphit_ast_search",
+                "graphit_ast_reach",
             ]
         } else {
             &[]

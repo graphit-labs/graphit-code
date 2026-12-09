@@ -79,9 +79,9 @@ const DEPTHS = [1, 2, 3] as const
 function Relations({ entity, query }: { entity: SymbolEntity; query: string }) {
   const { t } = useTranslation()
   const [depth, setDepth] = useState<number>(2)
-  const callers = useReach(entity.entity_key, 'incoming', 1)
-  const callees = useReach(entity.entity_key, 'outgoing', 1)
-  const impact = useReach(entity.entity_key, 'incoming', depth)
+  const callers = useReach(entity.entity_key, entity.kind, 'incoming', 1)
+  const callees = useReach(entity.entity_key, entity.kind, 'outgoing', 1)
+  const impact = useReach(entity.entity_key, entity.kind, 'incoming', depth)
   // Projects whose languages produce no call graph say so once instead of three empty lists.
   if (callers.data?.status === 'no_relations') {
     return (
@@ -166,7 +166,7 @@ function RelationList({
         <ul className="max-h-72 overflow-y-auto py-1 scrollbar-thin" aria-busy={state.isFetching}>
           {items.map((item) => (
             <li key={item.entity_key}>
-              <Link to={symbolPath(item.entity_key, query)} className="block px-3 py-1.5 hover:bg-surface-2 focus-visible:-outline-offset-2 pointer-coarse:py-2.5">
+              <Link to={symbolPath(item.entity_key, query, item.kind)} className="block px-3 py-1.5 hover:bg-surface-2 focus-visible:-outline-offset-2 pointer-coarse:py-2.5">
                 <span className="flex min-w-0 items-center gap-2">
                   <SymbolIcon kind={item.kind} className="size-3.5 shrink-0 text-fg-subtle" />
                   <span className="min-w-0 flex-1 truncate font-mono text-sm font-medium">{item.name}</span>

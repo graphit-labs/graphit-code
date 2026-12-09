@@ -704,13 +704,17 @@ async fn project_hook_compiled_cli_real_writer_mandatory_and_role_factory_v3()
             assert!(result.stderr.is_empty());
             let text = String::from_utf8(result.stdout)?;
             let args = shlex::split(hook).unwrap();
-            let context = args.windows(2).any(|args| {
-                args[0] == "--event"
-                    && matches!(args[1].as_str(), "SessionStart" | "UserPromptSubmit")
-            });
-            if context {
+            let event = args
+                .windows(2)
+                .find(|args| args[0] == "--event")
+                .map(|args| args[1].as_str());
+            // Session start carries the bootstrap; each later prompt a short reminder of it.
+            if event == Some("SessionStart") {
                 assert!(text.contains("MANDATORY-3180 literal {{ untrusted }}"));
                 assert!(text.contains("PROJECT"));
+            } else if event == Some("UserPromptSubmit") {
+                assert!(text.contains("rules from session start still apply"));
+                assert!(!text.contains("MANDATORY-3180"));
             } else {
                 assert!(text.is_empty());
             }

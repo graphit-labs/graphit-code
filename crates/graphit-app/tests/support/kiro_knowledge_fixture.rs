@@ -117,6 +117,7 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
             "graphit_ast_query",
             "graphit_ast_schema",
             "graphit_ast_source",
+            "graphit_ast_reach",
         ]);
     }
     expected.extend([

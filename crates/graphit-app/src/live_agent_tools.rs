@@ -650,11 +650,11 @@ mod tests {
         let base = catalog();
         let complete = potential_catalog();
         assert_eq!(base.len(), 7);
-        assert_eq!(complete.len(), 11);
+        assert_eq!(complete.len(), 12);
         let names = |tools: &[Tool]| tools.iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
         let complete_names = names(&complete);
         assert!(catalog_from_names(complete_names.iter().rev().map(String::as_str)).is_some());
-        assert!(catalog_from_names(complete_names.iter().take(10).map(String::as_str)).is_none());
+        assert!(catalog_from_names(complete_names.iter().take(11).map(String::as_str)).is_none());
         let mut duplicate = names(&base);
         duplicate[3] = duplicate[0].clone();
         assert!(catalog_from_names(duplicate.iter().map(String::as_str)).is_none());

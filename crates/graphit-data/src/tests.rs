@@ -1531,3 +1531,279 @@ fn generated_local_manifest_has_no_imported_corpus_quota_and_keeps_structural_va
         Err(DataReadError::InvalidManifest("CSR shard bounds"))
     ));
 }
+
+pub(crate) fn reach_request<'a>(
+    label: Option<&'a str>,
+    key: &'a str,
+    relationships: &'a [&'a str],
+    direction: GraphDirection,
+    depth: u8,
+    limit: usize,
+) -> GraphReachRequest<'a> {
+    GraphReachRequest {
+        anchor_label: label,
+        anchor_key: key,
+        relationships,
+        direction,
+        depth,
+        limit,
+        properties: &["name", "path", "missing"],
+    }
+}
+pub(crate) fn reached(reach: &GraphReach) -> Vec<(String, u8, String)> {
+    reach
+        .nodes
+        .iter()
+        .map(|node| {
+            // Files are named by path, functions by name.
+            let text = ["path", "name"]
+                .iter()
+                .find_map(|wanted| {
+                    node.properties.iter().find_map(|property| {
+                        match (property.name(), property.value()) {
+                            (name, GraphPropertyValueRef::String(value)) if name == *wanted => {
+                                Some(value.to_owned())
+                            }
+                            _ => None,
+                        }
+                    })
+                })
+                .unwrap_or_default();
+            (node.label.clone(), node.distance, text)
+        })
+        .collect()
+}
+
+#[test]
+fn reach_follows_chosen_relationships_nearest_first_once_per_node() {
+    let dir = fixture();
+    let graph = capture(dir.path(), context(), policy()).unwrap();
+    // a.rs contains f0 twice, f2 and f1: each function once, by table row.
+    let callees = graph
+        .reach(reach_request(
+            Some("File"),
+            "a.rs",
+            &["CONTAINS"],
+            GraphDirection::Outgoing,
+            1,
+            10,
+        ))
+        .unwrap();
+    assert_eq!(
+        reached(&callees),
+        [
+            ("Function".into(), 1, "alpha".into()),
+            ("Function".into(), 1, "beta".into()),
+            ("Function".into(), 1, "gamma".into()),
+        ]
+    );
+    assert_eq!(callees.anchor.label, "File");
+    assert_eq!(callees.anchor.distance, 0);
+    assert!(!callees.truncated);
+    assert!(callees.related);
+    let unrelated = graph
+        .reach(reach_request(
+            Some("File"),
+            "a.rs",
+            &["IMPORTS"],
+            GraphDirection::Outgoing,
+            1,
+            10,
+        ))
+        .unwrap();
+    assert!(unrelated.nodes.is_empty() && !unrelated.related);
+    // What reaches f1: f2 calls it and a.rs contains it; a.rs also contains f2, but
+    // each node keeps its shortest distance. Ties are ordered by table, then row.
+    let impact = graph
+        .reach(reach_request(
+            None,
+            "f1",
+            &["CALLS", "CONTAINS"],
+            GraphDirection::Incoming,
+            3,
+            10,
+        ))
+        .unwrap();
+    assert_eq!(
+        reached(&impact),
+        [
+            ("File".into(), 1, "a.rs".into()),
+            ("Function".into(), 1, "gamma".into()),
+        ]
+    );
+    let callers = graph
+        .reach(reach_request(
+            Some("Function"),
+            "f1",
+            &["CALLS"],
+            GraphDirection::Incoming,
+            3,
+            10,
+        ))
+        .unwrap();
+    assert_eq!(reached(&callers), [("Function".into(), 1, "gamma".into())]);
+    let limited = graph
+        .reach(reach_request(
+            None,
+            "f1",
+            &["CALLS", "CONTAINS"],
+            GraphDirection::Incoming,
+            3,
+            1,
+        ))
+        .unwrap();
+    assert_eq!(limited.nodes.len(), 1);
+    assert!(limited.truncated);
+    // f0 calls only itself, and the anchor is never its own result.
+    let recursive = graph
+        .reach(reach_request(
+            Some("Function"),
+            "f0",
+            &["CALLS"],
+            GraphDirection::Incoming,
+            2,
+            10,
+        ))
+        .unwrap();
+    assert!(recursive.nodes.is_empty());
+    assert!(
+        recursive
+            .anchor
+            .properties
+            .iter()
+            .all(|property| property.name() != "missing")
+    );
+}
+
+#[test]
+fn reach_keeps_sharded_row_bases_and_fails_closed() {
+    let dir = shard_fixture();
+    let graph = capture(dir.path(), context(), policy()).unwrap();
+    let contained = graph
+        .reach(reach_request(
+            Some("File"),
+            "a.rs",
+            &["CONTAINS"],
+            GraphDirection::Outgoing,
+            1,
+            10,
+        ))
+        .unwrap();
+    assert_eq!(
+        reached(&contained),
+        [
+            ("Function".into(), 1, "alpha".into()),
+            ("Function".into(), 1, "beta".into()),
+            ("Function".into(), 1, "gamma".into()),
+        ]
+    );
+    let alone = graph
+        .reach(reach_request(
+            None,
+            "f3",
+            &["CALLS"],
+            GraphDirection::Incoming,
+            1,
+            10,
+        ))
+        .unwrap();
+    assert!(alone.nodes.is_empty());
+    assert_eq!(alone.anchor.label, "Function");
+    for (request, expected) in [
+        (
+            reach_request(
+                Some("Nope"),
+                "f1",
+                &["CALLS"],
+                GraphDirection::Incoming,
+                1,
+                10,
+            ),
+            "UnknownNodeLabel",
+        ),
+        (
+            reach_request(None, "absent", &["CALLS"], GraphDirection::Incoming, 1, 10),
+            "AnchorNotFound",
+        ),
+        (
+            reach_request(
+                Some("File"),
+                "f1",
+                &["CALLS"],
+                GraphDirection::Incoming,
+                1,
+                10,
+            ),
+            "AnchorNotFound",
+        ),
+        (
+            reach_request(None, "f1", &["CALLS"], GraphDirection::Incoming, 0, 10),
+            "InvalidNeighborhoodRequest",
+        ),
+        (
+            reach_request(None, "f1", &[], GraphDirection::Incoming, 1, 10),
+            "InvalidNeighborhoodRequest",
+        ),
+    ] {
+        assert_eq!(format!("{:?}", error(graph.reach(request))), expected);
+    }
+}
+
+#[test]
+fn carried_captures_reuse_unchanged_files_and_reread_rewritten_ones() {
+    use std::sync::atomic::Ordering;
+    fn touch(dir: &Path, at: std::time::SystemTime) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                touch(&path, at);
+            } else {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(at)
+                    .unwrap();
+            }
+        }
+    }
+    let dir = shard_fixture();
+    fs::write(dir.path().join("schema.cypher"), b"producer schema").unwrap();
+    let generated = || LocalGraphPolicy::new(policy()).unwrap();
+    let request = || {
+        reach_request(
+            None,
+            "f1",
+            &["CALLS", "CONTAINS"],
+            GraphDirection::Incoming,
+            3,
+            10,
+        )
+    };
+    let plain =
+        CapturedLocalGraph::capture_generated_metadata(dir.path(), context(), generated()).unwrap();
+    let expected = reached(&plain.reach(request()).unwrap());
+    let carry = Arc::new(CaptureCarry::default());
+    let revision = || {
+        let graph = CapturedLocalGraph::capture_generated_carrying(
+            dir.path(),
+            context(),
+            generated(),
+            &carry,
+        )
+        .unwrap();
+        assert_eq!(reached(&graph.reach(request()).unwrap()), expected);
+        carry.reused.load(Ordering::Relaxed)
+    };
+    let first = revision();
+    // The next revision takes every footer and CSR it already read from the carry.
+    let second = revision();
+    assert!(second > first, "{first} {second}");
+    // A file rewritten under the same path is another file: read again, never reused.
+    touch(
+        dir.path(),
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1),
+    );
+    assert_eq!(revision(), second);
+    assert!(revision() > second);
+}

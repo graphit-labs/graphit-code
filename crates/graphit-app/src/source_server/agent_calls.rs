@@ -237,6 +237,10 @@ impl SourceServer {
                     json!({"source": ast_source, "neighborhood": out}),
                 )
             }
+            catalog::AST_REACH => ast(
+                Ast::Imported(crate::graph_server::Operation::Reach),
+                json!({"source": ast_source, "reach": catalog::reach_input(&mut args)}),
+            ),
             catalog::KNOWLEDGE_SEARCH => {
                 move_key(&mut args, &mut out, "query", "query");
                 out.insert(
@@ -390,6 +394,11 @@ impl SourceServer {
                 selected.flat(&mut out, true).map_err(Ok)?;
                 legacy(self.legacy("graphit_ast_neighborhood", out, context).await)
                     .map(map_complete(opaque))
+            }
+            catalog::AST_REACH => {
+                out.extend(catalog::reach_input(&mut args));
+                selected.flat(&mut out, true).map_err(Ok)?;
+                legacy(self.legacy("graphit_ast_reach", out, context).await)
             }
             catalog::KNOWLEDGE_SEARCH => {
                 let mut search = Args::new();

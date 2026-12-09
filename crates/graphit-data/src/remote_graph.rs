@@ -2,6 +2,7 @@
 //! Object metadata and generation identify data; the caller owns authorization.
 mod neighborhood;
 mod parquet_reader;
+mod reach;
 use crate::{
     DataReadError, EdgeId, GraphEdgeSummary, GraphNodeSummary, GraphProperty, GraphSample,
     GraphSampleLimits, LocalGraphPolicy, NodeId, PrimaryKey, admit_node, bounded,
@@ -100,11 +101,18 @@ struct Member {
 }
 /// Owns only immutable manifest/metadata and SDK store handles, not a request.
 pub struct RemoteIcebugGraph {
-    manifest: Manifest,
+    manifest: Arc<Manifest>,
     nodes: Vec<Table>,
     members: Vec<Member>,
     reverse_members: Vec<Member>,
     policy: LocalGraphPolicy,
+    pin: Arc<RemoteGraphPin>,
+}
+/// What every copy of one opened graph shares, whichever store each reads through:
+/// its identity, and the adjacency built for reach.
+#[derive(Default)]
+pub struct RemoteGraphPin {
+    reach_cache: crate::reach::ReachCache,
 }
 /// An immutable object metadata pin; callers supply the live request on every read.
 pub struct RemoteGraphFile(Arc<Object>);
@@ -285,12 +293,55 @@ impl RemoteIcebugGraph {
         }
         original.check()?;
         Ok(Self {
-            manifest,
+            manifest: Arc::new(manifest),
             nodes,
             members,
             reverse_members,
             policy,
+            pin: Arc::default(),
         })
+    }
+    /// This graph read through `store`, for example one holding fresh credentials
+    /// for the same release. The manifest, Parquet metadata and object versions are
+    /// shared, not read again, and every read still requires the pinned version.
+    pub fn with_store(&self, store: Arc<dyn ObjectStore>) -> Self {
+        let mut objects = std::collections::HashMap::new();
+        let mut members = |members: &[Member]| {
+            members
+                .iter()
+                .map(|member| Member {
+                    from: member.from,
+                    to: member.to,
+                    relationship: member.relationship.clone(),
+                    indices_path: member.indices_path.clone(),
+                    indptr_path: member.indptr_path.clone(),
+                    indices: member.indices.with_store(&store, &mut objects),
+                    indptr: member.indptr.with_store(&store, &mut objects),
+                    source_row_base: member.source_row_base,
+                    source_rows: member.source_rows,
+                    target_row_base: member.target_row_base,
+                    target_rows: member.target_rows,
+                })
+                .collect::<Vec<_>>()
+        };
+        let forward = members(&self.members);
+        let reverse = members(&self.reverse_members);
+        Self {
+            manifest: Arc::clone(&self.manifest),
+            nodes: self
+                .nodes
+                .iter()
+                .map(|table| table.with_store(&store, &mut objects))
+                .collect(),
+            members: forward,
+            reverse_members: reverse,
+            policy: self.policy,
+            pin: Arc::clone(&self.pin),
+        }
+    }
+    /// Shared by this graph and every copy made with [`Self::with_store`].
+    pub fn pin(&self) -> &Arc<RemoteGraphPin> {
+        &self.pin
     }
     /// Immutable metadata only; composing consumers retain their live authorization.
     pub fn schema(&self) -> crate::GraphSchema<'_> {

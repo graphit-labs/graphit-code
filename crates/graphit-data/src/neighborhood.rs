@@ -288,7 +288,7 @@ pub(crate) fn property_text(text: &str, max_string_bytes: usize) -> Result<Strin
     bounded(text.len(), max_string_bytes, "output string")?;
     copy_text(text)
 }
-fn row_properties(
+pub(crate) fn row_properties(
     row: &Row,
     names: &[&str],
     max_string_bytes: usize,
@@ -890,7 +890,7 @@ impl CapturedLocalGraph {
             id: result?,
         })
     }
-    fn resolve_node_inner(
+    pub(crate) fn resolve_node_inner(
         &self,
         index: usize,
         key: GraphAnchorKey<'_>,

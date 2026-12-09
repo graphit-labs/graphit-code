@@ -142,10 +142,11 @@ enum TableMetadata {
         limits: LocalGraphLimits,
         context: Arc<SnapshotContext>,
         physical: Arc<OnceLock<Arc<Table>>>,
+        carry: Option<Arc<crate::carry::CaptureCarry>>,
     },
     Decoded(Arc<ParquetMetadata>),
 }
-struct ParquetMetadata {
+pub(crate) struct ParquetMetadata {
     footer_start: u64,
     footer: Bytes,
     trailer: Bytes,
@@ -229,6 +230,7 @@ impl Table {
                 Shape::Nodes(&node.columns),
                 limits,
                 captured,
+                None,
             )?;
             if shard.rows != 0
                 && !part
@@ -271,6 +273,7 @@ impl Table {
         limits: LocalGraphLimits,
         context: &Arc<SnapshotContext>,
         captured: &mut BTreeMap<String, Self>,
+        carry: Option<&Arc<crate::carry::CaptureCarry>>,
     ) -> Result<Self> {
         let fields = node
             .columns
@@ -299,6 +302,7 @@ impl Table {
                         limits,
                         context: Arc::clone(context),
                         physical: Arc::new(OnceLock::new()),
+                        carry: carry.cloned(),
                     },
                 ),
             };
@@ -394,6 +398,7 @@ impl Table {
                 limits,
                 context,
                 physical,
+                carry,
             } => {
                 context.check()?;
                 if let Some(table) = physical.get() {
@@ -404,6 +409,7 @@ impl Table {
                     Arc::clone(&self.file),
                     Shape::Nodes(columns),
                     *limits,
+                    carry.as_deref(),
                 )?);
                 context.check()?;
                 Ok(physical.get_or_init(|| parsed).as_ref().clone())
@@ -412,6 +418,9 @@ impl Table {
     }
     pub(crate) fn opened_file(&self) -> CapturedSourceFile {
         self.file.as_ref().clone()
+    }
+    pub(crate) fn file_key(&self) -> Result<crate::carry::FileKey> {
+        crate::carry::FileKey::of(&self.path, &self.file)
     }
     pub(crate) fn relative_path(&self) -> &str {
         &self.path
@@ -427,6 +436,7 @@ impl Table {
         shape: Shape<'_>,
         limits: LocalGraphLimits,
         captured: &mut BTreeMap<String, Self>,
+        carry: Option<&crate::carry::CaptureCarry>,
     ) -> Result<Self> {
         if let Some(physical) = captured.get(path) {
             let physical = physical.load()?;
@@ -451,7 +461,7 @@ impl Table {
             return Ok(table);
         }
         let file = Arc::new(reader.open_file(relative(path)?)?);
-        let table = Self::from_file(path, file, row_offset, rows, shape, limits)?;
+        let table = Self::from_file(path, file, row_offset, rows, shape, limits, carry)?;
         let mut physical = table.clone();
         let TableMetadata::Decoded(metadata) = &physical.parquet else {
             unreachable!()
@@ -469,8 +479,9 @@ impl Table {
         rows: u64,
         shape: Shape<'_>,
         limits: LocalGraphLimits,
+        carry: Option<&crate::carry::CaptureCarry>,
     ) -> Result<Self> {
-        let mut table = Self::read_physical_file(path, file, shape, limits)?;
+        let mut table = Self::read_physical_file(path, file, shape, limits, carry)?;
         let TableMetadata::Decoded(metadata) = &table.parquet else {
             unreachable!()
         };
@@ -489,12 +500,43 @@ impl Table {
         table.rows = rows;
         Ok(table)
     }
+    /// The file's footer, parsed once per file identity when a carry is given.
     fn read_physical_file(
         path: &str,
         file: Arc<CapturedSourceFile>,
         shape: Shape<'_>,
         limits: LocalGraphLimits,
+        carry: Option<&crate::carry::CaptureCarry>,
     ) -> Result<Self> {
+        let path: Arc<str> = path.into();
+        let key = carry
+            .map(|_| crate::carry::FileKey::of(&path, &file))
+            .transpose()?;
+        if let (Some(carry), Some(key)) = (carry, &key)
+            && let Some(kept) = carry.footer(key)?
+        {
+            let rows = unsigned(kept.metadata.num_rows, "rows")?;
+            let ValidatedFooter { fields, chunks } =
+                validate(&kept.metadata, rows, shape, kept.footer_start, limits)?;
+            return Ok(Self {
+                shards: Vec::new(),
+                path,
+                length: file.len(),
+                file,
+                parquet: TableMetadata::Decoded(Arc::new(ParquetMetadata {
+                    footer_start: kept.footer_start,
+                    footer: kept.footer.clone(),
+                    trailer: kept.trailer.clone(),
+                    metadata: Arc::clone(&kept.metadata),
+                    arrow: kept.arrow.clone(),
+                    chunks: Arc::new(chunks),
+                })),
+                row_groups: (0..kept.metadata.row_groups.len()).collect(),
+                row_offset: 0,
+                fields,
+                rows,
+            });
+        }
         let length = file.len();
         if length < 12 || file.read_range(0, 4)?.as_ref() != b"PAR1" {
             return Err(invalid("magic"));
@@ -537,25 +579,28 @@ impl Table {
         )
         .map_err(|_| invalid("SDK schema"))?;
 
-        let table = Self {
+        let parsed = Arc::new(ParquetMetadata {
+            footer_start,
+            footer,
+            trailer,
+            metadata: Arc::new(metadata),
+            arrow,
+            chunks: Arc::new(chunks),
+        });
+        if let (Some(carry), Some(key)) = (carry, key) {
+            carry.keep_footer(key, &parsed)?;
+        }
+        Ok(Self {
             shards: Vec::new(),
-            path: path.into(),
+            path,
             file,
             length,
-            parquet: TableMetadata::Decoded(Arc::new(ParquetMetadata {
-                footer_start,
-                footer,
-                trailer,
-                metadata: Arc::new(metadata),
-                arrow,
-                chunks: Arc::new(chunks),
-            })),
+            parquet: TableMetadata::Decoded(parsed),
             row_groups,
             row_offset: 0,
             fields,
             rows,
-        };
-        Ok(table)
+        })
     }
     pub(crate) fn scan(
         &self,

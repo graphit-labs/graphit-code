@@ -137,7 +137,7 @@ pub(super) async fn read_admitted<'a>(
     published: Option<&Published>,
     operation: BrowserOperation,
     query: Option<QueryData>,
-    neighborhood: Option<NeighborhoodData>,
+    traversal: Option<Traversal>,
     source: Option<&crate::ast_source::SourceParameters>,
 ) -> Result<Option<Vec<u8>>, ReadFailure> {
     let Some(selection) = select(state, principal, original, id, version, published).await? else {
@@ -236,7 +236,7 @@ pub(super) async fn read_admitted<'a>(
                     &scope,
                     operation,
                     query,
-                    neighborhood,
+                    traversal,
                     owner.policy.native_install.graph,
                 );
                 let _ = send.send(bytes);
@@ -264,7 +264,7 @@ pub(super) fn read_with_auth(
     version: &ConcreteVersion,
     operation: Operation,
     query: Option<QueryData>,
-    neighborhood: Option<NeighborhoodData>,
+    traversal: Option<Traversal>,
     request: &RequestContext<'_>,
 ) -> Result<Option<Vec<u8>>, ReadFailure> {
     let issuer = state.auth.issuer();
@@ -317,7 +317,7 @@ pub(super) fn read_with_auth(
         &imported_scope(state, id, version)?,
         operation,
         query,
-        neighborhood,
+        traversal,
         state.policy.native_install.graph,
     )?;
     opened

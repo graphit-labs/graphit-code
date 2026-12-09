@@ -217,7 +217,7 @@ pub(super) async fn symbol(
     original: &RequestContext<'_>,
     impact: bool,
 ) -> Response {
-    let run = |read, body| graph(ui, raw, read, body, original);
+    let run = |body| reach(ui, raw, body, original);
     if impact {
         crate::ast_symbol::impact(bytes, run).await
     } else {
@@ -225,21 +225,16 @@ pub(super) async fn symbol(
     }
 }
 
-/// One read on the project graph routes with the runtime credential.
-async fn graph(
+/// One reach on the project graph routes with the runtime credential.
+async fn reach(
     ui: &LocalUi,
     raw: &str,
-    read: crate::ast_symbol::GraphRead,
     body: Value,
     original: &RequestContext<'_>,
 ) -> Result<Value, Box<Response>> {
-    let operation = match read {
-        crate::ast_symbol::GraphRead::Query => "query",
-        crate::ast_symbol::GraphRead::Schema => "schema",
-    };
     let request = Request::builder()
         .method(Method::POST)
-        .uri(format!("/api/graphs/project/{operation}"))
+        .uri("/api/graphs/project/reach")
         .header(header::CONTENT_TYPE, "application/json")
         .header("x-graphit-auth-origin", "runtime")
         .header(header::AUTHORIZATION, authorization(raw))
@@ -255,6 +250,9 @@ async fn graph(
         () = tokio::time::sleep_until(deadline.into()) => return Err(Box::new(failure(StatusCode::REQUEST_TIMEOUT, "request_cancelled_or_expired"))),
     };
     let status = response.status();
+    if status == StatusCode::NOT_FOUND {
+        return Err(Box::new(failure(status, "symbol_not_found")));
+    }
     if !status.is_success() {
         return Err(Box::new(failure(
             if status.is_client_error() {

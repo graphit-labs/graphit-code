@@ -16,6 +16,7 @@ enum Read {
     Schema,
     Query(graph_server::QueryData),
     Neighborhood(Box<graph_server::NeighborhoodData>),
+    Reach(Box<graph_server::ReachData>),
     Search(graph_server::search::Input),
 }
 pub(super) async fn execute<'a>(
@@ -36,6 +37,7 @@ pub(super) async fn execute<'a>(
         }
         Operation::AstQuery => Read::Query(parse(input)?),
         Operation::AstNeighborhood => Read::Neighborhood(parse(input)?),
+        Operation::AstReach => Read::Reach(parse(input)?),
         Operation::AstSearch => {
             let input: graph_server::search::Input = parse(input)?;
             input
@@ -107,7 +109,7 @@ pub(super) async fn execute<'a>(
                 project: selected.1.to_string(),
                 version: selected.2.version().into(),
             };
-            let neighborhood_limits = if matches!(command, Read::Neighborhood(_)) {
+            let neighborhood_limits = if matches!(command, Read::Neighborhood(_) | Read::Reach(_)) {
                 let config = crate::ast_profile_loader::project_config(
                     &state.policy.source.installation,
                     &selected.0,
@@ -134,12 +136,19 @@ pub(super) async fn execute<'a>(
             };
             tokio::task::spawn_blocking(move || {
                 let _runtime = runtime.enter();
-                let (operation, input, neighborhood) = match command {
+                let (operation, input, traversal) = match command {
                     Read::Schema => (graph_server::Operation::Schema, None, None),
                     Read::Query(input) => (graph_server::Operation::Query, Some(input), None),
-                    Read::Neighborhood(input) => {
-                        (graph_server::Operation::Neighborhood, None, Some(*input))
-                    }
+                    Read::Neighborhood(input) => (
+                        graph_server::Operation::Neighborhood,
+                        None,
+                        Some(graph_server::Traversal::Neighborhood(input)),
+                    ),
+                    Read::Reach(input) => (
+                        graph_server::Operation::Reach,
+                        None,
+                        Some(graph_server::Traversal::Reach(*input)),
+                    ),
                     Read::Search(_) => unreachable!(),
                 };
                 let bytes = graph_server::live::render_live(
@@ -149,7 +158,7 @@ pub(super) async fn execute<'a>(
                     &scope,
                     operation,
                     input,
-                    neighborhood,
+                    traversal,
                     policy.graph_query,
                     None,
                     neighborhood_limits,

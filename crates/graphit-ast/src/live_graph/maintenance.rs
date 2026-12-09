@@ -345,6 +345,7 @@ impl LiveGraph {
         let reclaimed = if more {
             portable::Reclaimed::default()
         } else {
+            self.release_capture().map_err(&committed)?;
             portable::prune(&self.directory, &state.catalog, original).map_err(&committed)?
         };
         original.check().map_err(committed)?;

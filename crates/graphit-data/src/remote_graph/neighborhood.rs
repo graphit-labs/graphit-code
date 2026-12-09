@@ -1142,7 +1142,7 @@ fn properties(
     )?;
     query_properties(batch, names, row, limits.max_string_bytes)
 }
-fn query_properties(
+pub(super) fn query_properties(
     batch: &RecordBatch,
     names: &[&str],
     row: usize,

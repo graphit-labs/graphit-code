@@ -713,3 +713,162 @@ async fn file_shards_use_the_same_sparse_ids_and_csr_ranges_over_object_storage(
         );
     }
 }
+
+#[tokio::test]
+async fn remote_reach_matches_the_local_capture_and_keeps_its_adjacency() {
+    use crate::GraphDirection;
+    use crate::tests::{capture, reach_request, reached, shard_fixture};
+    for dir in [fixture(), shard_fixture()] {
+        let local = capture(dir.path(), context(), policy()).unwrap();
+        let (store, remote) = open_fixture(dir.path()).await;
+        let requests = || {
+            [
+                reach_request(
+                    Some("File"),
+                    "a.rs",
+                    &["CONTAINS"],
+                    GraphDirection::Outgoing,
+                    1,
+                    10,
+                ),
+                reach_request(
+                    None,
+                    "f1",
+                    &["CALLS", "CONTAINS"],
+                    GraphDirection::Incoming,
+                    3,
+                    10,
+                ),
+                reach_request(
+                    None,
+                    "f1",
+                    &["CALLS", "CONTAINS"],
+                    GraphDirection::Incoming,
+                    3,
+                    1,
+                ),
+                reach_request(
+                    Some("Function"),
+                    "f0",
+                    &["CALLS"],
+                    GraphDirection::Incoming,
+                    2,
+                    10,
+                ),
+            ]
+        };
+        for (local_request, remote_request) in requests().into_iter().zip(requests()) {
+            let expected = local.reach(local_request).unwrap();
+            let actual = remote.reach(remote_request, context()).await.unwrap();
+            assert_eq!(reached(&actual), reached(&expected));
+            assert_eq!(actual.anchor.label, expected.anchor.label);
+            assert_eq!(actual.truncated, expected.truncated);
+        }
+        // The adjacency stays with the pin: later reads need only node objects.
+        for member in ["a.indices", "a.indptr", "z.indices", "z.indptr"] {
+            store
+                .delete(&object_path(&Path::from("release/one"), member))
+                .await
+                .unwrap();
+        }
+        let again = remote
+            .reach(
+                reach_request(
+                    None,
+                    "f1",
+                    &["CONTAINS", "CALLS"],
+                    GraphDirection::Incoming,
+                    3,
+                    10,
+                ),
+                context(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.nodes.len(), 2);
+        assert!(matches!(
+            remote
+                .reach(
+                    reach_request(
+                        Some("Nope"),
+                        "f1",
+                        &["CALLS"],
+                        GraphDirection::Incoming,
+                        1,
+                        10
+                    ),
+                    context(),
+                )
+                .await,
+            Err(RemoteGraphError::Data(DataReadError::UnknownNodeLabel))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn rebound_store_reads_the_same_pinned_objects_and_shares_the_pin() {
+    use crate::GraphDirection;
+    use crate::tests::{reach_request, reached};
+    let dir = fixture();
+    let (first, graph) = open_fixture(dir.path()).await;
+    let prefix = Path::from("release/one");
+    let request = || {
+        reach_request(
+            None,
+            "f1",
+            &["CALLS", "CONTAINS"],
+            GraphDirection::Incoming,
+            3,
+            10,
+        )
+    };
+    let expected = reached(&graph.reach(request(), context()).await.unwrap());
+    // Fresh credentials: the same objects, served by another store. The in-memory
+    // store numbers entity tags per store, so copy in tag order to keep each tag.
+    let second = Arc::new(InMemory::new());
+    let mut objects = first
+        .list(None)
+        .map(|entry| entry.unwrap())
+        .collect::<Vec<_>>()
+        .await;
+    objects.sort_by_key(|meta| {
+        meta.e_tag
+            .as_deref()
+            .unwrap()
+            .trim_matches('"')
+            .parse::<u64>()
+            .unwrap()
+    });
+    for meta in objects {
+        let bytes = first
+            .get(&meta.location)
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let copied = second.put(&meta.location, bytes.into()).await.unwrap();
+        assert_eq!(copied.e_tag, meta.e_tag);
+    }
+    let rebound = graph.with_store(second.clone());
+    assert!(Arc::ptr_eq(rebound.pin(), graph.pin()));
+    for entry in first.list(None).collect::<Vec<_>>().await {
+        first.delete(&entry.unwrap().location).await.unwrap();
+    }
+    assert_eq!(
+        reached(&rebound.reach(request(), context()).await.unwrap()),
+        expected
+    );
+    let sampled = rebound.sample_graph(sample(), context()).await.unwrap();
+    assert_eq!(sampled.edges().len(), 3);
+    assert!(graph.sample_graph(sample(), context()).await.is_err());
+    // The pin names exact object versions; a replaced object is never adopted.
+    second
+        .put(
+            &object_path(&prefix, "Function.parquet"),
+            Bytes::from_static(b"changed").into(),
+        )
+        .await
+        .unwrap();
+    assert!(rebound.sample_graph(sample(), context()).await.is_err());
+}

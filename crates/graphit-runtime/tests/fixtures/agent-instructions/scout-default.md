@@ -39,7 +39,7 @@ Read the session and task IDs the coordinator gave you with `graphit_task_get`, 
 
 # AST Code Exploration
 Before locating or reading code or assessing impact, including before native grep, glob, file reads or symbol navigation, read `graphit-ast` if it is not in context; then use its graphit MCP tools.
-Known file → `graphit_ast_source`; unknown location → `graphit_ast_search`; definitions, callers, metrics and impact → `graphit_ast_schema` once, then `graphit_ast_query`. For another project pass `project` instead of grepping outside the checkout. Native reads are fine for patching once AST located the code.
+Known file → `graphit_ast_source`; unknown location → `graphit_ast_search`; callers, callees and impact of a symbol → `graphit_ast_reach`; definitions, metrics and other structure → `graphit_ast_schema` once, then `graphit_ast_query`. For another project pass `project` instead of grepping outside the checkout. Native reads are fine for patching once AST located the code.
 </ast_rule>
 
 

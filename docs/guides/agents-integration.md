@@ -283,7 +283,7 @@ signed-in user has in the web UI: the Broker decides each project and module per
 reads and writes only the projects the Broker grants. Every module is there: Task
 (`task_find`, `task_get`, `task_save`, `task_note`), Memory (project or USER scope), Knowledge
 (`knowledge_search`, `knowledge_get`, `knowledge_list` with heads or lint), AST (`ast_search`,
-`ast_source`, `ast_query`, `ast_schema`, `ast_neighborhood` with impact), Hub reads (`hub_search`, `hub_read`),
+`ast_source`, `ast_query`, `ast_schema`, `ast_neighborhood`, `ast_reach` for callers, callees and impact), Hub reads (`hub_search`, `hub_read`),
 `references`, `module_skill` and `projects`. Two tools stay local and are not listed for web
 agents: `git` (reads the server's checkout) and `hub_install` (changes the server's project
 files; an administrator installs from the web UI).

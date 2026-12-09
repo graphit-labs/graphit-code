@@ -111,6 +111,7 @@ pub(crate) const AST_QUERY: &str = "ast_query";
 pub(crate) const AST_SCHEMA: &str = "ast_schema";
 pub(crate) const AST_SOURCE: &str = "ast_source";
 pub(crate) const AST_NEIGHBORHOOD: &str = "ast_neighborhood";
+pub(crate) const AST_REACH: &str = "ast_reach";
 pub(crate) const KNOWLEDGE_SEARCH: &str = "knowledge_search";
 pub(crate) const KNOWLEDGE_GET: &str = "knowledge_get";
 pub(crate) const KNOWLEDGE_LIST: &str = "knowledge_list";
@@ -198,6 +199,15 @@ pub(crate) static ENTRIES: &[Entry] = &[
         parse: parse::<input::AstNeighborhood>,
         description: "List graph neighbours of one entity.",
         surfaces: AGENTS,
+    },
+    Entry {
+        name: AST_REACH,
+        need: Need::Read(Module::Ast),
+        read_only: true,
+        schema: schema::<input::AstReach>,
+        parse: parse::<input::AstReach>,
+        description: "Callers, callees or impact of one entity: what reaches it (incoming) or what it reaches (outgoing) within depth hops of calls and references, nearest first.",
+        surfaces: ALL,
     },
     Entry {
         name: KNOWLEDGE_SEARCH,
@@ -423,6 +433,50 @@ pub(crate) fn surface(surface: Surface) -> impl Iterator<Item = &'static Entry> 
 }
 
 /// Find the entry a branded tool name refers to on one surface.
+/// The relationships `ast_reach` follows unless told otherwise.
+pub(crate) const REACH_RELATIONSHIPS: [&str; 2] = ["CALLS", "REFERENCES"];
+/// The entity properties a reach returns.
+pub(crate) const REACH_PROPERTIES: [&str; 6] = [
+    "entity_key",
+    "name",
+    "path",
+    "start_line",
+    "end_line",
+    "lang",
+];
+/// Move `ast_reach` arguments into the graph server's reach input.
+pub(crate) fn reach_input(
+    args: &mut serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    if let Some(key) = args.remove("key") {
+        out.insert("anchor_key".into(), key);
+    }
+    if let Some(label) = args.remove("label").filter(|label| !label.is_null()) {
+        out.insert("anchor_label".into(), label);
+    }
+    let take = |args: &mut serde_json::Map<String, Value>, key: &str, default: Value| {
+        args.remove(key)
+            .filter(|value| !value.is_null())
+            .unwrap_or(default)
+    };
+    out.insert(
+        "direction".into(),
+        take(args, "direction", Value::from("incoming")),
+    );
+    out.insert("depth".into(), take(args, "depth", Value::from(1)));
+    out.insert(
+        "relationships".into(),
+        take(
+            args,
+            "relationships",
+            Value::from(REACH_RELATIONSHIPS.to_vec()),
+        ),
+    );
+    out.insert("limit".into(), take(args, "limit", Value::from(50)));
+    out.insert("properties".into(), Value::from(REACH_PROPERTIES.to_vec()));
+    out
+}
 pub(crate) fn find(brand: &Brand, surface: Surface, name: &str) -> Option<&'static Entry> {
     let suffix = name.strip_prefix(brand.key())?.strip_prefix('_')?;
     ENTRIES
@@ -774,6 +828,25 @@ pub(crate) mod input {
         pub direction: Option<Direction>,
         pub limit: Option<u32>,
         pub cursor: Cursor,
+        pub project: Project,
+        pub published: Option<Published>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct AstReach {
+        /// Entity key, from search or query results.
+        pub key: String,
+        /// The entity's label; narrows the lookup.
+        pub label: Option<String>,
+        /// incoming (default): callers and what depends on it; outgoing: what it calls or uses.
+        pub direction: Option<Direction>,
+        /// Hops to follow, 1 to 8 (default 1).
+        pub depth: Option<u8>,
+        /// Relationships to follow (default CALLS and REFERENCES).
+        pub relationships: Option<Vec<String>>,
+        /// Entities to return, at most 1000 (default 50).
+        pub limit: Option<u32>,
         pub project: Project,
         pub published: Option<Published>,
     }
@@ -1484,6 +1557,7 @@ mod tests {
                 "ast_schema",
                 "ast_source",
                 "ast_neighborhood",
+                "ast_reach",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
@@ -1524,6 +1598,7 @@ mod tests {
                 "ast_schema",
                 "ast_source",
                 "ast_neighborhood",
+                "ast_reach",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
@@ -1548,6 +1623,7 @@ mod tests {
                 "ast_schema",
                 "ast_source",
                 "ast_neighborhood",
+                "ast_reach",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
@@ -1587,6 +1663,7 @@ mod tests {
                 "ast_query",
                 "ast_schema",
                 "ast_source",
+                "ast_reach",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",

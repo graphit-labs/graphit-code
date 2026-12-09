@@ -30,6 +30,7 @@ pub(super) enum Operation {
     AstQuery,
     AstSearch,
     AstNeighborhood,
+    AstReach,
     GitStatus,
     GitDiff,
     /// An Answer read: `{operation, input}` of the shared Answer executor.
@@ -50,7 +51,11 @@ impl Operation {
     pub fn ast(self) -> bool {
         matches!(
             self,
-            Self::AstSchema | Self::AstQuery | Self::AstSearch | Self::AstNeighborhood
+            Self::AstSchema
+                | Self::AstQuery
+                | Self::AstSearch
+                | Self::AstNeighborhood
+                | Self::AstReach
         )
     }
     pub fn git(self) -> bool {
@@ -176,6 +181,10 @@ pub(super) fn translate(
                 out.insert("cursor".into(), cursor);
             }
             Operation::AstNeighborhood
+        }
+        catalog::AST_REACH => {
+            out.extend(catalog::reach_input(&mut args));
+            Operation::AstReach
         }
         catalog::KNOWLEDGE_SEARCH => {
             take(&mut args, "mode");

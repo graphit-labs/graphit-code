@@ -53,6 +53,7 @@ time, a date or a span back from now (`7d`, `2w`) and leave out undated code hit
 | `graphit_ast_schema` | labels and relationships of the graph | `sample?` (add example rows) |
 | `graphit_ast_source` | read source by file or entity | `path?` or `entity?`, `lines? {start,end}`, `pattern?` |
 | `graphit_ast_neighborhood` | page through one entity's neighbours | `key`, `label`, `relationship?`, `direction?` (`outgoing`, `incoming`) |
+| `graphit_ast_reach` | callers (`incoming`), callees (`outgoing`) or impact (`depth` > 1) of one entity, nearest first, each node once with its distance; answered from an in-memory index of the relationships, in milliseconds | `key`, `label?` (narrows the lookup), `direction?` (`incoming` default), `depth?` (1–8, default 1), `relationships?` (default `CALLS`, `REFERENCES`), `limit?` (default 50) |
 
 ## Knowledge
 

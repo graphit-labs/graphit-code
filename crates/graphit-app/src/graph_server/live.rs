@@ -16,7 +16,7 @@ pub(crate) fn render_live(
     scope: &NeighborhoodScope,
     operation: Operation,
     input: Option<QueryData>,
-    neighborhood: Option<NeighborhoodData>,
+    traversal: Option<Traversal>,
     options: QueryOptions,
     sample_limits: Option<GraphSampleLimits>,
     neighborhood_limits: Option<GraphNeighborhoodLimits>,
@@ -34,7 +34,7 @@ pub(crate) fn render_live(
                 scope,
                 operation,
                 input,
-                neighborhood,
+                traversal,
                 options,
                 sample_limits,
                 neighborhood_limits,
@@ -52,7 +52,7 @@ fn render_captured(
     scope: &NeighborhoodScope,
     operation: Operation,
     input: Option<QueryData>,
-    neighborhood: Option<NeighborhoodData>,
+    traversal: Option<Traversal>,
     options: QueryOptions,
     sample_limits: Option<GraphSampleLimits>,
     neighborhood_limits: Option<GraphNeighborhoodLimits>,
@@ -117,8 +117,19 @@ fn render_captured(
                 .map_err(native_graph_error)?;
             encode(&sample_wire(&sample), maximum)?
         }
+        Operation::Reach => {
+            let input = traversal.ok_or(ReadFailure::BadInput)?.reach()?;
+            let relationships = reach_names(&input.relationships)?;
+            let properties = reach_names(&input.properties)?;
+            let request = reach_request(&input, &relationships, &properties)?;
+            if request.limit >= options.max_rows {
+                return Err(ReadFailure::BadInput);
+            }
+            let reach = graph.reach(request).map_err(native_graph_error)?;
+            encode(&reach_wire(&reach), maximum)?
+        }
         Operation::Neighborhood => {
-            let input = neighborhood.ok_or(ReadFailure::BadInput)?;
+            let input = traversal.ok_or(ReadFailure::BadInput)?.neighborhood()?;
             if input.limit == 0
                 || input.limit > 1000
                 || input
@@ -199,7 +210,7 @@ mod tests {
             &scope(),
             op,
             query,
-            neighborhood,
+            neighborhood.map(|input| Traversal::Neighborhood(Box::new(input))),
             options(),
             Some(sample_limits()),
             Some(neighborhood_limits()),
@@ -528,7 +539,7 @@ mod tests {
                     &scope(),
                     Operation::Neighborhood,
                     None,
-                    Some(request(Some(incorrect))),
+                    Some(Traversal::Neighborhood(Box::new(request(Some(incorrect))))),
                     options(),
                     Some(sample_limits()),
                     Some(neighborhood_limits()),
@@ -618,7 +629,9 @@ mod tests {
                     &other_scope,
                     Operation::Neighborhood,
                     None,
-                    Some(request(Some(cursor.clone()))),
+                    Some(Traversal::Neighborhood(Box::new(request(Some(
+                        cursor.clone()
+                    ))))),
                     options(),
                     Some(sample_limits()),
                     Some(neighborhood_limits()),

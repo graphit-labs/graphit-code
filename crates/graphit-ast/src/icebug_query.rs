@@ -818,17 +818,58 @@ impl QueryCatalogObserver {
         )
     }
 }
-/// Internal lazy execution state for a service owner. The same native Database
-/// survives compatible calls; each call binds its own admitted capture and readers.
+/// Internal lazy execution state for a service owner: a few native Databases, so
+/// reads of different captures (projects, versions, imported graphs) keep their
+/// mounts and independent reads run concurrently. A call prefers a free Database
+/// already mounted on its capture; each call binds its own admitted readers.
 pub struct QueryCatalog {
     #[cfg(feature = "test-support")]
     observer: Arc<QueryCatalogObserver>,
-    state: tokio::sync::Mutex<CatalogState>,
+    states: Vec<tokio::sync::Mutex<CatalogState>>,
 }
+/// Native Databases per catalogue. Each keeps its own engine buffer pool.
+const CATALOG_DATABASES: usize = 2;
 struct CatalogState {
     native: cxx::UniquePtr<ffi::NativeCatalog>,
     logical_schema: Option<GraphLayout>,
     native_settings: Option<(u64, u64)>,
+    /// The capture the native catalogue is mounted on. Weak: the catalogue never
+    /// keeps a capture's files open; a call over the same live capture reuses the
+    /// mount (and the Parquet footers already read) instead of rebinding. A remote
+    /// graph is the same capture whichever store it reads through, so it is known
+    /// by its pin.
+    bound: Option<BoundGraph>,
+    /// The mounted capture's opaque file handles.
+    files: Arc<BTreeMap<String, String>>,
+}
+enum BoundGraph {
+    Local(std::sync::Weak<CapturedLocalGraph>),
+    Remote(std::sync::Weak<graphit_data::remote_graph::RemoteGraphPin>),
+}
+impl BoundGraph {
+    fn of(graph: &QueryGraph) -> Self {
+        match graph {
+            QueryGraph::Local(graph) => Self::Local(Arc::downgrade(graph)),
+            QueryGraph::Remote { graph, .. } => Self::Remote(Arc::downgrade(graph.pin())),
+        }
+    }
+    fn is(&self, graph: &QueryGraph) -> bool {
+        match (self, graph) {
+            (Self::Local(bound), QueryGraph::Local(graph)) => {
+                std::ptr::eq(bound.as_ptr(), Arc::as_ptr(graph))
+            }
+            (Self::Remote(bound), QueryGraph::Remote { graph, .. }) => {
+                std::ptr::eq(bound.as_ptr(), Arc::as_ptr(graph.pin()))
+            }
+            _ => false,
+        }
+    }
+    fn alive(&self) -> bool {
+        match self {
+            Self::Local(bound) => bound.strong_count() != 0,
+            Self::Remote(bound) => bound.strong_count() != 0,
+        }
+    }
 }
 impl Default for CatalogState {
     fn default() -> Self {
@@ -836,6 +877,8 @@ impl Default for CatalogState {
             native: cxx::UniquePtr::null(),
             logical_schema: None,
             native_settings: None,
+            bound: None,
+            files: Arc::default(),
         }
     }
 }
@@ -844,6 +887,14 @@ impl CatalogState {
         self.native = cxx::UniquePtr::null();
         self.logical_schema = None;
         self.native_settings = None;
+        self.bound = None;
+        self.files = Arc::default();
+    }
+    /// The native catalogue is already mounted on this very capture with these settings.
+    fn mounted_on(&self, graph: &QueryGraph, options: &QueryOptions) -> bool {
+        !self.native.is_null()
+            && self.native_settings == Some((options.buffer_pool_bytes, options.query_threads))
+            && self.bound.as_ref().is_some_and(|bound| bound.is(graph))
     }
 }
 fn signal(original: &Arc<SnapshotContext>, runtime: &Handle) -> Box<QuerySignal> {
@@ -867,8 +918,47 @@ impl QueryCatalog {
         Self {
             #[cfg(feature = "test-support")]
             observer: Arc::new(QueryCatalogObserver::default()),
-            state: tokio::sync::Mutex::new(CatalogState::default()),
+            states: (0..CATALOG_DATABASES)
+                .map(|_| tokio::sync::Mutex::new(CatalogState::default()))
+                .collect(),
         }
+    }
+    /// A free Database mounted on this capture, else a free one (an unused or
+    /// stale one first), else wait for the one mounted on this capture or the first.
+    async fn acquire(
+        &self,
+        graph: &QueryGraph,
+        options: &QueryOptions,
+    ) -> tokio::sync::MutexGuard<'_, CatalogState> {
+        let mut free = Vec::new();
+        for state in &self.states {
+            if let Ok(guard) = state.try_lock() {
+                if guard.mounted_on(graph, options) {
+                    return guard;
+                }
+                free.push(guard);
+            }
+        }
+        if let Some(index) = free
+            .iter()
+            .position(|guard| !guard.bound.as_ref().is_some_and(BoundGraph::alive))
+        {
+            return free.swap_remove(index);
+        }
+        if let Some(guard) = free.into_iter().next() {
+            return guard;
+        }
+        let state = self
+            .states
+            .iter()
+            .find(|state| {
+                state
+                    .try_lock()
+                    .map(|guard| guard.mounted_on(graph, options))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(&self.states[0]);
+        state.lock().await
     }
     #[cfg(feature = "test-support")]
     pub fn test_observer(&self) -> Arc<QueryCatalogObserver> {
@@ -972,9 +1062,9 @@ impl QueryCatalog {
                 () = original.cancellation().cancelled() => Err(io::Error::from(io::ErrorKind::Interrupted)),
                 result = async {
                     match original.deadline() {
-                        Some(deadline) => tokio::time::timeout_at(deadline.into(),self.state.lock())
+                        Some(deadline) => tokio::time::timeout_at(deadline.into(),self.acquire(&graph, &options))
                             .await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut)),
-                        None => Ok(self.state.lock().await),
+                        None => Ok(self.acquire(&graph, &options).await),
                     }
                 } => result,
             }
@@ -984,15 +1074,27 @@ impl QueryCatalog {
         original.check()?;
         #[cfg(feature = "test-support")]
         self.observer.record(&graph, original);
+        if state.mounted_on(&graph, &options) {
+            phase("catalog_reuse", None, true);
+            return self.run(
+                &state,
+                graph,
+                original,
+                runtime,
+                query,
+                &parameters,
+                options,
+                timing_enabled,
+                total_started,
+            );
+        }
         let current = graph.clone();
+        let bound = BoundGraph::of(&graph);
         let started = timing_enabled.then(std::time::Instant::now);
         let mounted = capture_mount(graph);
         phase("catalog_capture_mount", started, mounted.is_ok());
         let (io, logical, mount) = mounted?;
-        let query_io = Box::new(GraphIo {
-            graph: current.clone(),
-            files: Arc::clone(&io.files),
-        });
+        let files = Arc::clone(&io.files);
         if state.native.is_null()
             || state.logical_schema.as_ref() != Some(&logical)
             || state.native_settings != Some((options.buffer_pool_bytes, options.query_threads))
@@ -1035,6 +1137,48 @@ impl QueryCatalog {
                 return Err(error);
             }
         }
+        state.bound = Some(bound);
+        state.files = files;
+        self.run(
+            &state,
+            current,
+            original,
+            runtime,
+            query,
+            &parameters,
+            options,
+            timing_enabled,
+            total_started,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        state: &CatalogState,
+        graph: QueryGraph,
+        original: &Arc<SnapshotContext>,
+        runtime: &Handle,
+        query: &str,
+        parameters: &str,
+        options: QueryOptions,
+        timing_enabled: bool,
+        total_started: Option<std::time::Instant>,
+    ) -> io::Result<QueryResult> {
+        let phase = |phase: &'static str, started: Option<std::time::Instant>, succeeded: bool| {
+            if let Some(started) = started {
+                tracing::debug!(
+                    target: "graphit_ast::icebug_query",
+                    phase,
+                    elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    succeeded,
+                    "Cypher phase"
+                );
+            }
+        };
+        let query_io = Box::new(GraphIo {
+            graph,
+            files: Arc::clone(&state.files),
+        });
         let mut result = ResultSink::new(options)?;
         let started = timing_enabled.then(std::time::Instant::now);
         let value = ffi::run_query(
@@ -1042,7 +1186,7 @@ impl QueryCatalog {
             query_io,
             self.signal(original, runtime, timing_enabled),
             query,
-            &parameters,
+            parameters,
             &options,
             &mut result,
         );
