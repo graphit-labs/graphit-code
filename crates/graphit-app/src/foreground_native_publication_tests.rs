@@ -363,7 +363,23 @@ async fn native_publication_preserves_actual_ast_raw_nn_and_lexical_snapshots()
             "actual published SDK component {role:?}"
         );
     }
+    // A release carries the reader's consolidated export of the live graph, never the
+    // indexer's catalogue: no live block in the manifest and no catalogue buckets.
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(imported.join("graph.icebug/icebug.json"))?)?;
+    assert!(
+        manifest.get("live").is_none(),
+        "published manifest {manifest}"
+    );
     let reader = graph.source_reader(request.snapshot())?;
+    assert!(
+        !reader.nodes().any(|node| node
+            .relative()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("catalog-"))),
+        "a catalogue bucket would be published"
+    );
     let metadata = metadata(ArtifactType::Ast);
     let limits = metadata_limits(foreground.policy.content(), foreground.policy.projection());
     let store: Arc<dyn object_store::ObjectStore> = Arc::new(object_store::memory::InMemory::new());

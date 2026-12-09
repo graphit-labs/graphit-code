@@ -73,7 +73,10 @@ manifest: it is split into up to 256 bucket files beside the shards, by the firs
 file path's SHA-256, and the manifest's `live` object names each bucket with its entry count
 and SHA-256. A republish rewrites only the buckets whose entries changed, so readers parse a
 manifest of the node and edge files alone, and an edit writes a few kilobytes of catalogue
-instead of the whole catalogue. Cypher queries run on
+instead of the whole catalogue. A Hub release or native package of the code graph is not this
+directory: publishing writes a consolidated export (one node table per label, the relationship
+files, `index.scip`, `source.lance` and `corpus.lance`) whose manifest has no `live` object, so
+neither the catalogue nor its buckets leave the machine that indexes. Cypher queries run on
 an in-memory Ladybug database that mounts these files as external tables
 (`graphit-ast` `icebug_query.rs`); no graph database file is persisted.
 
