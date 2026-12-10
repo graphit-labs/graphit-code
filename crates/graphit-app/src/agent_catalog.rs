@@ -23,6 +23,8 @@ pub(crate) enum Need {
     WriteTask,
     NoteTask,
     WriteHub,
+    /// Record service mesh relations in the checkout (`MutateModule(Ast)`).
+    WriteMesh,
     InspectGit,
 }
 
@@ -44,6 +46,7 @@ impl Need {
             Self::WriteAnswer => Some(Module::Answer),
             Self::WriteTask | Self::NoteTask => Some(Module::Task),
             Self::WriteHub => Some(Module::Hub),
+            Self::WriteMesh => Some(Module::Ast),
             Self::AnyRead | Self::InspectGit => None,
         }
     }
@@ -63,6 +66,7 @@ impl Need {
             Self::WriteTask => has(Permission::WriteTask) || has(Permission::CoordinateTask),
             Self::NoteTask => has(Permission::WriteOwnTask) || has(Permission::WriteTask),
             Self::WriteHub => has(Permission::MutateModule(Module::Hub)),
+            Self::WriteMesh => has(Permission::MutateModule(Module::Ast)),
             Self::InspectGit => has(Permission::InspectGit),
         }
     }
@@ -112,6 +116,9 @@ pub(crate) const AST_SCHEMA: &str = "ast_schema";
 pub(crate) const AST_SOURCE: &str = "ast_source";
 pub(crate) const AST_NEIGHBORHOOD: &str = "ast_neighborhood";
 pub(crate) const AST_REACH: &str = "ast_reach";
+pub(crate) const MESH: &str = "mesh";
+pub(crate) const MESH_SAVE: &str = "mesh_save";
+pub(crate) const MESH_DELETE: &str = "mesh_delete";
 pub(crate) const KNOWLEDGE_SEARCH: &str = "knowledge_search";
 pub(crate) const KNOWLEDGE_GET: &str = "knowledge_get";
 pub(crate) const KNOWLEDGE_LIST: &str = "knowledge_list";
@@ -208,6 +215,33 @@ pub(crate) static ENTRIES: &[Entry] = &[
         parse: parse::<input::AstReach>,
         description: "Callers, callees or impact of one entity: what reaches it (incoming) or what it reaches (outgoing) within depth hops of calls and references, nearest first.",
         surfaces: ALL,
+    },
+    Entry {
+        name: MESH,
+        need: Need::Read(Module::Ast),
+        read_only: true,
+        schema: schema::<input::Mesh>,
+        parse: parse::<input::Mesh>,
+        description: "Service mesh: which systems this one calls, publishes to, links or reads from, and which depend on it, across projects and versions. graph (every system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively) and drift (calls nothing provides, ambiguous or unresolved). Check impact before changing an interface another system uses.",
+        surfaces: AGENTS,
+    },
+    Entry {
+        name: MESH_SAVE,
+        need: Need::WriteMesh,
+        read_only: false,
+        schema: schema::<input::MeshSave>,
+        parse: parse::<input::MeshSave>,
+        description: "Record in the checkout's mesh declarations a relation code does not show: an interface this system provides, a dependency it consumes (target names the other project when known), an alias it answers to, or an ignore for a wrong extracted item. Save as soon as you create, discover or fix something that reaches another system; evidence points at the code.",
+        surfaces: ROOT,
+    },
+    Entry {
+        name: MESH_DELETE,
+        need: Need::WriteMesh,
+        read_only: false,
+        schema: schema::<input::MeshDelete>,
+        parse: parse::<input::MeshDelete>,
+        description: "Remove a declared relation, alias or ignore from the checkout's mesh declarations.",
+        surfaces: ROOT,
     },
     Entry {
         name: KNOWLEDGE_SEARCH,
@@ -1149,6 +1183,126 @@ pub(crate) mod input {
         pub cursor: Cursor,
         pub project: Project,
     }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum MeshOperation {
+        Graph,
+        System,
+        Consumers,
+        Providers,
+        Impact,
+        Drift,
+    }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum MeshKind {
+        Http,
+        Grpc,
+        Graphql,
+        Topic,
+        Package,
+        Database,
+    }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum MeshVersions {
+        Default,
+        All,
+    }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum MeshSide {
+        Provides,
+        Consumes,
+        /// Hide a wrong extracted item (identity may end in `*`).
+        Ignore,
+        /// A host or service name this system answers to.
+        Alias,
+    }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum MeshRole {
+        Serves,
+        Publishes,
+        Owns,
+        Exports,
+        Calls,
+        Subscribes,
+        Links,
+        Reads,
+        Writes,
+    }
+    #[derive(Deserialize, Serialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MeshEvidence {
+        /// Repository-relative path.
+        pub path: String,
+        pub line: Option<u32>,
+        pub end_line: Option<u32>,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct Mesh {
+        pub operation: MeshOperation,
+        /// A project id or name; omitted: the current project.
+        pub system: Option<String>,
+        /// The system's version (branch); omitted: the current checkout's, or the system's default.
+        pub version: Option<String>,
+        /// impact: required; consumers, providers, drift: a filter.
+        pub kind: Option<MeshKind>,
+        /// `GET /orders/{}`, `shop.v1.OrderService/*`, `kafka:orders.created`, `npm:left-pad`,
+        /// `sql:orders`, `query.order`. impact: omitted means every interface of `kind`.
+        pub identity: Option<String>,
+        /// impact: how many hops of consumers to follow (1 to 8, default 3).
+        pub depth: Option<usize>,
+        /// graph: each system's default version (default) or all versions.
+        pub versions: Option<MeshVersions>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MeshSave {
+        pub side: MeshSide,
+        /// Required except for an alias.
+        pub kind: Option<MeshKind>,
+        /// The interface or dependency identity, or the alias.
+        pub identity: String,
+        /// Omitted: serves/calls, publishes/subscribes, exports/links or owns/reads by side.
+        pub role: Option<MeshRole>,
+        /// A version, or a semver requirement for a package dependency.
+        pub version: Option<String>,
+        /// Extra facts, such as `host` for a call.
+        pub attributes: Option<std::collections::BTreeMap<String, String>>,
+        /// consumes: the project (id or name) that provides it, when known.
+        pub target: Option<String>,
+        pub target_version: Option<String>,
+        pub evidence: Option<Vec<MeshEvidence>>,
+        /// Why the relation exists.
+        pub note: Option<String>,
+        pub project: Project,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(deny_unknown_fields)]
+    pub(crate) struct MeshDelete {
+        pub side: MeshSide,
+        pub kind: Option<MeshKind>,
+        pub identity: String,
+        pub target: Option<String>,
+        pub project: Project,
+    }
     #[derive(Deserialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
     #[serde(deny_unknown_fields)]
@@ -1488,6 +1642,15 @@ pub(crate) fn answer_input(
     Ok((operation, scope, Value::Object(out)))
 }
 
+/// The native record operation of a mesh tool; its arguments (without `project`) are the input.
+pub(crate) fn mesh_operation(name: &str) -> &'static str {
+    match name {
+        MESH_SAVE => "mesh_save",
+        MESH_DELETE => "mesh_delete",
+        _ => "mesh_read",
+    }
+}
+
 /// The native record operation and input of one `references` call.
 pub(crate) fn references_input(
     mut args: serde_json::Map<String, Value>,
@@ -1558,6 +1721,9 @@ mod tests {
                 "ast_source",
                 "ast_neighborhood",
                 "ast_reach",
+                "mesh",
+                "mesh_save",
+                "mesh_delete",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
@@ -1599,6 +1765,7 @@ mod tests {
                 "ast_source",
                 "ast_neighborhood",
                 "ast_reach",
+                "mesh",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",
@@ -1624,6 +1791,7 @@ mod tests {
                 "ast_source",
                 "ast_neighborhood",
                 "ast_reach",
+                "mesh",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",

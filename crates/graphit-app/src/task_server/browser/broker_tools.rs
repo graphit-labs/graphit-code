@@ -40,6 +40,21 @@ impl TaskServer {
                     input: None,
                 },
             ),
+            catalog::MESH => {
+                // The Broker's mesh; `system` defaults to the selected project.
+                if !args.contains_key("system")
+                    && let Some(id) = selection().ok().and_then(|selected| selected.project_id)
+                {
+                    args.insert("system".into(), id.to_string().into());
+                }
+                (
+                    "mesh_read",
+                    Arguments {
+                        selection: Selection::default(),
+                        input: Some(Value::Object(args)),
+                    },
+                )
+            }
             catalog::TASK_FIND | catalog::TASK_GET | catalog::TASK_SAVE | catalog::TASK_NOTE => (
                 tool.strip_prefix("task_").expect("task tool"),
                 Arguments {

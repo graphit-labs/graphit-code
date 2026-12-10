@@ -62,6 +62,11 @@ const BOUNDARY: Array<[string, string]> = [
   ['border-input', 'bg'],
   ['ring', 'surface'],
   ['ring', 'bg'],
+  // Mesh graph edges and legend swatches are graphics (WCAG 1.4.11).
+  ...['http', 'grpc', 'graphql', 'topic', 'package', 'database'].flatMap((kind): Array<[string, string]> => [
+    [`mesh-${kind}`, 'surface'],
+    [`mesh-${kind}`, 'bg'],
+  ]),
 ]
 
 describe.each([

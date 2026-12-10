@@ -34,6 +34,7 @@ async fn shipped_assets_have_exact_bytes_mime_head_and_finite_routes() {
             INDEX,
             "text/html; charset=utf-8",
         ),
+        ("/mesh", INDEX, "text/html; charset=utf-8"),
         ("/memory", INDEX, "text/html; charset=utf-8"),
         (
             "/memory/project/memory-id",
@@ -88,6 +89,7 @@ async fn shipped_assets_have_exact_bytes_mime_head_and_finite_routes() {
         "/work/tasks",
         "/work/tasks/task-id/extra",
         "/code/symbol",
+        "/mesh/extra",
         "/memory/project",
         "/memory/project/memory-id/extra",
         "/answers/user",

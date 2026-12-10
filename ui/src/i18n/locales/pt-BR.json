@@ -84,7 +84,9 @@
     "since_after_until": "O período começa depois de terminar.",
     "invalid_limit": "Foram pedidos resultados demais.",
     "search_unavailable": "A busca não está disponível agora.",
-    "invalid_output": "A resposta do agente não veio no formato esperado; nada mudou."
+    "invalid_output": "A resposta do agente não veio no formato esperado; nada mudou.",
+    "mesh_system_not_found": "Este sistema não está mais na malha. O projeto dele pode ter sido removido.",
+    "mesh_unavailable": "Não é possível ler a malha agora. Tente de novo em instantes."
   },
   "nav": {
     "label": "Principal",
@@ -101,7 +103,8 @@
     "expand": "Expandir menu",
     "live": "Busca ao vivo",
     "answers": "Respostas",
-    "search": "Busca"
+    "search": "Busca",
+    "mesh": "Malha"
   },
   "project": {
     "switch": "Projeto: {{name}}. Trocar de projeto",
@@ -146,7 +149,8 @@
       "empty": "Vazio",
       "error": "Erros",
       "no_model": "Sem modelo",
-      "no_agent": "Sem agente"
+      "no_agent": "Sem agente",
+      "large": "Malha grande"
     }
   },
   "palette": {
@@ -1445,5 +1449,142 @@
     "bucketCount_one": "{{count}} resultado",
     "bucketCount_other": "{{count}} resultados",
     "undated": "Sem data (código)"
+  },
+  "mesh": {
+    "title": "Malha",
+    "description": "Como seus sistemas dependem uns dos outros, por versão: quem chama, publica para, depende de ou lê de quem.",
+    "counts": "{{systems}} sistemas · {{edges}} relações",
+    "scope": {
+      "local": "Projetos desta máquina",
+      "broker": "Malha do Broker"
+    },
+    "restricted": "sistema restrito",
+    "kinds": {
+      "http": "HTTP",
+      "grpc": "gRPC",
+      "graphql": "GraphQL",
+      "topic": "Tópicos e filas",
+      "package": "Pacotes",
+      "database": "Bancos de dados"
+    },
+    "statuses": {
+      "resolved": "Resolvida",
+      "ambiguous": "Ambígua",
+      "external": "Externa",
+      "drift": "Divergente",
+      "unresolved": "Não resolvida"
+    },
+    "statusHelp": {
+      "resolved": "um sistema fornece o que o consumidor usa.",
+      "ambiguous": "vários sistemas fornecem; o primeiro é desenhado.",
+      "external": "nenhum sistema desta malha fornece.",
+      "drift": "a versão correspondente do fornecedor não oferece mais.",
+      "unresolved": "não foi possível associar o alvo do consumidor."
+    },
+    "origins": {
+      "extracted": "Extraída",
+      "declared": "Declarada",
+      "agent": "Agente"
+    },
+    "confidence": {
+      "high": "Confiança alta",
+      "medium": "Confiança média",
+      "low": "Confiança baixa"
+    },
+    "versionMode": {
+      "label": "Versões",
+      "default": "Versões padrão",
+      "all": "Todas as versões"
+    },
+    "filters": {
+      "kinds": "Tipos",
+      "statuses": "Situações",
+      "clear": "Limpar filtros"
+    },
+    "legend": {
+      "title": "Legenda",
+      "kinds": "Cor da aresta: tipo",
+      "statuses": "Linha da aresta: situação",
+      "nodes": "Nós",
+      "system": "Sistema",
+      "restricted": "Sistema restrito (suas permissões não o cobrem)",
+      "outside": "Alvo fora da malha"
+    },
+    "search": {
+      "label": "Encontrar um sistema",
+      "placeholder": "Encontre um sistema por nome ou apelido",
+      "results": "Sistemas",
+      "none": "Nenhum sistema corresponde"
+    },
+    "graph": {
+      "label": "Grafo da malha: {{systems}} sistemas, {{edges}} relações",
+      "laying": "Organizando o grafo",
+      "controls": "Visualização do grafo",
+      "zoomIn": "Aproximar",
+      "zoomOut": "Afastar",
+      "fit": "Ajustar à tela"
+    },
+    "empty": {
+      "title": "Nenhum sistema na malha ainda",
+      "body": "A malha se preenche conforme os projetos são indexados: cada um registra o que fornece e o que consome, e as relações entre eles aparecem aqui.",
+      "declare": "Para declarar apelidos e relações que o código não mostra (uma URL base vinda do ambiente, um apelido de serviço), adicione-os a"
+    },
+    "panel": {
+      "label": "Detalhes",
+      "idleTitle": "Selecione um sistema ou relação",
+      "idleBody": "Clique em um nó ou aresta, encontre um sistema pelo nome ou escolha um problema abaixo."
+    },
+    "system": {
+      "current": "Este projeto",
+      "close": "Fechar",
+      "restrictedBody": "Suas permissões não cobrem este sistema. As relações dele aparecem sem nome, versões ou evidências.",
+      "version": "Versão",
+      "sections": "Detalhes do sistema",
+      "provides": "Fornece",
+      "consumes": "Consome",
+      "edges": "Arestas",
+      "evidence": "Evidências",
+      "noInterfaces": "Esta versão não fornece interfaces.",
+      "noDependencies": "Esta versão não consome nada de outros sistemas.",
+      "notResolved": "Sem relação",
+      "noEvidence": "Nenhuma evidência registrada.",
+      "inbound": "Entrada",
+      "outbound": "Saída",
+      "no_inbound": "Nenhum sistema consome este.",
+      "no_outbound": "Este sistema não consome nada."
+    },
+    "edge": {
+      "title": "Relação",
+      "to": "para",
+      "from": "de",
+      "consumes": "consome de",
+      "target": "Alvo nomeado",
+      "candidates": "Candidatos",
+      "origins": "Encontrada por",
+      "noEvidence": "Nenhuma evidência visível para você."
+    },
+    "impact": {
+      "button": "Impacto",
+      "run": "Impacto de {{identity}}",
+      "title": "Impacto",
+      "of": "Fornecida por {{system}}",
+      "clear": "Limpar impacto",
+      "none": "Nenhum sistema consome esta interface.",
+      "count_one": "{{count}} sistema é afetado, do mais próximo ao mais distante.",
+      "count_other": "{{count}} sistemas são afetados, do mais próximo ao mais distante.",
+      "depth_one": "Consumidores diretos",
+      "depth_other": "A {{count}} passos",
+      "via": "via {{path}}"
+    },
+    "issues": {
+      "title": "Problemas",
+      "noneTitle": "Nenhum problema",
+      "noneBody": "Nenhuma relação diverge, está sem resolução ou é ambígua.",
+      "status": "Situação do problema",
+      "all": "Todos",
+      "kind": "Tipo do problema",
+      "allKinds": "Todos os tipos",
+      "filtered": "Nenhum problema corresponde a esses filtros."
+    }
   }
 }

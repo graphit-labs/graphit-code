@@ -1,8 +1,9 @@
 //! CLI commands over the agent catalogue. Each command serializes to one catalogue input and
 //! is called on `/mcp` with JSON delivery; CLI-only operations use `/admin/mcp`.
 use crate::agent_catalog::input::{
-    AstMode, Classification, Direction, ListView, NoteKind, Period, RecordKind, ReferenceKind,
-    Scope, SearchKind, SearchScope, SearchSort, ShareState, Status, TextMode,
+    AstMode, Classification, Direction, ListView, MeshKind, MeshRole, MeshSide, MeshVersions,
+    NoteKind, Period, RecordKind, ReferenceKind, Scope, SearchKind, SearchScope, SearchSort,
+    ShareState, Status, TextMode,
 };
 use clap::{Args, Subcommand, builder::TypedValueParser};
 use graphit_core::project_paths::InstallationPaths;
@@ -754,6 +755,162 @@ impl AnswerCommand {
             Self::Refine(input) => (input.call(), true),
         };
         Ok(Call { scoped, ..call })
+    }
+}
+
+// ---------------------------------------------------------------- mesh
+
+#[derive(Subcommand)]
+pub enum MeshCommand {
+    /// Every system and edge of the local mesh (the Broker keeps the complete one).
+    Graph(MeshGraph),
+    /// One system's interfaces, dependencies and edges (default: this checkout).
+    System(MeshRead),
+    /// Systems that depend on this one (inbound edges).
+    Consumers(MeshRead),
+    /// Systems this one depends on (outbound edges).
+    Providers(MeshRead),
+    /// Systems that break if an interface changes, transitively.
+    Impact(MeshImpact),
+    /// Calls nothing provides, ambiguous providers and unresolved dependencies.
+    Drift(MeshRead),
+    /// Declare a relation, alias or ignore in the checkout's mesh.yaml.
+    Save(MeshSaveArgs),
+    /// Remove a declared relation, alias or ignore.
+    Delete(MeshDeleteArgs),
+}
+#[derive(Args, Serialize)]
+pub struct MeshGraph {
+    /// default: each system's default version; all: every version.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    versions: Option<MeshVersions>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshRead {
+    /// A project id or name (default: this checkout).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    /// The system's version (branch).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<MeshKind>,
+    /// For example `GET /orders/{}` or `kafka:orders.created`.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshImpact {
+    #[arg(long, value_enum)]
+    kind: MeshKind,
+    /// The interface; omitted: every interface of the kind.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+    /// A project id or name (default: this checkout).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// Hops of consumers to follow (1 to 8, default 3).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<usize>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshSaveArgs {
+    #[arg(value_enum)]
+    side: MeshSide,
+    /// The interface or dependency identity, or the alias.
+    identity: String,
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<MeshKind>,
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<MeshRole>,
+    /// A version, or a semver requirement for a package dependency.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// The project (id or name) that provides a dependency.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_version: Option<String>,
+    /// Where the code shows it: `path` or `path:line` (repeatable).
+    #[arg(long = "evidence", value_name = "PATH[:LINE]")]
+    #[serde(skip)]
+    evidence: Vec<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshDeleteArgs {
+    #[arg(value_enum)]
+    side: MeshSide,
+    identity: String,
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<MeshKind>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+impl MeshCommand {
+    pub fn call(&self) -> io::Result<Call> {
+        let read = |input: &MeshRead, operation: &str| -> io::Result<Call> {
+            Ok(Call::catalog("mesh", input)?.with("operation", operation))
+        };
+        Ok(match self {
+            Self::Graph(input) => Call::catalog("mesh", input)?.with("operation", "graph"),
+            Self::System(input) => read(input, "system")?,
+            Self::Consumers(input) => read(input, "consumers")?,
+            Self::Providers(input) => read(input, "providers")?,
+            Self::Drift(input) => read(input, "drift")?,
+            Self::Impact(input) => Call::catalog("mesh", input)?.with("operation", "impact"),
+            Self::Save(input) => {
+                let mut call = Call::catalog("mesh_save", input)?;
+                if !input.evidence.is_empty() {
+                    let evidence: Vec<Value> = input
+                        .evidence
+                        .iter()
+                        .map(|spec| match spec.rsplit_once(':') {
+                            Some((path, line)) if line.parse::<u32>().is_ok() => {
+                                json!({"path": path, "line": line.parse::<u32>().ok()})
+                            }
+                            _ => json!({"path": spec}),
+                        })
+                        .collect();
+                    call = call.with("evidence", evidence);
+                }
+                call
+            }
+            Self::Delete(input) => Call::catalog("mesh_delete", input)?,
+        })
     }
 }
 

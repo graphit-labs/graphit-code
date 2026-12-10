@@ -31,6 +31,8 @@ function installBrowserStubs() {
   Element.prototype.scrollIntoView ??= vi.fn()
   Element.prototype.hasPointerCapture ??= () => false
   Element.prototype.releasePointerCapture ??= () => {}
+  // jsdom has no canvas: say so quietly (it would log "not implemented"); the mesh graph then runs headless.
+  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext
 }
 
 const browser = typeof window !== 'undefined'

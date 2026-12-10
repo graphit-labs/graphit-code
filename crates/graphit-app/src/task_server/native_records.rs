@@ -67,12 +67,26 @@ pub(crate) async fn http(
     if scope == crate::memory_index_entry::Scope::User && !operation.starts_with("memory_") {
         return failure(StatusCode::BAD_REQUEST, "user_scope_requires_memory");
     }
-    let Some(query) = query(&operation, input.input) else {
+    let Some(mut query) = query(&operation, input.input) else {
         return failure(StatusCode::NOT_FOUND, "unknown_operation");
     };
+    if operation == "mesh_save"
+        && headers
+            .get(crate::mcp_output::JSON_HEADER)
+            .is_some_and(|value| value.as_bytes() == b"json")
+        && let Some(query) = query.as_object_mut()
+    {
+        query.insert("origin".into(), json!("declared"));
+    }
     let arguments = if matches!(
         operation.as_str(),
-        "task_references" | "knowledge_references" | "index_status" | "index_run"
+        "task_references"
+            | "knowledge_references"
+            | "index_status"
+            | "index_run"
+            | "mesh_read"
+            | "mesh_save"
+            | "mesh_delete"
     ) {
         Arguments {
             selection: input.selection,
@@ -299,7 +313,20 @@ async fn answer(
 /// The typed query of one native record operation, shared with Broker MCP callers.
 pub(crate) fn query(operation: &str, input: Value) -> Option<Value> {
     Some(match operation {
-        "task_references" | "knowledge_references" | "index_status" | "index_run" => input,
+        "task_references"
+        | "knowledge_references"
+        | "index_status"
+        | "index_run"
+        | "mesh_read"
+        | "mesh_delete" => input,
+        // A CLI caller declares; every other caller is an agent.
+        "mesh_save" => {
+            let mut input = input;
+            if let Some(input) = input.as_object_mut() {
+                input.remove("origin");
+            }
+            input
+        }
         "knowledge_list" => json!({"List": input}),
         "knowledge_lint" => json!({"Lint": input}),
         "memory_list" => json!({"List": input}),

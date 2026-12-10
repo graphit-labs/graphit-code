@@ -82,6 +82,7 @@ pub(crate) mod mcp_output;
 pub mod mcp_server;
 pub mod mcp_source;
 pub mod memory_index_entry;
+pub(crate) mod mesh_local;
 pub mod model_provision;
 pub mod models;
 pub mod project_coordinator_install;

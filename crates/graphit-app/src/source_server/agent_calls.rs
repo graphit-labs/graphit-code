@@ -602,6 +602,14 @@ impl SourceServer {
                 }
                 legacy(self.legacy(projects::ITEMS, args, context).await)
             }
+            catalog::MESH | catalog::MESH_SAVE | catalog::MESH_DELETE => {
+                let body = json!({"selection":selected.selection().map_err(Ok)?,"input":args});
+                Ok(opaque(
+                    self.forward(catalog::mesh_operation(entry.name), body, context)
+                        .await,
+                )
+                .into())
+            }
             catalog::REFERENCES => {
                 let (operation, input) = catalog::references_input(args).map_err(Ok)?;
                 let body = json!({"selection":selected.selection().map_err(Ok)?,"input":input});

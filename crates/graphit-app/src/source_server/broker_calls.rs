@@ -12,6 +12,9 @@ pub(super) fn unavailable(tool: &str) -> Option<&'static str> {
         catalog::GIT => {
             "git reads the server's local checkout and history; it is offered to agents running on that machine only"
         }
+        catalog::MESH_SAVE | catalog::MESH_DELETE => {
+            "mesh declarations live in a checkout; agents working in that checkout record them, and the Broker receives them when its project is indexed"
+        }
         catalog::HUB_INSTALL => {
             "hub_install changes the server's project files; a Hub administrator installs artifacts in the web UI"
         }

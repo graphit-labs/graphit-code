@@ -85,7 +85,8 @@ BGE reranker, about 1.7 GB) in the background on first start; `graphit models` s
 
 - [Getting started](docs/guides/getting-started.md) and [agent integration](docs/guides/agents-integration.md)
 - [Code investigation](docs/guides/code-investigation.md), [Knowledge](docs/guides/knowledge.md),
-  [Memory](docs/guides/memory.md), [Tasks](docs/guides/tasks.md), [Hub](docs/guides/hub.md)
+  [Memory](docs/guides/memory.md), [Tasks](docs/guides/tasks.md), [Hub](docs/guides/hub.md),
+  [Service mesh](docs/guides/mesh.md)
 - [MCP tools](docs/guides/mcp_tools_reference.md), [CLI reference](docs/reference/cli.md),
   [Configuration](docs/guides/configuration.md)
 - [Remote sharing and team server](docs/guides/remote-sharing.md), [Troubleshooting](docs/guides/troubleshooting.md)

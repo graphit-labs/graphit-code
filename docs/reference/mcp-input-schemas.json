@@ -649,6 +649,368 @@
       }
     },
     {
+      "name": "graphit_mesh",
+      "description": "Service mesh: which systems this one calls, publishes to, links or reads from, and which depend on it, across projects and versions. graph (every system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively) and drift (calls nothing provides, ambiguous or unresolved). Check impact before changing an interface another system uses.",
+      "inputSchema": {
+        "required": [
+          "operation"
+        ],
+        "$defs": {
+          "MeshOperation": {
+            "type": "string",
+            "enum": [
+              "graph",
+              "system",
+              "consumers",
+              "providers",
+              "impact",
+              "drift"
+            ]
+          },
+          "MeshKind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "grpc",
+              "graphql",
+              "topic",
+              "package",
+              "database"
+            ]
+          },
+          "MeshVersions": {
+            "type": "string",
+            "enum": [
+              "default",
+              "all"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "operation": {
+            "$ref": "#/$defs/MeshOperation"
+          },
+          "system": {
+            "description": "A project id or name; omitted: the current project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "The system's version (branch); omitted: the current checkout's, or the system's default.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "impact: required; consumers, providers, drift: a filter.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MeshKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity": {
+            "description": "`GET /orders/{}`, `shop.v1.OrderService/*`, `kafka:orders.created`, `npm:left-pad`,\n`sql:orders`, `query.order`. impact: omitted means every interface of `kind`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "depth": {
+            "description": "impact: how many hops of consumers to follow (1 to 8, default 3).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "versions": {
+            "description": "graph: each system's default version (default) or all versions.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MeshVersions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "graphit_mesh_save",
+      "description": "Record in the checkout's mesh declarations a relation code does not show: an interface this system provides, a dependency it consumes (target names the other project when known), an alias it answers to, or an ignore for a wrong extracted item. Save as soon as you create, discover or fix something that reaches another system; evidence points at the code.",
+      "inputSchema": {
+        "required": [
+          "side",
+          "identity"
+        ],
+        "$defs": {
+          "MeshSide": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "provides",
+                  "consumes"
+                ]
+              },
+              {
+                "description": "Hide a wrong extracted item (identity may end in `*`).",
+                "type": "string",
+                "const": "ignore"
+              },
+              {
+                "description": "A host or service name this system answers to.",
+                "type": "string",
+                "const": "alias"
+              }
+            ]
+          },
+          "MeshKind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "grpc",
+              "graphql",
+              "topic",
+              "package",
+              "database"
+            ]
+          },
+          "MeshRole": {
+            "type": "string",
+            "enum": [
+              "serves",
+              "publishes",
+              "owns",
+              "exports",
+              "calls",
+              "subscribes",
+              "links",
+              "reads",
+              "writes"
+            ]
+          },
+          "MeshEvidence": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "description": "Repository-relative path.",
+                "type": "string"
+              },
+              "line": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              },
+              "end_line": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "path"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "side": {
+            "$ref": "#/$defs/MeshSide"
+          },
+          "kind": {
+            "description": "Required except for an alias.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MeshKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity": {
+            "description": "The interface or dependency identity, or the alias.",
+            "type": "string"
+          },
+          "role": {
+            "description": "Omitted: serves/calls, publishes/subscribes, exports/links or owns/reads by side.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MeshRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "description": "A version, or a semver requirement for a package dependency.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attributes": {
+            "description": "Extra facts, such as `host` for a call.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "target": {
+            "description": "consumes: the project (id or name) that provides it, when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/MeshEvidence"
+            }
+          },
+          "note": {
+            "description": "Why the relation exists.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "graphit_mesh_delete",
+      "description": "Remove a declared relation, alias or ignore from the checkout's mesh declarations.",
+      "inputSchema": {
+        "required": [
+          "side",
+          "identity"
+        ],
+        "$defs": {
+          "MeshSide": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "provides",
+                  "consumes"
+                ]
+              },
+              {
+                "description": "Hide a wrong extracted item (identity may end in `*`).",
+                "type": "string",
+                "const": "ignore"
+              },
+              {
+                "description": "A host or service name this system answers to.",
+                "type": "string",
+                "const": "alias"
+              }
+            ]
+          },
+          "MeshKind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "grpc",
+              "graphql",
+              "topic",
+              "package",
+              "database"
+            ]
+          }
+        },
+        "type": "object",
+        "properties": {
+          "side": {
+            "$ref": "#/$defs/MeshSide"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MeshKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "identity": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    },
+    {
       "name": "graphit_knowledge_search",
       "description": "Search Knowledge pages.",
       "inputSchema": {

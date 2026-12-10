@@ -48,7 +48,9 @@
     "mcp_tool_answer_get": "catalog_g__answer_get",
     "mcp_tool_answer_save": "catalog_g__answer_save",
     "mcp_tool_answer_delete": "catalog_g__answer_delete",
-    "mcp_tool_answer_share": "catalog_g__answer_share"
+    "mcp_tool_answer_share": "catalog_g__answer_share",
+    "mcp_tool_mesh": "catalog_g__mesh",
+    "mcp_tool_mesh_save": "catalog_g__mesh_save"
   },
   "orbit": {
     "skill_name_ast": "installed-orbit-ast",
@@ -99,6 +101,8 @@
     "mcp_tool_answer_get": "catalog_o__answer_get",
     "mcp_tool_answer_save": "catalog_o__answer_save",
     "mcp_tool_answer_delete": "catalog_o__answer_delete",
-    "mcp_tool_answer_share": "catalog_o__answer_share"
+    "mcp_tool_answer_share": "catalog_o__answer_share",
+    "mcp_tool_mesh": "catalog_o__mesh",
+    "mcp_tool_mesh_save": "catalog_o__mesh_save"
   }
 }

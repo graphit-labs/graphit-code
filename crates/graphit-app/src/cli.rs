@@ -80,6 +80,8 @@ enum Command {
     Memory(MemoryArguments),
     /// List, search, read, save, delete and share Answers.
     Answer(AnswerArguments),
+    /// Explore the service mesh and declare relations code does not show.
+    Mesh(MeshArguments),
     /// Manage authentication providers in the private installation.
     Provider(Box<auth_cli::ProviderArguments>),
     /// List, inspect or select local profiles.
@@ -149,6 +151,11 @@ enum MemoryCommand {
 struct AnswerArguments {
     #[command(subcommand)]
     command: cli_catalog::AnswerCommand,
+}
+#[derive(clap::Args)]
+struct MeshArguments {
+    #[command(subcommand)]
+    command: cli_catalog::MeshCommand,
 }
 #[derive(clap::Args)]
 struct AstArguments {
@@ -2937,6 +2944,7 @@ fn catalog_call(
             command: MemoryCommand::Records(records),
         }) => records.call(BODY_FILE_LIMIT)?,
         Command::Answer(answer) => answer.command.call(BODY_FILE_LIMIT)?,
+        Command::Mesh(mesh) => mesh.command.call()?,
         Command::References(references) => references.call()?,
         Command::Search(search) => search.call()?,
         Command::Knowledge(KnowledgeArguments {
@@ -3884,6 +3892,22 @@ mod tests {
             (vec!["task", "export"], Mount::Catalog, "task_find"),
             (vec!["memory", "search"], Mount::Catalog, "memory_search"),
             (vec!["answer", "list"], Mount::Catalog, "answer_search"),
+            (vec!["mesh", "graph"], Mount::Catalog, "mesh"),
+            (
+                vec!["mesh", "impact", "--kind", "http"],
+                Mount::Catalog,
+                "mesh",
+            ),
+            (
+                vec!["mesh", "save", "alias", "orders-svc"],
+                Mount::Catalog,
+                "mesh_save",
+            ),
+            (
+                vec!["mesh", "delete", "alias", "orders-svc"],
+                Mount::Catalog,
+                "mesh_delete",
+            ),
             (vec!["answer", "shares"], Mount::Catalog, "answer_share"),
             (vec!["search", "retry"], Mount::Catalog, "search"),
             (

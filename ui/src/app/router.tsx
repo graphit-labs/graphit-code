@@ -4,6 +4,7 @@ import { NotFound, RouteError } from '@/features/RouteError'
 import { NowPage } from '@/features/now/NowPage'
 import { WorkPage } from '@/features/work/WorkPage'
 import { CodePage } from '@/features/code/CodePage'
+import { MeshPage } from '@/features/mesh/MeshPage'
 import { MemoryPage } from '@/features/memory/MemoryPage'
 import { DocsPage } from '@/features/docs/DocsPage'
 import { HubPage } from '@/features/hub/HubPage'
@@ -26,6 +27,7 @@ export const routes: RouteObject[] = [
       { path: 'work/tasks/:taskId', element: <WorkPage /> },
       { path: 'code', element: <CodePage /> },
       { path: 'code/symbol/:entityKey', element: <CodePage /> },
+      { path: 'mesh', element: <MeshPage /> },
       { path: 'memory', element: <MemoryPage /> },
       { path: 'memory/:scope/:memoryId', element: <MemoryPage /> },
       ...['answers', 'answers/:scope/:answerId'].map((path) => ({

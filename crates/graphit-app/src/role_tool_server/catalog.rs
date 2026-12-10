@@ -33,6 +33,8 @@ pub(super) enum Operation {
     AstReach,
     GitStatus,
     GitDiff,
+    /// A service mesh read of the run's project.
+    Mesh,
     /// An Answer read: `{operation, input}` of the shared Answer executor.
     Answer,
     /// An Answer save or delete.
@@ -185,6 +187,10 @@ pub(super) fn translate(
         catalog::AST_REACH => {
             out.extend(catalog::reach_input(&mut args));
             Operation::AstReach
+        }
+        catalog::MESH => {
+            out = std::mem::take(&mut args);
+            Operation::Mesh
         }
         catalog::KNOWLEDGE_SEARCH => {
             take(&mut args, "mode");

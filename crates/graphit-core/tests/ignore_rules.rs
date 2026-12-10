@@ -407,7 +407,11 @@ fn child_directory_symlinks_are_not_followed() {
 fn repository_exclude_applies_after_gitignore_files_and_custom_rules() {
     let fixture = Fixture::new();
     let root = fixture.root();
-    write(root, ".git/info/exclude", "local/\n*.scratch\n/sub/anchored.rs\n");
+    write(
+        root,
+        ".git/info/exclude",
+        "local/\n*.scratch\n/sub/anchored.rs\n",
+    );
     write(root, ".gitignore", "!kept.scratch\n");
     write(root, ".astignore", "!local/\n");
     for (path, directory, expected) in [

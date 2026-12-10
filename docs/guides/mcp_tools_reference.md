@@ -55,6 +55,20 @@ time, a date or a span back from now (`7d`, `2w`) and leave out undated code hit
 | `graphit_ast_neighborhood` | page through one entity's neighbours | `key`, `label`, `relationship?`, `direction?` (`outgoing`, `incoming`) |
 | `graphit_ast_reach` | callers (`incoming`), callees (`outgoing`) or impact (`depth` > 1) of one entity, nearest first, each node once with its distance; answered from an in-memory index of the relationships, in milliseconds | `key`, `label?` (narrows the lookup), `direction?` (`incoming` default), `depth?` (1–8, default 1), `relationships?` (default `CALLS`, `REFERENCES`), `limit?` (default 50) |
 
+## Service mesh
+
+| Tool | Does | Key arguments |
+|---|---|---|
+| `graphit_mesh` | the [service mesh](mesh.md): systems, interfaces, dependencies and the edges between them across projects and versions (locally the installed projects; the Broker's complete mesh for Broker users); Scout and Tracker read the mesh of their project | `operation` (`graph`, `system`, `consumers`, `providers`, `impact`, `drift`), `system?` (project id or name, default this one), `version?`, `kind?` (`http`, `grpc`, `graphql`, `topic`, `package`, `database`), `identity?`, `depth?` (impact, 1–8, default 3), `versions?` (graph: `default`, `all`) |
+| `graphit_mesh_save` | record in `.graphit/mesh.yaml` an interface, a dependency, an alias or an ignore the code does not show | `side` (`provides`, `consumes`, `alias`, `ignore`), `identity`, `kind?`, `role?`, `version?`, `target?`, `target_version?`, `evidence? [{path,line?}]`, `note?` |
+| `graphit_mesh_delete` | remove such a declaration | `side`, `identity`, `kind?`, `target?` |
+
+```json
+{"operation": "impact", "kind": "http", "identity": "GET /orders/{}", "depth": 2}
+{"side": "consumes", "kind": "topic", "identity": "kafka:orders.created", "target": "orders",
+ "evidence": [{"path": "src/listener.ts", "line": 12}]}
+```
+
 ## Knowledge
 
 | Tool | Does | Key arguments |

@@ -458,6 +458,20 @@ impl Worker {
                             "version":publication.version,"status":"alias"}));
                     }
                 }
+                // The branch's service mesh, read from the same checkout, for the Broker's mesh.
+                match mesh_document(&src, &job_dir.join("mesh"), project, branch, commit) {
+                    Ok(document) => {
+                        match self.broker.put_mesh(&project.id, branch, &document).await {
+                            Ok(()) => log.line(format!(
+                                "mesh: {} interfaces, {} dependencies",
+                                document.interfaces.len(),
+                                document.dependencies.len()
+                            )),
+                            Err(error) => log.line(format!("mesh push failed: {error}")),
+                        }
+                    }
+                    Err(error) => log.line(format!("mesh failed: {error}")),
+                }
                 // Retention: keep `retain` snapshots plus `latest`; a failure becomes a prune job.
                 let mut unpublished = Vec::new();
                 let mut prune_error = None;
@@ -686,4 +700,30 @@ fn scip_lines(path: &std::path::Path) -> Vec<String> {
         .take(40)
         .map(|line| super::git::redact(line.get(..line.len().min(400)).unwrap_or(line)))
         .collect()
+}
+
+/// The mesh document of one indexed checkout. A mesh failure never fails the index job.
+fn mesh_document(
+    src: &std::path::Path,
+    store: &std::path::Path,
+    project: &super::wire::LeasedProject,
+    branch: &str,
+    commit: &str,
+) -> std::io::Result<graphit_mesh::MeshDocument> {
+    let brand = graphit_core::brand::Brand::default();
+    let scope = graphit_mesh::scope(src, brand.directory())?;
+    let declarations = src
+        .join(brand.directory())
+        .join(graphit_mesh::declaration::FILE_NAME);
+    let refresh = graphit_mesh::Store::new(store).refresh(
+        &scope,
+        &declarations,
+        graphit_mesh::ProjectRef {
+            id: project.id.clone(),
+            name: project.name.clone(),
+        },
+        branch,
+        Some(commit.to_owned()),
+    )?;
+    Ok(refresh.document)
 }

@@ -370,6 +370,12 @@ impl TaskServer {
         if self.0.stop.is_cancelled() {
             return Err(failure("stopped"));
         }
+        if operation == "mesh_read" {
+            let value = self
+                .broker_mesh(arguments.input, principal, backend, original)
+                .await?;
+            return Ok(BrowserReadOutput::Json(value));
+        }
         if operation.starts_with("answer_") || operation.starts_with("user_answer_") {
             let scope = if operation.starts_with("user_") {
                 crate::foreground_answers::Scope::User
@@ -985,6 +991,7 @@ pub(crate) mod live;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod live_execute;
 mod local;
+mod mesh;
 
 #[cfg(test)]
 mod response_tests {

@@ -17,6 +17,7 @@ New here? Start with [Getting started](guides/getting-started.md).
 | [Code investigation (AST)](guides/code-investigation.md) | search code, query the code graph and read source |
 | [Knowledge](guides/knowledge.md) | turn your docs into a searchable wiki |
 | [Memory](guides/memory.md) | keep decisions and corrections across sessions |
+| [Service mesh](guides/mesh.md) | which systems call, publish to, link or read from each other, per version; impact and drift across projects |
 | [Answers](guides/answers.md) | keep, fix, search and share explanations, including every Live search answer |
 | [Tasks](guides/tasks.md) | track agent work in sessions and tasks |
 | [Hub](guides/hub.md) | share skills, agents, rules, MCP servers and indexed contexts |
@@ -30,7 +31,7 @@ New here? Start with [Getting started](guides/getting-started.md).
 
 ## Reference
 
-- [MCP tools](guides/mcp_tools_reference.md) — the 29 agent tools, with examples.
+- [MCP tools](guides/mcp_tools_reference.md) — the 34 agent tools, with examples.
 - [CLI](reference/cli.md) — every command, grouped by purpose.
 - [Configuration keys](reference/configuration-keys.md) — settings and defaults.
 - [AST profile fields](reference/ast-profiles.md) — YAML schema of language profiles.

@@ -15,7 +15,7 @@ pub mod role_instructions;
 
 /// Agent tool names, without the brand prefix, that templates may name as
 /// `{{ mcp_tool_<name> }}`. graphit-app's catalogue test keeps this list equal to its entries.
-pub const AGENT_TOOLS: [&str; 31] = [
+pub const AGENT_TOOLS: [&str; 34] = [
     "search",
     "ast_search",
     "ast_query",
@@ -23,6 +23,9 @@ pub const AGENT_TOOLS: [&str; 31] = [
     "ast_source",
     "ast_neighborhood",
     "ast_reach",
+    "mesh",
+    "mesh_save",
+    "mesh_delete",
     "knowledge_search",
     "knowledge_get",
     "knowledge_list",

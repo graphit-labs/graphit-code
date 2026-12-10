@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/graphit-core", "crates/graphit-process", "crates/graphit-http", "crates/graphit-fs", "crates/graphit-hub", "crates/graphit-auth", "crates/graphit-data", "crates/graphit-ast", "crates/graphit-records", "crates/graphit-ai", "crates/graphit-runtime", "crates/graphit-knowledge", "crates/graphit-app", "crates/graphit-daemon", "xtask"]
+members = ["crates/graphit-core", "crates/graphit-process", "crates/graphit-http", "crates/graphit-fs", "crates/graphit-hub", "crates/graphit-auth", "crates/graphit-data", "crates/graphit-ast", "crates/graphit-records", "crates/graphit-ai", "crates/graphit-runtime", "crates/graphit-knowledge", "crates/graphit-mesh", "crates/graphit-app", "crates/graphit-daemon", "xtask"]
 resolver = "3"
 
 [workspace.package]

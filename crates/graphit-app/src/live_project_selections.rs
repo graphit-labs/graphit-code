@@ -13,8 +13,8 @@ type Selection = (ProjectPaths, ProjectId, VersionContext);
 /// the immutable identity remains the only key used by requests and selections.
 #[derive(serde::Serialize)]
 pub(crate) struct ProjectName {
-    project_id: ProjectId,
-    name: String,
+    pub(crate) project_id: ProjectId,
+    pub(crate) name: String,
 }
 
 pub(crate) fn project_names<'a>(

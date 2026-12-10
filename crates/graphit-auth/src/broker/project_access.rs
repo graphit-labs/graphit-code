@@ -146,4 +146,45 @@ impl BrokerProjectAccess {
             status => Err(BrokerProjectError::Http(status)),
         }
     }
+
+    /// The caller's view of the Broker's service mesh: `GET /v1/mesh…` (`path_and_query`
+    /// starts with `/v1/mesh`) with the caller's Broker token. The Broker anonymises every
+    /// system the caller may not read. Returns the status and the JSON body as sent.
+    pub async fn mesh(
+        &self,
+        caller: &BrokerIdentity,
+        path_and_query: &str,
+        original: &RequestContext<'_>,
+    ) -> Result<(StatusCode, Vec<u8>), BrokerProjectError> {
+        if !path_and_query.starts_with("/v1/mesh") {
+            return Err(BrokerProjectError::Denied);
+        }
+        if caller.expires_at <= std::time::SystemTime::now() {
+            return Err(BrokerError::InvalidToken.into());
+        }
+        let base = self
+            .endpoint
+            .strip_suffix("/v1/project/access/authorize")
+            .ok_or(BrokerProjectError::InvalidResponse)?;
+        let url = format!("{base}{path_and_query}");
+        let authorization_text = Zeroizing::new(format!("Bearer {}", caller.bearer_for_broker()));
+        let mut authorization =
+            HeaderValue::from_str(&authorization_text).map_err(|_| BrokerError::InvalidToken)?;
+        authorization.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, authorization);
+        let response = self
+            .client
+            .execute(
+                NetworkRequest {
+                    method: Method::GET,
+                    url: &url,
+                    headers: &headers,
+                    body: &[],
+                },
+                NetworkRequestContext::with_deadline(original.deadline(), original.cancellation()),
+            )
+            .await?;
+        Ok((response.status(), response.body().to_vec()))
+    }
 }

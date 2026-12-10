@@ -701,6 +701,10 @@ async fn execute(
         op if op.references() => references::read(state, &principal, op, input, &original).await,
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         op if op.ast() => ast::execute(state, &principal, &selected, op, input, &original).await,
+        catalog::Operation::Mesh => {
+            crate::task_server::TaskServer::role_mesh(&selected, &principal, input, &original)
+                .map_err(error)
+        }
         _ => Err(error("unknown_tool")),
     }?;
     #[cfg(test)]

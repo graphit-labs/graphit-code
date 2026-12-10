@@ -56,6 +56,8 @@ impl TaskServer {
             Module::Memory
         } else if operation.starts_with("knowledge_") {
             Module::Knowledge
+        } else if operation.starts_with("mesh_") {
+            Module::Ast
         } else {
             Module::Task
         };
@@ -190,6 +192,19 @@ impl TaskServer {
             return Ok(BrowserReadOutput::Json(value));
         }
 
+        if operation.starts_with("mesh_") {
+            let value = self.local_mesh(
+                operation,
+                input,
+                &snapshot.projects,
+                selected,
+                caller,
+                &principal,
+                original,
+            )?;
+            self.check_browser_response(&value)?;
+            return Ok(BrowserReadOutput::Json(value));
+        }
         if operation.starts_with("memory_") {
             let query: crate::foreground_memory::Query =
                 serde_json::from_value(input.ok_or_else(|| fail("invalid_arguments"))?)

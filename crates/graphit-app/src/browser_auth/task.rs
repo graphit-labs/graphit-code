@@ -20,6 +20,9 @@ pub(super) fn router(
 ) -> Router {
     let input_bytes = tasks.browser_policy().0.max_input_bytes;
     let router = Router::new()
+        .route("/api/mesh", get(mesh))
+        .route("/api/mesh/system", get(mesh))
+        .route("/api/mesh/impact", get(mesh))
         .route("/api/tasks/context", post(context))
         .route("/api/tasks/contexts", post(contexts))
         .route("/api/tasks/catalogue", post(catalogue))
@@ -176,8 +179,19 @@ async fn read(
     arguments: Arguments,
     operation: &'static str,
 ) -> Response {
+    read_with(routes, jar, headers, arguments, operation, false).await
+}
+/// `readonly` admits a same-origin GET without an `Origin` header, like Live's reads.
+async fn read_with(
+    routes: Routes,
+    jar: CookieJar,
+    headers: HeaderMap,
+    arguments: Arguments,
+    operation: &'static str,
+    readonly: bool,
+) -> Response {
     let shared = &routes.sessions.0;
-    if let Err(error) = shared.origin(&headers) {
+    if let Err(error) = super::live::origin(shared, &headers, readonly) {
         return error.into_response();
     }
     let (id, entry) = match shared.session(&jar).await {
@@ -225,6 +239,47 @@ async fn read(
         return (shared.clear(jar, false), result.into_response()).into_response();
     }
     result.into_response()
+}
+/// `GET /api/mesh`, `/api/mesh/system` and `/api/mesh/impact`: the Broker's mesh as the
+/// signed-in user may see it; `project` names the system.
+async fn mesh(
+    State(routes): State<Routes>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    query: Result<axum::extract::Query<MeshQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let Ok(axum::extract::Query(query)) = query else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":{"code":"invalid_arguments"}})),
+        )
+            .into_response();
+    };
+    let input = match uri.path() {
+        "/api/mesh" => serde_json::json!({"operation": "graph", "versions": query.version}),
+        "/api/mesh/system" => serde_json::json!({
+            "operation": "system", "system": query.project, "version": query.version,
+        }),
+        _ => serde_json::json!({
+            "operation": "impact", "system": query.project, "version": query.version,
+            "kind": query.kind, "identity": query.identity, "depth": query.depth,
+        }),
+    };
+    let arguments = Arguments {
+        selection: Default::default(),
+        input: Some(input),
+    };
+    read_with(routes, jar, headers, arguments, "mesh_read", true).await
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeshQuery {
+    project: Option<String>,
+    version: Option<String>,
+    kind: Option<String>,
+    identity: Option<String>,
+    depth: Option<usize>,
 }
 macro_rules! route {
     ($function:ident, $operation:literal) => {

@@ -111,6 +111,24 @@ impl BrokerClient {
         Err(BrokerError::Refused(status.as_u16(), code))
     }
 
+    /// Replaces the project version's service mesh document.
+    pub async fn put_mesh(
+        &self,
+        project: &str,
+        version: &str,
+        document: &graphit_mesh::MeshDocument,
+    ) -> Result<(), BrokerError> {
+        let version: String = url::form_urlencoded::byte_serialize(version.as_bytes()).collect();
+        self.call::<_, serde_json::Value>(
+            reqwest::Method::PUT,
+            &format!("/v1/mesh/projects/{project}?version={version}"),
+            document,
+            Duration::from_secs(30),
+        )
+        .await
+        .map(|_| ())
+    }
+
     pub async fn register(
         &self,
         worker: &str,

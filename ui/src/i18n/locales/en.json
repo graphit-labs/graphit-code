@@ -84,7 +84,9 @@
     "since_after_until": "The period starts after it ends.",
     "invalid_limit": "Too many results were asked for.",
     "search_unavailable": "Search isn't available right now.",
-    "invalid_output": "The agent's reply wasn't in the expected form, so nothing changed."
+    "invalid_output": "The agent's reply wasn't in the expected form, so nothing changed.",
+    "mesh_system_not_found": "This system is no longer in the mesh. Its project may have been removed.",
+    "mesh_unavailable": "The mesh can't be read right now. Retry in a moment."
   },
   "nav": {
     "label": "Main",
@@ -101,7 +103,8 @@
     "expand": "Expand sidebar",
     "live": "Live search",
     "answers": "Answers",
-    "search": "Search"
+    "search": "Search",
+    "mesh": "Mesh"
   },
   "project": {
     "switch": "Project: {{name}}. Switch project",
@@ -146,7 +149,8 @@
       "empty": "Empty",
       "error": "Errors",
       "no_model": "No model",
-      "no_agent": "No agent"
+      "no_agent": "No agent",
+      "large": "Large mesh"
     }
   },
   "palette": {
@@ -1445,5 +1449,142 @@
     "bucketCount_one": "{{count}} match",
     "bucketCount_other": "{{count}} matches",
     "undated": "Undated (code)"
+  },
+  "mesh": {
+    "title": "Mesh",
+    "description": "How your systems depend on each other, per version: who calls, publishes to, links against or reads from whom.",
+    "counts": "{{systems}} systems · {{edges}} relations",
+    "scope": {
+      "local": "This machine's projects",
+      "broker": "Broker mesh"
+    },
+    "restricted": "restricted system",
+    "kinds": {
+      "http": "HTTP",
+      "grpc": "gRPC",
+      "graphql": "GraphQL",
+      "topic": "Topics and queues",
+      "package": "Packages",
+      "database": "Databases"
+    },
+    "statuses": {
+      "resolved": "Resolved",
+      "ambiguous": "Ambiguous",
+      "external": "External",
+      "drift": "Drift",
+      "unresolved": "Unresolved"
+    },
+    "statusHelp": {
+      "resolved": "one system provides what the consumer uses.",
+      "ambiguous": "several systems provide it; the first is drawn.",
+      "external": "no system in this mesh provides it.",
+      "drift": "the provider's matched version no longer offers it.",
+      "unresolved": "the consumer's target could not be matched."
+    },
+    "origins": {
+      "extracted": "Extracted",
+      "declared": "Declared",
+      "agent": "Agent"
+    },
+    "confidence": {
+      "high": "High confidence",
+      "medium": "Medium confidence",
+      "low": "Low confidence"
+    },
+    "versionMode": {
+      "label": "Versions",
+      "default": "Default versions",
+      "all": "All versions"
+    },
+    "filters": {
+      "kinds": "Kinds",
+      "statuses": "Statuses",
+      "clear": "Clear filters"
+    },
+    "legend": {
+      "title": "Legend",
+      "kinds": "Edge colour: kind",
+      "statuses": "Edge line: status",
+      "nodes": "Nodes",
+      "system": "System",
+      "restricted": "Restricted system (your grants don't cover it)",
+      "outside": "Target outside the mesh"
+    },
+    "search": {
+      "label": "Find a system",
+      "placeholder": "Find a system by name or alias",
+      "results": "Systems",
+      "none": "No system matches"
+    },
+    "graph": {
+      "label": "Mesh graph: {{systems}} systems, {{edges}} relations",
+      "laying": "Laying out the graph",
+      "controls": "Graph view",
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "fit": "Fit to screen"
+    },
+    "empty": {
+      "title": "No systems in the mesh yet",
+      "body": "The mesh fills in as projects are indexed: each one records what it provides and what it consumes, and the relations between them appear here.",
+      "declare": "To declare aliases and relations the code cannot show (a base URL from the environment, a service alias), add them to"
+    },
+    "panel": {
+      "label": "Details",
+      "idleTitle": "Select a system or relation",
+      "idleBody": "Click a node or an edge, find a system by name, or pick an issue below."
+    },
+    "system": {
+      "current": "This project",
+      "close": "Close",
+      "restrictedBody": "Your grants don't cover this system. Its relations are shown without its name, versions or evidence.",
+      "version": "Version",
+      "sections": "System details",
+      "provides": "Provides",
+      "consumes": "Consumes",
+      "edges": "Edges",
+      "evidence": "Evidence",
+      "noInterfaces": "This version provides no interfaces.",
+      "noDependencies": "This version consumes nothing from other systems.",
+      "notResolved": "No relation",
+      "noEvidence": "No evidence recorded.",
+      "inbound": "Inbound",
+      "outbound": "Outbound",
+      "no_inbound": "No system consumes this one.",
+      "no_outbound": "This system consumes nothing."
+    },
+    "edge": {
+      "title": "Relation",
+      "to": "to",
+      "from": "from",
+      "consumes": "consumes from",
+      "target": "Named target",
+      "candidates": "Candidates",
+      "origins": "Found by",
+      "noEvidence": "No evidence visible to you."
+    },
+    "impact": {
+      "button": "Impact",
+      "run": "Impact of {{identity}}",
+      "title": "Impact",
+      "of": "Provided by {{system}}",
+      "clear": "Clear impact",
+      "none": "No system consumes this interface.",
+      "count_one": "{{count}} system is affected, nearest first.",
+      "count_other": "{{count}} systems are affected, nearest first.",
+      "depth_one": "Direct consumers",
+      "depth_other": "{{count}} steps away",
+      "via": "via {{path}}"
+    },
+    "issues": {
+      "title": "Issues",
+      "noneTitle": "No issues",
+      "noneBody": "No relation drifts, is unresolved or is ambiguous.",
+      "status": "Issue status",
+      "all": "All",
+      "kind": "Issue kind",
+      "allKinds": "All kinds",
+      "filtered": "No issue matches these filters."
+    }
   }
 }

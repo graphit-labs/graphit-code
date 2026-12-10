@@ -129,6 +129,7 @@ fn ui_path(path: &str) -> bool {
         || path == "/api/projects"
         || path == "/api/records/references"
         || path == "/api/search"
+        || path == "/api/mesh"
         || [
             "/api/index/",
             "/api/live/",
@@ -141,6 +142,7 @@ fn ui_path(path: &str) -> bool {
             "/api/ast/",
             "/api/hub/",
             "/api/now/web/",
+            "/api/mesh/",
         ]
         .iter()
         .any(|prefix| path.starts_with(prefix))
@@ -337,6 +339,9 @@ async fn execute(
                     }
                     None => failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
                 }
+            }
+            "/api/mesh" | "/api/mesh/system" | "/api/mesh/impact" => {
+                mesh(ui, &path, request.uri(), original).await
             }
             _ => failure(StatusCode::NOT_FOUND, "unknown_operation"),
         };
@@ -648,6 +653,53 @@ async fn execute(
                 response
             }
         }
+        Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+
+/// `GET /api/mesh`, `/api/mesh/system` and `/api/mesh/impact`: the local mesh, resolved over
+/// the local projects; `project` names the system (an id or name), not the selection.
+async fn mesh(
+    ui: &LocalUi,
+    path: &str,
+    uri: &axum::http::Uri,
+    original: &RequestContext<'_>,
+) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Query {
+        project: Option<String>,
+        version: Option<String>,
+        kind: Option<String>,
+        identity: Option<String>,
+        depth: Option<usize>,
+    }
+    let Ok(axum::extract::Query(query)) = axum::extract::Query::<Query>::try_from_uri(uri) else {
+        return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
+    };
+    let input = match path {
+        // The page filters kinds itself; `version` chooses default or every version.
+        "/api/mesh" => json!({"operation": "graph", "versions": query.version}),
+        "/api/mesh/system" => {
+            json!({"operation": "system", "system": query.project, "version": query.version})
+        }
+        _ => json!({
+            "operation": "impact", "system": query.project, "version": query.version,
+            "kind": query.kind, "identity": query.identity, "depth": query.depth,
+        }),
+    };
+    let Some(caller) = runtime_caller(ui, &mut None, original) else {
+        return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable");
+    };
+    let arguments = crate::task_server::request::Arguments {
+        selection: Default::default(),
+        input: Some(input),
+    };
+    match ui.source.task_server() {
+        Ok(tasks) => tasks
+            .read_local(arguments, "mesh_read", &caller, original)
+            .await
+            .into_response(),
         Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
     }
 }

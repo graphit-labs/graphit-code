@@ -23,6 +23,7 @@ pub(crate) fn router() -> Router {
         .route("/work/tasks/{task_id}", get(index))
         .route("/code", get(index))
         .route("/code/symbol/{entity_key}", get(index))
+        .route("/mesh", get(index))
         .route("/memory", get(index))
         .route("/memory/{scope}/{memory_id}", get(index))
         .route("/answers", get(index))

@@ -67,6 +67,7 @@ graphit-process = { path = "../graphit-process" }
 graphit-http = { path = "../graphit-http" }
 graphit-daemon = { path = "../graphit-daemon" }
 graphit-ast = { path = "../graphit-ast" }
+graphit-mesh = { path = "../graphit-mesh" }
 scip.workspace = true
 protobuf.workspace = true
 graphit-auth = { path = "../graphit-auth" }

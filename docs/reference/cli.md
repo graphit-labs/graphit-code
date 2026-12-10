@@ -77,6 +77,23 @@ Graphit's own installation directory), never an agent's home configuration such 
 | `index status` | indexing state, and the embedding space with each module's `embedded` of `total` |
 | `index run [--module ast\|knowledge] [--wait-ms N]` | request a rescan |
 
+## Service mesh
+
+The [service mesh](../guides/mesh.md) of this checkout, resolved against the other installed projects.
+
+| Command | Does |
+|---|---|
+| `mesh graph [--versions default\|all]` | every system and edge |
+| `mesh system [SYSTEM] [--version V]` | one system's interfaces, dependencies and edges (default: this checkout) |
+| `mesh consumers [SYSTEM] [--version V] [--kind K] [--identity I]` | systems that depend on it |
+| `mesh providers [SYSTEM] [--version V] [--kind K] [--identity I]` | systems it depends on |
+| `mesh impact --kind K [--identity I] [SYSTEM] [--version V] [--depth N]` | systems affected by changing an interface, transitively (depth 1–8, default 3) |
+| `mesh drift [SYSTEM]` | drift, unresolved and ambiguous edges |
+| `mesh save provides\|consumes\|alias\|ignore <identity> [--kind K] [--role R] [--version V] [--target P] [--target-version V] [--evidence PATH[:LINE]]... [--note N]` | declare it in `.graphit/mesh.yaml` |
+| `mesh delete provides\|consumes\|alias\|ignore <identity> [--kind K] [--target P]` | remove a declaration |
+
+Kinds: `http`, `grpc`, `graphql`, `topic`, `package`, `database`.
+
 ## Knowledge
 
 | Command | Does |
