@@ -585,8 +585,10 @@ fn shared_lock_deadline_cancellation_and_concurrent_managers() {
     let manager = registry(root, "graphit");
     let cancel = Cancellation::default();
     std::thread::scope(|scope| {
+        // Cancel while waiting for the lock: reconcile first runs `git --version`,
+        // which can take well over 50 ms on a Windows runner, so leave it room.
         scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_secs(1));
             cancel.cancel();
         });
         let error = manager.reconcile(&[], &cancel).unwrap_err();
