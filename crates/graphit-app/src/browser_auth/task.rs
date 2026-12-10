@@ -24,6 +24,7 @@ pub(super) fn router(
         .route("/api/mesh/system", get(mesh))
         .route("/api/mesh/impact", get(mesh))
         .route("/api/mesh/outage", get(mesh))
+        .route("/api/mesh/lookup", get(mesh))
         .route("/api/tasks/context", post(context))
         .route("/api/tasks/contexts", post(contexts))
         .route("/api/tasks/catalogue", post(catalogue))
@@ -241,7 +242,7 @@ async fn read_with(
     }
     result.into_response()
 }
-/// `GET /api/mesh`, `/api/mesh/system`, `/api/mesh/impact` and `/api/mesh/outage`: the Broker's mesh as the
+/// `GET /api/mesh`, `/api/mesh/system`, `/api/mesh/impact`, `/api/mesh/outage` and `/api/mesh/lookup`: the Broker's mesh as the
 /// signed-in user may see it; `project` names the system.
 async fn mesh(
     State(routes): State<Routes>,
@@ -265,6 +266,9 @@ async fn mesh(
         "/api/mesh/outage" => serde_json::json!({
             "operation": "outage", "system": query.project, "depth": query.depth,
         }),
+        "/api/mesh/lookup" => serde_json::json!({
+            "operation": "lookup", "query": query.query, "node": query.node,
+        }),
         _ => serde_json::json!({
             "operation": "impact", "system": query.project, "version": query.version,
             "kind": query.kind, "identity": query.identity, "depth": query.depth,
@@ -284,6 +288,8 @@ struct MeshQuery {
     kind: Option<String>,
     identity: Option<String>,
     depth: Option<usize>,
+    query: Option<String>,
+    node: Option<String>,
 }
 macro_rules! route {
     ($function:ident, $operation:literal) => {

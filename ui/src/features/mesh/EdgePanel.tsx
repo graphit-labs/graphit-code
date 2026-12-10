@@ -1,36 +1,25 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowRight, Crosshair, EyeOff, X } from 'lucide-react'
-import type { MeshEdge, MeshEndpoint, MeshScope, MeshWriteSelection } from '@/api/mesh'
+import { ArrowRight, Crosshair, Trash2, X } from 'lucide-react'
+import { MESH_FILE, type MeshEdge, type MeshEndpoint, type MeshScope, type MeshWriteSelection } from '@/api/mesh'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { DeclarationDialog, type ProjectOption } from './Declarations'
-import { DECLARATIONS_FILE, useDeclare } from './declare'
-import { endpointLabel, targetText, type MeshElements } from './elements'
+import { RetargetDialog } from './dialogs'
+import { useMeshEdit } from './editing'
+import { endpointLabel, type MeshElements } from './elements'
 import type { MeshSelection } from './MeshGraph'
-import { EvidenceText, KindBadge, StatusBadge } from './parts'
+import { EvidenceText, KindBadge, OriginBadge, StatusBadge } from './parts'
 
 /**
- * One relation: who consumes what from whom, its status and the consumer's evidence. In the
- * local scope, a relation from a project can be fixed in its `.graphit/mesh.yaml`.
+ * One relation: who consumes what from whom, its status, its note and the consumer's evidence.
+ * In the local scope, a drifting or unresolved relation of a local project can be pointed at
+ * another system or removed from its mesh file.
  */
-export function EdgePanel({
-  edge,
-  elements,
-  onSelect,
-  scope = 'broker',
-  projects = [],
-}: {
-  edge: MeshEdge
-  elements: MeshElements
-  onSelect: (selection: MeshSelection) => void
-  scope?: MeshScope
-  projects?: ProjectOption[]
-}) {
+export function EdgePanel({ edge, elements, onSelect, scope = 'broker' }: { edge: MeshEdge; elements: MeshElements; onSelect: (selection: MeshSelection) => void; scope?: MeshScope }) {
   const { t } = useTranslation()
   const consumer = elements.resolve(edge.from)
-  const editable = scope === 'local' && consumer?.type === 'project' && !consumer.anonymous
+  const editable = scope === 'local' && consumer?.type === 'project' && !consumer.anonymous && !consumer.unmapped && (edge.status === 'drift' || edge.status === 'unresolved')
   const selection: MeshWriteSelection = { project: edge.from.system, version: edge.from.version }
   return (
     <section aria-labelledby="mesh-edge-title" className="rounded-lg border bg-surface">
@@ -55,33 +44,19 @@ export function EdgePanel({
         <div className="flex flex-wrap items-center gap-2">
           <SystemLink endpoint={edge.from} elements={elements} onSelect={onSelect} />
           <ArrowRight aria-label={t('mesh.edge.consumes')} className="size-4 text-fg-subtle" />
-          {edge.to ? <SystemLink endpoint={edge.to} elements={elements} onSelect={onSelect} /> : <span className="font-mono">{targetText(edge)}</span>}
+          {edge.to ? <SystemLink endpoint={edge.to} elements={elements} onSelect={onSelect} /> : <span className="italic text-fg-muted">{t('mesh.edge.noTarget')}</span>}
         </div>
-        {edge.to && edge.target && (
-          <p>
-            <span className="text-fg-muted">{t('mesh.edge.target')}</span> <span className="font-mono">{targetText(edge)}</span>
-          </p>
-        )}
-        {edge.status === 'ambiguous' && edge.candidates.length > 0 && (
+        {edge.note && (
           <div>
-            <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">{t('mesh.edge.candidates')}</h3>
-            <ul aria-label={t('mesh.edge.candidates')} className={editable ? 'grid gap-1' : 'flex flex-wrap gap-x-3'}>
-              {edge.candidates.map((candidate) => (
-                <li key={`${candidate.system}@${candidate.version}`} className="flex items-center gap-2">
-                  <SystemLink endpoint={candidate} elements={elements} onSelect={onSelect} />
-                  {editable && <UseProvider edge={edge} candidate={candidate} selection={selection} elements={elements} />}
-                </li>
-              ))}
-            </ul>
+            <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">{t('mesh.edge.note')}</h3>
+            <p>{edge.note}</p>
           </div>
         )}
         {edge.origins.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-fg-muted">{t('mesh.edge.origins')}</span>
             {edge.origins.map((origin) => (
-              <Badge key={origin} tone={origin === 'extracted' ? 'neutral' : 'accent'}>
-                {t(`mesh.origins.${origin}`)}
-              </Badge>
+              <OriginBadge key={origin} origin={origin} />
             ))}
           </div>
         )}
@@ -99,73 +74,48 @@ export function EdgePanel({
             </ul>
           )}
         </div>
-        {editable && consumer && <FixRelation edge={edge} selection={selection} consumer={consumer.label} projects={projects} />}
+        {editable && consumer && <FixRelation edge={edge} selection={selection} consumer={consumer.label} onDone={() => onSelect({ type: 'system', key: consumer.key })} />}
       </div>
     </section>
   )
 }
 
-/** Quick fixes written to the consumer's declarations: ignore the dependency, or name its provider. */
-function FixRelation({ edge, selection, consumer, projects }: { edge: MeshEdge; selection: MeshWriteSelection; consumer: string; projects: ProjectOption[] }) {
+/** Fixes written to the consumer's mesh file: point the dependency at another system, or remove it. */
+function FixRelation({ edge, selection, consumer, onDone }: { edge: MeshEdge; selection: MeshWriteSelection; consumer: string; onDone: () => void }) {
   const { t } = useTranslation()
-  const declare = useDeclare()
-  const [ignoring, setIgnoring] = useState(false)
-  const [choosing, setChoosing] = useState(false)
-  const open = edge.status === 'unresolved' || edge.status === 'ambiguous'
+  const edit = useMeshEdit()
+  const [retargeting, setRetargeting] = useState(false)
+  const [removing, setRemoving] = useState(false)
   return (
     <div className="border-t pt-4">
       <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">{t('mesh.fix.title')}</h3>
-      <p className="mb-2 text-xs text-fg-muted">{t('mesh.fix.help', { system: consumer, file: DECLARATIONS_FILE })}</p>
+      <p className="mb-2 text-xs text-fg-muted">{t('mesh.fix.help', { system: consumer, file: MESH_FILE })}</p>
       <div className="flex flex-wrap gap-2">
-        {open && (
-          <Button variant="secondary" size="sm" onClick={() => setChoosing(true)}>
-            <Crosshair />
-            {t('mesh.fix.choose')}
-          </Button>
-        )}
-        <Button variant="secondary" size="sm" onClick={() => setIgnoring(true)}>
-          <EyeOff />
-          {t('mesh.fix.ignore')}
+        <Button variant="secondary" size="sm" onClick={() => setRetargeting(true)}>
+          <Crosshair />
+          {t('mesh.fix.retarget')}
+        </Button>
+        <Button variant="danger-ghost" size="sm" onClick={() => setRemoving(true)}>
+          <Trash2 />
+          {t('mesh.fix.remove')}
         </Button>
       </div>
       <ConfirmDialog
-        open={ignoring}
-        onOpenChange={setIgnoring}
-        tone="primary"
-        title={t('mesh.fix.ignoreTitle')}
-        impact={t('mesh.fix.ignoreImpact', { identity: edge.identity, kind: t(`mesh.kinds.${edge.kind}`), system: consumer, file: DECLARATIONS_FILE })}
-        confirmLabel={t('mesh.fix.ignoreConfirm')}
-        pending={declare.pending}
-        onConfirm={() => void declare.save(selection, { side: 'ignore', kind: edge.kind, identity: edge.identity }).then(() => setIgnoring(false))}
+        open={removing}
+        onOpenChange={setRemoving}
+        title={t('mesh.fix.removeTitle')}
+        impact={t('mesh.fix.removeImpact', { identity: edge.identity, kind: t(`mesh.kinds.${edge.kind}`), system: consumer, file: MESH_FILE })}
+        confirmLabel={t('mesh.fix.removeConfirm')}
+        pending={edit.pending}
+        onConfirm={() =>
+          void edit.remove(selection, { side: 'consumes', kind: edge.kind, identity: edge.identity, ...(edge.to ? { target: edge.to.system } : {}) }).then((outcome) => {
+            setRemoving(false)
+            if (outcome.ok) onDone()
+          })
+        }
       />
-      <DeclarationDialog
-        open={choosing}
-        onOpenChange={setChoosing}
-        selection={selection}
-        systemName={consumer}
-        projects={projects}
-        initial={{ side: 'consumes', kind: edge.kind, identity: edge.identity, target: edge.target ?? '' }}
-      />
+      <RetargetDialog open={retargeting} onOpenChange={setRetargeting} edge={edge} selection={selection} systemName={consumer} onRetargeted={onDone} />
     </div>
-  )
-}
-
-/** Makes one candidate of an ambiguous relation its provider. */
-function UseProvider({ edge, candidate, selection, elements }: { edge: MeshEdge; candidate: MeshEndpoint; selection: MeshWriteSelection; elements: MeshElements }) {
-  const { t } = useTranslation()
-  const declare = useDeclare()
-  const label = endpointLabel(elements, candidate, t('mesh.restricted'))
-  if (candidate.system.startsWith('anon:')) return null
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      disabled={declare.pending}
-      aria-label={t('mesh.fix.use', { system: label })}
-      onClick={() => void declare.save(selection, { side: 'consumes', kind: edge.kind, identity: edge.identity, target: candidate.system })}
-    >
-      {t('mesh.fix.useShort')}
-    </Button>
   )
 }
 
@@ -176,7 +126,7 @@ function SystemLink({ endpoint, elements, onSelect }: { endpoint: MeshEndpoint; 
   const label = endpointLabel(elements, endpoint, t('mesh.restricted'), true)
   if (!node) return <span>{label}</span>
   return (
-    <Button variant="link" size="sm" className={node.anonymous ? 'italic text-fg-muted' : undefined} onClick={() => onSelect({ type: 'system', key: node.key })}>
+    <Button variant="link" size="sm" className={node.anonymous || node.unmapped ? 'italic text-fg-muted' : undefined} onClick={() => onSelect({ type: 'system', key: node.key })}>
       {label}
     </Button>
   )

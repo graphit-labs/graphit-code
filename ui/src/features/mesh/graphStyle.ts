@@ -81,15 +81,19 @@ export function graphStyle(p: Palette, large: boolean): StylesheetJson {
       },
     },
     {
-      // A host outside the mesh: muted, with a dashed outline.
+      // A project others point at whose mesh is not here: muted, with a dashed outline.
+      selector: 'node[?unmapped]',
+      style: { 'background-color': p['surface-2'], color: p['fg-muted'], 'border-style': 'dashed', 'border-color': p['fg-subtle'], 'border-width': 1.5 },
+    },
+    {
+      // A system outside Graphit: muted, with a dotted outline.
       selector: 'node[type = "external"]',
       style: {
         'background-color': p['surface-2'],
-        'border-style': 'dashed',
+        'border-style': 'dotted',
+        'border-width': 2,
         'border-color': p['fg-subtle'],
         color: p['fg-muted'],
-        'font-family': 'monospace',
-        'font-size': 11,
       },
     },
     {
@@ -110,7 +114,6 @@ export function graphStyle(p: Palette, large: boolean): StylesheetJson {
       selector: `edge[kind = "${kind}"]`,
       style: { 'line-color': p[`mesh-${kind}`], 'target-arrow-color': p[`mesh-${kind}`] },
     })),
-    { selector: 'edge[status = "ambiguous"]', style: { 'line-style': 'dotted', width: 2 } },
     { selector: 'edge[status = "external"], edge[status = "unresolved"]', style: { 'line-style': 'dashed', 'line-dash-pattern': [6, 4] } },
     { selector: 'edge[status = "unresolved"]', style: { opacity: 0.75 } },
     { selector: 'edge[status = "drift"]', style: { 'line-color': p.warning, 'target-arrow-color': p.warning, width: 2.6 } },

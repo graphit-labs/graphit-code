@@ -169,6 +169,34 @@ pub fn matches(kind: Kind, dependency: &str, interface: &str) -> bool {
     }
 }
 
+/// The identity as the mesh stores it, so the same interface written two ways is one entry.
+pub fn normalise(kind: Kind, identity: &str) -> String {
+    let identity = identity.trim();
+    match kind {
+        Kind::Http => match identity.split_once(char::is_whitespace) {
+            Some((method, path)) => http(method, path.trim()),
+            None => http("*", identity),
+        },
+        Kind::Database => identity
+            .split_once(':')
+            .and_then(|(engine, table)| self::table(Some(engine), table))
+            .or_else(|| self::table(None, identity))
+            .unwrap_or_else(|| identity.to_owned()),
+        // A URL, or `engine host[/name]`.
+        Kind::Resource => resource_url(identity)
+            .or_else(|| {
+                let (engine, rest) = identity.split_once(char::is_whitespace)?;
+                let rest = rest.trim();
+                let (host, name) = rest
+                    .split_once('/')
+                    .map_or((rest, None), |(h, n)| (h, Some(n)));
+                resource(engine, Some(host), name)
+            })
+            .unwrap_or_else(|| identity.to_ascii_lowercase()),
+        _ => identity.to_owned(),
+    }
+}
+
 /// The host a resource identity uses when it is local to the system that names it: a loopback
 /// address, a template placeholder or no host at all.
 pub const LOCAL_HOST: &str = "local";

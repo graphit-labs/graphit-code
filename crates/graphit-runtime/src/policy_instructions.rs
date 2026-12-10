@@ -134,6 +134,7 @@ pub fn policy_prompt(prompt: PolicyPrompt) -> PolicyTemplateSet {
             "policy/hooks/router.md",
             "policy/hooks/router-preamble.md",
             "policy/hooks/core-invariant.md",
+            "policy/hooks/mesh-state.md",
             "shared/agent-workflow.md",
             "policy/hooks/cursor-compensation.md",
             "policy/hooks/antigravity-compensation.md"

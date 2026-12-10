@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import type { EdgeStatus, MeshEvidence, MeshKind } from '@/api/mesh'
+import type { EdgeStatus, MeshEvidence, MeshFileEvidence, MeshKind, MeshOrigin } from '@/api/mesh'
 import { Badge, type BadgeProps } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 
@@ -25,7 +25,6 @@ const STROKE: Record<MeshKind, string> = {
 
 const TONE: Record<EdgeStatus, NonNullable<BadgeProps['tone']>> = {
   resolved: 'success',
-  ambiguous: 'info',
   external: 'outline',
   drift: 'warning',
   unresolved: 'danger',
@@ -52,7 +51,7 @@ export function StatusBadge({ status }: { status: EdgeStatus }) {
 
 /** A short line drawn the way the graph draws an edge of this status. */
 export function EdgeSample({ status, kind = 'http' }: { status: EdgeStatus; kind?: MeshKind }) {
-  const dash = status === 'ambiguous' ? '1.5 3' : status === 'external' || status === 'unresolved' ? '5 3' : undefined
+  const dash = status === 'external' || status === 'unresolved' ? '5 3' : undefined
   return (
     <svg aria-hidden viewBox="0 0 32 8" className="h-2 w-8 shrink-0">
       <line
@@ -70,10 +69,18 @@ export function EdgeSample({ status, kind = 'http' }: { status: EdgeStatus; kind
   )
 }
 
-export function EvidenceText({ evidence }: { evidence: MeshEvidence }) {
+/** Where in the code: `path:line`, or the path alone when the evidence names no line. */
+export function EvidenceText({ evidence }: { evidence: MeshEvidence | MeshFileEvidence }) {
+  const line = 'start_line' in evidence ? evidence.start_line : evidence.line
   return (
     <span className="truncate font-mono text-xs text-fg-muted" title={evidence.path}>
-      {evidence.path}:{evidence.start_line}
+      {line ? `${evidence.path}:${line}` : evidence.path}
     </span>
   )
+}
+
+/** Who recorded an entry: an agent while working, or a person. */
+export function OriginBadge({ origin }: { origin: MeshOrigin }) {
+  const { t } = useTranslation()
+  return <Badge tone={origin === 'person' ? 'accent' : 'neutral'}>{t(`mesh.origins.${origin}`)}</Badge>
 }

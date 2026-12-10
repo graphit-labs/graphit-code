@@ -3,25 +3,15 @@
 
 use crate::identity;
 use crate::model::{
-    Edge, EdgeStatus, Effect, Endpoint, IMPACT_FORMAT, Impact, ImpactEntry, Kind, MeshGraph,
-    OUTAGE_FORMAT, Outage, OutageEntry, SystemNode,
+    Edge, Effect, Endpoint, IMPACT_FORMAT, Impact, ImpactEntry, Kind, MeshGraph, OUTAGE_FORMAT,
+    Outage, OutageEntry, SystemNode,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// Whether `edge` reaches `system`, as its provider or one of its ambiguous candidates.
+/// Whether `edge` points at `system`. Every edge with a target carries a change or an outage,
+/// whatever its status: a drifted or unmapped provider is still the one the consumer calls.
 fn points_to(edge: &Edge, system: &str) -> bool {
     edge.to.as_ref().is_some_and(|to| to.system == system)
-        || edge.candidates.iter().any(|c| c.system == system)
-}
-
-/// Edges a change or an outage travels along: those that reach a provider. Unresolved edges
-/// name none; external ones only matter for an outage of the outside host.
-fn live(edge: &Edge, external: bool) -> bool {
-    match edge.status {
-        EdgeStatus::Resolved | EdgeStatus::Ambiguous | EdgeStatus::Drift => true,
-        EdgeStatus::External => external,
-        EdgeStatus::Unresolved => false,
-    }
 }
 
 /// Breadth-first walk from `origin` against the edges' direction (provider to consumer),
@@ -91,8 +81,8 @@ pub fn impact(
     max_depth: usize,
 ) -> Option<Impact> {
     node(graph, &origin.system)?;
-    let wanted = crate::declaration::normalise_identity(kind, identity);
-    let edges: Vec<&Edge> = graph.edges.iter().filter(|e| live(e, false)).collect();
+    let wanted = identity::normalise(kind, identity);
+    let edges: Vec<&Edge> = graph.edges.iter().collect();
     let reached = walk(
         &edges,
         &origin.system,
@@ -141,11 +131,11 @@ fn carries(kind: Kind) -> Option<Effect> {
 }
 
 /// Systems affected, directly or through others, if `system` (a project, resource or outside
-/// host id) becomes unavailable. A system reached only through synchronous dependencies is
+/// system id) becomes unavailable. A system reached only through synchronous dependencies is
 /// `down`; one reached through a topic anywhere on every path is `degraded`.
 pub fn outage(graph: &MeshGraph, system: &str, max_depth: usize) -> Option<Outage> {
     let origin = node(graph, system)?.clone();
-    let edges: Vec<&Edge> = graph.edges.iter().filter(|e| live(e, true)).collect();
+    let edges: Vec<&Edge> = graph.edges.iter().collect();
     let down = walk(
         &edges,
         system,
@@ -189,13 +179,14 @@ pub fn outage(graph: &MeshGraph, system: &str, max_depth: usize) -> Option<Outag
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{GRAPH_FORMAT, NodeType, Scope};
+    use crate::model::{EdgeStatus, GRAPH_FORMAT, NodeType, Scope};
 
     fn system(id: &str, node: NodeType) -> SystemNode {
         SystemNode {
             id: id.into(),
             node,
             name: Some(id.into()),
+            description: None,
             anonymous: false,
             version: None,
             versions: Vec::new(),
@@ -204,6 +195,7 @@ mod tests {
             interfaces: 0,
             dependencies: 0,
             updated_at: None,
+            mapped: true,
         }
     }
 
@@ -230,9 +222,8 @@ mod tests {
             status,
             origins: Vec::new(),
             version: None,
-            target: None,
-            candidates: Vec::new(),
             evidence: Vec::new(),
+            note: None,
         }
     }
 
@@ -250,7 +241,7 @@ mod tests {
                 system("reports", p),
                 system("app", p),
                 system("resource:postgres://db", NodeType::Resource),
-                system("external:api.stripe.com", NodeType::External),
+                system("external:stripe", NodeType::External),
             ],
             edges: vec![
                 edge(
@@ -298,7 +289,7 @@ mod tests {
                     Kind::Http,
                     "POST /v1/charges",
                     "orders",
-                    "external:api.stripe.com",
+                    "external:stripe",
                     EdgeStatus::External,
                 ),
             ],
@@ -325,7 +316,7 @@ mod tests {
         );
         assert_eq!(down.systems[1].path, ["e2", "e1"]);
         assert_eq!(down.edges.len(), 4, "package edge e5 carries nothing");
-        let stripe = super::outage(&graph, "external:api.stripe.com", 1).unwrap();
+        let stripe = super::outage(&graph, "external:stripe", 1).unwrap();
         assert_eq!(stripe.systems.len(), 1);
         assert_eq!(stripe.systems[0].system.id, "orders");
         assert!(super::outage(&graph, "nope", 3).is_none());

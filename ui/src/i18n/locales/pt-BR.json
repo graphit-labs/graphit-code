@@ -90,10 +90,27 @@
     "invalid_identity": "Essa identidade não combina com o tipo. Compare com o exemplo abaixo do campo.",
     "kind_required": "Escolha um tipo.",
     "role_does_not_fit_side": "Esse papel não combina com esta seção.",
-    "declaration_not_found": "Essa declaração não está mais no arquivo.",
-    "declarations_unwritable": "O Graphit não conseguiu gravar .graphit/mesh.yaml. Verifique se o arquivo e a pasta permitem escrita.",
-    "invalid_declarations": "O .graphit/mesh.yaml tem um erro. Corrija à mão e tente de novo.",
-    "mesh_declarations_local_only": "As declarações só podem ser editadas nos projetos desta máquina."
+    "target_required": "Escolha o sistema que ele usa.",
+    "target_unknown": "Nenhum sistema registrado tem esse nome.",
+    "target_ambiguous": "Esse nome serve para mais de um sistema. Escolha o certo.",
+    "target_conflicts": "Já há um sistema registrado com nome parecido. Aponte para ele ou confirme que é outro sistema.",
+    "target_name_required": "Esse projeto não está instalado aqui: informe também o nome dele.",
+    "target_is_self": "Um sistema não pode depender de si mesmo.",
+    "target_is_resource": "Isso é um recurso: adicione-o como recurso, sem alvo.",
+    "target_not_allowed": "Esta entrada não leva alvo.",
+    "external_taken": "Esse sistema externo já está registrado. Aponte para ele em vez de registrá-lo de novo.",
+    "external_conflicts": "Já há um sistema registrado com nome parecido. Use-o ou confirme que é outro sistema.",
+    "resource_conflicts": "Já há um recurso registrado com servidor parecido. Use-o ou confirme que é outro servidor.",
+    "invalid_resource_identity": "Um recurso é motor://host[/nome], como postgres://orders-db/orders, ou uma URL de conexão.",
+    "alias_taken": "Outro sistema já usa esse nome.",
+    "alias_conflicts": "Esse nome parece o de outro sistema. Confirme que este sistema realmente usa esse nome.",
+    "name_required": "Informe o nome do sistema externo.",
+    "external_in_use": "Ainda há dependências apontando para este sistema externo. Remova-as ou mude o alvo delas antes.",
+    "mesh_entry_not_found": "Essa entrada não está mais no arquivo da malha.",
+    "evidence_required": "Diga onde no código ela é fornecida ou usada.",
+    "invalid_mesh_file": "O .graphit/mesh.yaml tem um erro. Corrija à mão e tente de novo.",
+    "mesh_file_unwritable": "O Graphit não conseguiu gravar .graphit/mesh.yaml. Verifique se o arquivo e a pasta permitem escrita.",
+    "mesh_file_local_only": "O arquivo da malha só pode ser editado nos projetos desta máquina."
   },
   "nav": {
     "label": "Principal",
@@ -1459,7 +1476,7 @@
   },
   "mesh": {
     "title": "Malha",
-    "description": "Como seus sistemas dependem uns dos outros, por versão: quem chama, publica para, depende de ou lê de quem.",
+    "description": "Como seus sistemas dependem uns dos outros, por versão: quem chama, publica para, usa como biblioteca ou lê de quem, como os agentes registram enquanto trabalham.",
     "counts": "{{systems}} sistemas · {{edges}} relações",
     "scope": {
       "local": "Projetos desta máquina",
@@ -1477,27 +1494,19 @@
     },
     "statuses": {
       "resolved": "Resolvida",
-      "ambiguous": "Ambígua",
-      "external": "Externa",
       "drift": "Divergente",
-      "unresolved": "Não resolvida"
+      "external": "Externa",
+      "unresolved": "Sem resolução"
     },
     "statusHelp": {
-      "resolved": "um sistema fornece o que o consumidor usa.",
-      "ambiguous": "vários sistemas fornecem; o primeiro é desenhado.",
-      "external": "nenhum sistema desta malha fornece.",
-      "drift": "a versão correspondente do fornecedor não oferece mais.",
-      "unresolved": "não foi possível associar o alvo do consumidor."
+      "resolved": "o alvo fornece o que o consumidor usa.",
+      "drift": "a malha do alvo não lista o que o consumidor usa: um dos lados está desatualizado.",
+      "external": "o alvo é um sistema fora do Graphit.",
+      "unresolved": "a malha do alvo não está aqui, ou a entrada não nomeia um alvo."
     },
     "origins": {
-      "extracted": "Extraída",
-      "declared": "Declarada",
-      "agent": "Agente"
-    },
-    "confidence": {
-      "high": "Confiança alta",
-      "medium": "Confiança média",
-      "low": "Confiança baixa"
+      "agent": "Agente",
+      "person": "Pessoa"
     },
     "versionMode": {
       "label": "Versões",
@@ -1516,9 +1525,10 @@
       "nodes": "Nós",
       "system": "Sistema",
       "restricted": "Sistema restrito (suas permissões não o cobrem)",
-      "outside": "Alvo sem nó (não resolvido, pacote de fora)",
+      "outside": "Relação sem alvo",
       "resource": "Recurso (servidor de banco, cache, broker…)",
-      "external": "Host fora da malha"
+      "unmapped": "Projeto cuja malha não está aqui",
+      "external": "Sistema fora do Graphit"
     },
     "search": {
       "label": "Encontrar um sistema",
@@ -1536,8 +1546,8 @@
     },
     "empty": {
       "title": "Nenhum sistema na malha ainda",
-      "body": "A malha se preenche conforme os projetos são indexados: cada um registra o que fornece e o que consome, e as relações entre eles aparecem aqui.",
-      "declare": "Para declarar apelidos e relações que o código não mostra (uma URL base vinda do ambiente, um apelido de serviço), adicione-os a"
+      "body": "Os agentes mantêm a malha atualizada enquanto trabalham: cada projeto registra o que fornece e o que consome, e as relações entre os sistemas aparecem aqui. Você também pode editá-la aqui.",
+      "file": "Cada projeto guarda sua malha em"
     },
     "panel": {
       "label": "Detalhes",
@@ -1568,10 +1578,10 @@
       "to": "para",
       "from": "de",
       "consumes": "consome de",
-      "target": "Alvo nomeado",
-      "candidates": "Candidatos",
-      "origins": "Encontrada por",
-      "noEvidence": "Nenhuma evidência visível para você."
+      "origins": "Registrada por",
+      "noEvidence": "Nenhuma evidência visível para você.",
+      "noTarget": "nenhum alvo nomeado",
+      "note": "Observação"
     },
     "impact": {
       "button": "Impacto",
@@ -1590,7 +1600,7 @@
     "issues": {
       "title": "Problemas",
       "noneTitle": "Nenhum problema",
-      "noneBody": "Nenhuma relação diverge, está sem resolução ou é ambígua.",
+      "noneBody": "Nenhuma relação diverge ou está sem resolução.",
       "status": "Situação do problema",
       "all": "Todos",
       "kind": "Tipo do problema",
@@ -1600,7 +1610,7 @@
     "nodes": {
       "project": "Sistema",
       "resource": "Recurso",
-      "external": "Host externo"
+      "external": "Sistema externo"
     },
     "outage": {
       "button": "E se cair?",
@@ -1632,65 +1642,146 @@
     },
     "resource": {
       "help": "Infraestrutura à qual os sistemas se conectam. Não tem documento próprio: o que aparece vem dos sistemas que o usam.",
-      "externalHelp": "Um host fora da malha que os sistemas chamam. A queda dele também pode ser seguida.",
+      "externalHelp": "Um sistema fora do Graphit que os sistemas usam. A queda dele também pode ser seguida.",
       "owners": "Dono",
       "localTo": "Local de",
       "consumers": "Usado por",
       "noConsumers": "Nenhum sistema o usa.",
-      "openRelation": "{{identity}} de {{system}}"
-    },
-    "declarations": {
-      "title": "Declarações",
-      "help": "O que o código não mostra, versionado com o código. As mudanças são gravadas no arquivo; faça commit para compartilhá-las.",
-      "add": "Adicionar",
-      "addTitle": "Adicionar uma declaração",
-      "addBody": "Gravada no {{file}} de {{system}}.",
-      "none": "Nada declarado ainda.",
-      "side": "Seção",
-      "sides": {
-        "provides": "Fornece",
-        "consumes": "Consome",
-        "ignore": "Ignorar",
-        "alias": "Apelido"
-      },
-      "groups": {
-        "provides": "Fornecidos",
-        "consumes": "Consumidos",
-        "ignore": "Ignorados",
-        "alias": "Apelidos"
-      },
-      "sideHelp": {
-        "provides": "Uma interface que este sistema oferece e o código não mostra.",
-        "consumes": "Algo que este sistema usa de outro; informe o fornecedor se souber.",
-        "ignore": "Um item extraído que está errado para este sistema; termine a identidade com * para casar um prefixo.",
-        "alias": "Um host ou nome de serviço que este sistema atende; chamadas a ele são resolvidas aqui."
-      },
-      "kind": "Tipo",
-      "identity": "Identidade",
-      "alias": "Host ou nome",
-      "example": "Por exemplo {{example}}",
-      "target": "Fornecedor (opcional)",
-      "targetHint": "Nome ou id de um projeto.",
-      "note": "Nota (opcional)",
-      "notePlaceholder": "Por que isto é declarado",
-      "identityRequired": "Informe uma identidade.",
-      "delete": "Excluir {{identity}}",
-      "deleteTitle": "Excluir esta declaração?",
-      "deleteImpact": "Remove {{identity}} do {{file}} de {{system}}. Faça commit do arquivo para compartilhar a mudança.",
-      "saved": "Gravado em {{file}}",
-      "deleted": "Removido de {{file}}",
-      "failed": "As declarações não foram alteradas"
+      "openRelation": "{{identity}} de {{system}}",
+      "id": "Id",
+      "aliases": "Também conhecido como"
     },
     "fix": {
       "title": "Corrigir esta relação",
       "help": "Grava no {{file}} de {{system}}.",
-      "choose": "Escolher fornecedor",
-      "ignore": "Não é uma dependência real",
-      "ignoreTitle": "Ignorar esta dependência?",
-      "ignoreImpact": "Adiciona uma regra para ignorar {{identity}} ({{kind}}) no {{file}} de {{system}}, e a relação sai da malha.",
-      "ignoreConfirm": "Ignorar",
-      "use": "Usar {{system}} como fornecedor",
-      "useShort": "Usar"
+      "retarget": "Mudar alvo",
+      "remove": "Remover dependência",
+      "removeTitle": "Remover esta dependência?",
+      "removeImpact": "Remove {{identity}} ({{kind}}) do {{file}} de {{system}}, e a relação sai da malha. Faça commit do arquivo para compartilhar a mudança.",
+      "removeConfirm": "Remover"
+    },
+    "emptyFile": {
+      "label": "Arquivo da malha vazio",
+      "title": "{{system}} ainda não tem relações registradas"
+    },
+    "unmapped": {
+      "badge": "Malha não está aqui",
+      "body": "Outros sistemas apontam para este projeto, mas a malha dele não está aqui: ele não está instalado nesta máquina ou ainda não tem arquivo de malha. O que aparece vem dos sistemas que apontam para ele."
+    },
+    "editor": {
+      "title": "Arquivo da malha",
+      "help": "Os agentes mantêm este arquivo atualizado enquanto trabalham; suas mudanças são gravadas nele. Faça commit para compartilhá-las.",
+      "description": "Descrição",
+      "descriptionPlaceholder": "Para que serve este sistema, em uma frase",
+      "editDescription": "Editar a descrição",
+      "noDescription": "Sem descrição ainda.",
+      "aliases": "Apelidos",
+      "noAliases": "Sem apelidos. Outros sistemas podem chamar este por um host ou nome de serviço.",
+      "newAlias": "Novo apelido",
+      "addAlias": "Adicionar apelido",
+      "removeAlias": "Remover o apelido {{alias}}",
+      "groups": {
+        "provides": "Fornecidos",
+        "consumes": "Consumidos",
+        "resources": "Recursos",
+        "externals": "Sistemas externos"
+      },
+      "none": {
+        "provides": "Nada fornecido ainda.",
+        "consumes": "Nada consumido ainda.",
+        "resources": "Nenhum recurso ainda.",
+        "externals": "Nenhum sistema externo registrado."
+      },
+      "addRelation": "Adicionar relação",
+      "addResource": "Adicionar recurso",
+      "addExternal": "Registrar sistema externo",
+      "empty": {
+        "title": "A malha deste sistema está vazia",
+        "body": "Os agentes mantêm a malha atualizada enquanto escrevem, editam e leem o código, então ela se preenche conforme trabalham. Você também pode registrar aqui o que este sistema fornece e usa.",
+        "add": "Adicionar a primeira relação"
+      },
+      "delete": "Excluir {{identity}}",
+      "deleteTitle": "Excluir esta entrada?",
+      "deleteImpact": "Remove {{identity}} do {{file}} de {{system}}. Faça commit do arquivo para compartilhar a mudança.",
+      "saved": "Gravado em {{file}}",
+      "deleted": "Removido de {{file}}",
+      "failed": "O arquivo da malha não foi alterado"
+    },
+    "relation": {
+      "title": "Adicionar uma relação",
+      "resourceTitle": "Adicionar um recurso",
+      "body": "Gravada no {{file}} de {{system}}.",
+      "side": "Seção",
+      "sides": {
+        "consumes": "Consome",
+        "provides": "Fornece"
+      },
+      "resourceSides": {
+        "consumes": "Usa",
+        "provides": "É dono"
+      },
+      "help": {
+        "consumes": "Algo que este sistema usa de outro sistema: escolha o sistema que ele usa.",
+        "provides": "Uma interface que este sistema oferece aos outros."
+      },
+      "resourceHelp": {
+        "consumes": "Um servidor de banco, cache, motor de busca, armazenamento de objetos ou broker ao qual este sistema se conecta.",
+        "provides": "Um recurso do qual este sistema é dono: quem o usa depende deste sistema."
+      },
+      "kind": "Tipo",
+      "identity": "Identidade",
+      "resource": "Recurso",
+      "example": "Por exemplo {{example}}",
+      "target": "Usa",
+      "targetVersion": "Versão do fornecedor (opcional)",
+      "version": "Versão ou restrição (opcional)",
+      "evidence": "Onde no código (opcional)",
+      "evidenceHint": "Um caminho, opcionalmente com :linha.",
+      "note": "Observação (opcional)",
+      "notePlaceholder": "Algo que o código não diz",
+      "identityRequired": "Informe uma identidade.",
+      "targetRequired": "Escolha o sistema que ele usa."
+    },
+    "picker": {
+      "placeholder": "Encontre um sistema por nome, apelido, host ou id",
+      "results": "Sistemas registrados",
+      "searching": "Procurando…",
+      "none": "Nenhum sistema registrado corresponde. Registre um sistema externo ou informe um projeto não instalado aqui.",
+      "similar": "Pode ser o mesmo sistema",
+      "change": "Escolher outro sistema",
+      "register": "Registrar um sistema externo",
+      "remote": "Um projeto não instalado aqui",
+      "remoteHelp": "Um projeto do Graphit que não está nesta máquina: informe o id e o nome do projeto como o Hub ou o Broker os mostram.",
+      "remoteId": "Id do projeto",
+      "remoteName": "Nome do projeto",
+      "remoteUse": "Usar este projeto",
+      "back": "Voltar à busca",
+      "notInstalled": "Projeto não instalado aqui"
+    },
+    "conflict": {
+      "candidates": "Sistemas que podem ser",
+      "use": "Usar este",
+      "useNamed": "Usar {{system}}",
+      "distinct": "É outro sistema"
+    },
+    "external": {
+      "title": "Registrar um sistema externo",
+      "body": "Um sistema fora do Graphit (uma API SaaS, um parceiro, um sistema legado), gravado no {{file}}. Registre cada um uma única vez.",
+      "name": "Nome",
+      "id": "Id (opcional)",
+      "idHint": "O nó dele é {{node}}.",
+      "aliases": "Hosts e outros nomes (opcional)",
+      "aliasesHint": "Separados por vírgulas ou espaços, como api.stripe.com.",
+      "note": "Observação (opcional)",
+      "notePlaceholder": "Para que é usado",
+      "nameRequired": "Informe um nome."
+    },
+    "retarget": {
+      "title": "Mudar o alvo desta dependência",
+      "body": "Aponta {{identity}} de {{system}} para outro sistema, no {{file}}.",
+      "target": "Usa",
+      "same": "Ela já aponta para esse sistema.",
+      "partial": "O novo alvo foi gravado, mas não foi possível remover a entrada antiga: {{reason}}"
     }
   }
 }

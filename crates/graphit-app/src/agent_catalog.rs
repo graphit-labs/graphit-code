@@ -222,7 +222,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         read_only: true,
         schema: schema::<input::Mesh>,
         parse: parse::<input::Mesh>,
-        description: "Service mesh: which systems this one calls, publishes to, links, reads from or connects to (databases, caches, search, object stores, brokers: kind resource), and which depend on it, across projects and versions. graph (every system, resource, outside host and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside host becomes unavailable), drift (calls nothing provides, ambiguous or unresolved) and declarations (the checkout's mesh.yaml). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
+        description: "Service mesh, which you keep current: how this system and the others depend on each other across projects and versions (HTTP, gRPC, GraphQL, topics, internal packages, tables and resources: databases, caches, search, object stores, brokers). lookup (registered systems a name, alias, host or id may mean: run it before naming a system), file (this checkout's .graphit/mesh.yaml), graph (every system, resource, outside system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside system becomes unavailable) and drift (dependencies whose target does not list them, or whose target's mesh is not here). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
         surfaces: AGENTS,
     },
     Entry {
@@ -231,7 +231,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         read_only: false,
         schema: schema::<input::MeshSave>,
         parse: parse::<input::MeshSave>,
-        description: "Record in the checkout's mesh declarations a relation code does not show: an interface this system provides, a dependency it consumes (target names the other project when known), an alias it answers to, or an ignore for a wrong extracted item. Save as soon as you create, discover or fix something that reaches another system; evidence points at the code.",
+        description: "Keep this system's mesh (.graphit/mesh.yaml) current in the same change as the code: record an interface it provides, a dependency it consumes (target: the registered system it uses, by id, name or alias; never a new name for a known system), a resource it uses or owns (kind resource, no target), an outside system it uses (side external: id, name, hosts as aliases), an alias other systems call it by, or its description. Save whenever you write, edit or find code that provides or uses something across a system boundary; evidence points at that code. A name a lookup finds similar to a registered system is refused with the candidates: use one, or confirm it is distinct.",
         surfaces: ROOT,
     },
     Entry {
@@ -240,7 +240,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         read_only: false,
         schema: schema::<input::MeshDelete>,
         parse: parse::<input::MeshDelete>,
-        description: "Remove a declared relation, alias or ignore from the checkout's mesh declarations.",
+        description: "Remove from this system's mesh an interface or dependency the code no longer has (target narrows to one), an alias, an outside system nothing uses any more, or the description.",
         surfaces: ROOT,
     },
     Entry {
@@ -1195,7 +1195,8 @@ pub(crate) mod input {
         Impact,
         Drift,
         Outage,
-        Declarations,
+        Lookup,
+        File,
     }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
@@ -1227,10 +1228,21 @@ pub(crate) mod input {
     pub(crate) enum MeshSide {
         Provides,
         Consumes,
-        /// Hide a wrong extracted item (identity may end in `*`).
-        Ignore,
-        /// A host or service name this system answers to.
+        /// A host or service name other systems use for this one.
         Alias,
+        /// A system outside Graphit this one uses (identity: its id, such as `stripe`).
+        External,
+        /// What this system is for, in one sentence (identity: the sentence).
+        Description,
+    }
+    #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
+    #[schemars(crate = "rmcp::schemars")]
+    #[serde(rename_all = "snake_case")]
+    #[value(rename_all = "snake_case")]
+    pub(crate) enum MeshNode {
+        Project,
+        Resource,
+        External,
     }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
@@ -1262,8 +1274,8 @@ pub(crate) mod input {
     #[serde(deny_unknown_fields)]
     pub(crate) struct Mesh {
         pub operation: MeshOperation,
-        /// A project id or name; for outage also a resource or outside host id from the graph
-        /// (`resource:postgres://orders-db`, `external:api.stripe.com`). Omitted: the current project.
+        /// A project id, name or alias; for outage also a resource or outside system id from the
+        /// graph (`resource:postgres://orders-db`, `external:stripe`). Omitted: the current project.
         pub system: Option<String>,
         /// The system's version (branch); omitted: the current checkout's, or the system's default.
         pub version: Option<String>,
@@ -1277,6 +1289,10 @@ pub(crate) mod input {
         pub depth: Option<usize>,
         /// graph: each system's default version (default) or all versions.
         pub versions: Option<MeshVersions>,
+        /// lookup: a name, alias, host or id; omitted lists every registered system.
+        pub query: Option<String>,
+        /// lookup: only projects, resources or outside systems.
+        pub node: Option<MeshNode>,
         pub project: Project,
     }
     #[derive(Deserialize, JsonSchema)]
@@ -1284,23 +1300,34 @@ pub(crate) mod input {
     #[serde(deny_unknown_fields)]
     pub(crate) struct MeshSave {
         pub side: MeshSide,
-        /// Required except for an alias.
+        /// provides and consumes: required.
         pub kind: Option<MeshKind>,
-        /// The interface or dependency identity, or the alias.
+        /// The interface or dependency identity (`GET /orders/{}`, `kafka:orders.created`,
+        /// `npm:@shop/client`, `sql:orders`, `postgres://orders-db/orders`); the alias; the
+        /// outside system's id; the description.
         pub identity: String,
         /// Omitted: serves/calls, publishes/subscribes, exports/links, owns/reads (table) or
         /// owns/uses (resource) by side.
         pub role: Option<MeshRole>,
-        /// A version, or a semver requirement for a package dependency.
+        /// A package version or version requirement.
         pub version: Option<String>,
-        /// Extra facts, such as `host` for a call.
-        pub attributes: Option<std::collections::BTreeMap<String, String>>,
-        /// consumes: the project (id or name) that provides it, when known.
+        /// consumes (not a resource): required, the system it uses: a project id, name or alias,
+        /// or `external:<id>`, as lookup shows it.
         pub target: Option<String>,
+        /// The name of a project not installed here, named by its id (from Hub search).
+        pub target_name: Option<String>,
+        /// A provider version (branch) to bind to instead of its default.
         pub target_version: Option<String>,
+        /// external: its display name.
+        pub name: Option<String>,
+        /// external: its hosts and other names.
+        pub aliases: Option<Vec<String>>,
+        /// provides and consumes: where the code provides or uses it (required for agents).
         pub evidence: Option<Vec<MeshEvidence>>,
-        /// Why the relation exists.
+        /// Why the relation exists, or what the outside system is.
         pub note: Option<String>,
+        /// Ids a refused save offered as similar that you checked and are different systems.
+        pub confirm_distinct: Option<Vec<String>>,
         pub project: Project,
     }
     #[derive(Deserialize, JsonSchema)]
@@ -1309,7 +1336,10 @@ pub(crate) mod input {
     pub(crate) struct MeshDelete {
         pub side: MeshSide,
         pub kind: Option<MeshKind>,
-        pub identity: String,
+        /// The interface or dependency identity, alias or outside system id; omitted for the
+        /// description.
+        pub identity: Option<String>,
+        /// Only the dependency on this system (id, name or `external:<id>`).
         pub target: Option<String>,
         pub project: Project,
     }

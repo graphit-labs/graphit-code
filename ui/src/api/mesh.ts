@@ -3,12 +3,14 @@ import { z } from 'zod'
 import { get, post } from './client'
 
 /*
- * Service mesh: how the systems (Graphit projects) depend on each other, per version.
- * Shapes follow the wire contract in docs/architecture/service_mesh.md ("Wire contract"):
- * `graphit.mesh/v1` documents, the `graphit.mesh.graph/v1` graph, the `graphit.mesh.system/v1`
- * system detail, `graphit.mesh.impact/v1`, `graphit.mesh.outage/v1` and the local-only
- * `graphit.mesh.declarations/v1` (the `.graphit/mesh.yaml` of a project). As elsewhere in the UI, objects are loose: extra
- * fields are tolerated, missing required ones fail.
+ * Service mesh: what each system (Graphit project) provides and consumes, and the systems,
+ * resources and outside systems it depends on, per version. Agents keep each project's
+ * `.graphit/mesh.yaml` current as they work, and people edit it here. Shapes follow
+ * crates/graphit-mesh/src/model.rs and file.rs: the `graphit.mesh/v2` document, the
+ * `graphit.mesh.graph/v2` graph, the `graphit.mesh.system/v2` system detail,
+ * `graphit.mesh.impact/v2`, `graphit.mesh.outage/v2`, `graphit.mesh.lookup/v1` (registered
+ * systems a name may mean) and the local-only `graphit.mesh.file/v1` (a project's mesh file).
+ * As elsewhere in the UI, objects are loose: extra fields are tolerated, missing required ones fail.
  */
 
 /** `resource`: infrastructure a system connects to (database server, cache, broker…), `engine://host[/name]`. */
@@ -16,7 +18,12 @@ export const MESH_KINDS = ['http', 'grpc', 'graphql', 'topic', 'package', 'datab
 export const meshKind = z.enum(MESH_KINDS)
 export type MeshKind = z.infer<typeof meshKind>
 
-export const EDGE_STATUSES = ['resolved', 'ambiguous', 'external', 'drift', 'unresolved'] as const
+/**
+ * `resolved`: the target provides what is used. `drift`: the target's mesh does not list it.
+ * `external`: the target is a system outside Graphit. `unresolved`: the target's mesh is not in
+ * this view, or the entry names no target.
+ */
+export const EDGE_STATUSES = ['resolved', 'drift', 'external', 'unresolved'] as const
 export const edgeStatus = z.enum(EDGE_STATUSES)
 export type EdgeStatus = z.infer<typeof edgeStatus>
 
@@ -34,11 +41,42 @@ export const meshEvidence = z.object({
 })
 export type MeshEvidence = z.infer<typeof meshEvidence>
 
-const origin = z.enum(['extracted', 'declared', 'agent'])
+/** Who recorded an entry: an agent while working on the code, or a person (UI or CLI). */
+export const MESH_ORIGINS = ['agent', 'person'] as const
+const origin = z.enum(MESH_ORIGINS)
 export type MeshOrigin = z.infer<typeof origin>
 
 export const MESH_ROLES = ['serves', 'publishes', 'owns', 'exports', 'calls', 'subscribes', 'links', 'reads', 'writes', 'uses'] as const
 export type MeshRole = (typeof MESH_ROLES)[number]
+
+/**
+ * The system a dependency points at: a Graphit project (`project`, with the `name` it had when
+ * the entry was recorded) or an outside system registered in `externals` (`external`, its id).
+ */
+export const meshTarget = z.object({
+  project: z.string().optional(),
+  name: z.string().optional(),
+  external: z.string().optional(),
+  version: z.string().optional(),
+})
+export type MeshTarget = z.infer<typeof meshTarget>
+
+/** The graph node a target names: a project id or `external:<id>`. */
+export function targetNode(target: MeshTarget | undefined): string | undefined {
+  if (!target) return undefined
+  if (target.project) return target.project
+  if (target.external) return `external:${target.external}`
+  return undefined
+}
+
+/** A system outside Graphit that systems use (a SaaS API, a partner, a legacy system). Its node is `external:<id>`. */
+export const meshExternal = z.object({
+  id: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()).default([]),
+  note: z.string().optional(),
+})
+export type MeshExternal = z.infer<typeof meshExternal>
 
 /** An interface (provided) or a dependency (consumed) of one project version. Empty fields are omitted. */
 export const meshItem = z.object({
@@ -46,24 +84,21 @@ export const meshItem = z.object({
   identity: z.string(),
   role: z.enum(MESH_ROLES),
   version: z.string().optional(),
-  attributes: z.record(z.string(), z.string()).default({}),
-  /** A declaration's or agent's explicit provider. */
-  target: z.object({ project: z.string(), version: z.string().optional() }).optional(),
-  origin: origin.default('extracted'),
-  confidence: z.enum(['high', 'medium', 'low']).default('medium'),
+  target: meshTarget.optional(),
+  origin: origin.default('agent'),
   evidence: z.array(meshEvidence).default([]),
   note: z.string().optional(),
 })
 export type MeshItem = z.infer<typeof meshItem>
 
-/** One end of an edge: a system at a version. An anonymous system's version is "". */
+/** One end of an edge: a system at a version. An anonymous system's, a resource's or an outside system's version is "". */
 export const meshEndpoint = z.object({ system: z.string(), version: z.string() })
 export type MeshEndpoint = z.infer<typeof meshEndpoint>
 
 /**
  * What a graph node stands for: a Graphit project, a resource systems connect to
  * (`resource:<engine>://<host>`, or `resource:<identity>@<project>` when local to one system) or a
- * host outside the mesh (`external:<host>`). Only projects have a document.
+ * system outside Graphit (`external:<id>`). Only mapped projects have a document.
  */
 export const MESH_NODE_TYPES = ['project', 'resource', 'external'] as const
 export const meshNodeType = z.enum(MESH_NODE_TYPES)
@@ -72,13 +107,16 @@ export type MeshNodeType = z.infer<typeof meshNodeType>
 /**
  * One node per system, also with `version=all`: `version` is its default version and
  * `versions` every stored one. An anonymous system (`anon:<n>`) has no name, version or aliases.
- * Resource and external nodes are named after their identity or host; their `labels` may hold
- * `engine`, `owner` (project ids) and `local_to` (a project id).
+ * A project with `mapped: false` is one other systems point at whose mesh is not in this view
+ * (named as they wrote it, if at all). Resources are named after their identity, outside systems
+ * after their registration; a resource's `labels` may hold `engine`, `owner` (project ids) and
+ * `local_to` (a project id).
  */
 export const meshSystem = z.object({
   id: z.string(),
   node: meshNodeType.default('project'),
   name: z.string().nullable(),
+  description: z.string().optional(),
   anonymous: z.boolean(),
   version: z.string().nullable(),
   versions: z.array(z.string()).default([]),
@@ -87,6 +125,7 @@ export const meshSystem = z.object({
   interfaces: z.number().int(),
   dependencies: z.number().int(),
   updated_at: z.string().optional(),
+  mapped: z.boolean().default(true),
 })
 export type MeshSystem = z.infer<typeof meshSystem>
 
@@ -95,24 +134,18 @@ export const meshEdge = z.object({
   kind: meshKind,
   identity: z.string(),
   from: meshEndpoint,
-  /** Null for `unresolved` edges and external packages; an external host is an `external:` node. */
+  /** Null when the entry names no target; otherwise the target's node (a project, resource or `external:` node). */
   to: meshEndpoint.nullable(),
   status: edgeStatus,
   origins: z.array(origin).default([]),
   version: z.string().optional(),
-  /**
-   * The project a declaration named, else the host the code called. A string on the wire; an
-   * item-style `{project, version}` is tolerated and read as its project.
-   */
-  target: z.union([z.string(), z.object({ project: z.string(), version: z.string().optional() }).transform((value) => value.project)]).optional(),
-  /** Every provider of an `ambiguous` edge; `to` is the first by name. */
-  candidates: z.array(meshEndpoint).default([]),
   evidence: z.array(meshEvidence).default([]),
+  note: z.string().optional(),
 })
 export type MeshEdge = z.infer<typeof meshEdge>
 
 export const meshGraph = z.object({
-  format: z.literal('graphit.mesh.graph/v1'),
+  format: z.literal('graphit.mesh.graph/v2'),
   scope: meshScope,
   systems: z.array(meshSystem),
   edges: z.array(meshEdge),
@@ -120,13 +153,15 @@ export const meshGraph = z.object({
 export type MeshGraph = z.infer<typeof meshGraph>
 
 export const meshDocument = z.object({
-  format: z.literal('graphit.mesh/v1'),
+  format: z.literal('graphit.mesh/v2'),
   project: z.object({ id: z.string(), name: z.string() }),
   version: z.string(),
   commit: z.string().optional(),
   generated_at: z.string(),
   digest: z.string(),
+  description: z.string().optional(),
   aliases: z.array(z.string()).default([]),
+  externals: z.array(meshExternal).default([]),
   interfaces: z.array(meshItem).default([]),
   dependencies: z.array(meshItem).default([]),
 })
@@ -134,7 +169,7 @@ export type MeshDocument = z.infer<typeof meshDocument>
 
 /** One system at one version: its node, its document and the edges into and out of it. */
 export const meshSystemDetail = z.object({
-  format: z.literal('graphit.mesh.system/v1'),
+  format: z.literal('graphit.mesh.system/v2'),
   scope: meshScope,
   system: meshSystem,
   document: meshDocument,
@@ -153,7 +188,7 @@ export type MeshImpactHit = z.infer<typeof meshImpactHit>
 
 /** Systems reached from an interface through consumer edges, nearest first. */
 export const meshImpact = z.object({
-  format: z.literal('graphit.mesh.impact/v1'),
+  format: z.literal('graphit.mesh.impact/v2'),
   scope: meshScope,
   origin: meshEndpoint,
   kind: meshKind,
@@ -179,7 +214,7 @@ export type MeshOutageHit = z.infer<typeof meshOutageHit>
 
 /** Systems affected, directly or through others, when one node becomes unavailable. Packages never carry it. */
 export const meshOutage = z.object({
-  format: z.literal('graphit.mesh.outage/v1'),
+  format: z.literal('graphit.mesh.outage/v2'),
   scope: meshScope,
   origin: meshSystem,
   systems: z.array(meshOutageHit),
@@ -187,43 +222,65 @@ export const meshOutage = z.object({
 })
 export type MeshOutage = z.infer<typeof meshOutage>
 
-/** Where a declaration says a dependency is used; `line` and `end_line` are optional. */
-export const meshDeclaredEvidence = z.object({ path: z.string(), line: z.number().int().optional(), end_line: z.number().int().optional() })
+/** Where in the code an entry of the mesh file is provided or used; lines are optional. */
+export const meshFileEvidence = z.object({ path: z.string(), line: z.number().int().optional(), end_line: z.number().int().optional() })
+export type MeshFileEvidence = z.infer<typeof meshFileEvidence>
 
-/** One `provides` or `consumes` entry of `.graphit/mesh.yaml`. An absent origin means `declared`. */
-export const meshDeclared = z.object({
+/** One `provides` or `consumes` entry of `.graphit/mesh.yaml`. An absent origin means `agent`. */
+export const meshEntry = z.object({
   kind: meshKind,
   identity: z.string(),
   role: z.enum(MESH_ROLES).optional(),
   version: z.string().optional(),
-  attributes: z.record(z.string(), z.string()).optional(),
-  target: z.object({ project: z.string(), version: z.string().optional() }).optional(),
-  origin: z.enum(['declared', 'agent']).default('declared'),
-  evidence: z.array(meshDeclaredEvidence).default([]),
+  target: meshTarget.optional(),
+  origin: origin.default('agent'),
+  evidence: z.array(meshFileEvidence).default([]),
   note: z.string().optional(),
 })
-export type MeshDeclared = z.infer<typeof meshDeclared>
+export type MeshEntry = z.infer<typeof meshEntry>
 
-export const meshIgnore = z.object({ kind: meshKind, identity: z.string() })
-export type MeshIgnore = z.infer<typeof meshIgnore>
+/** A project's `.graphit/mesh.yaml`: the whole mesh of that system at one version. */
+export const meshFile = z.object({
+  description: z.string().optional(),
+  aliases: z.array(z.string()).default([]),
+  provides: z.array(meshEntry).default([]),
+  consumes: z.array(meshEntry).default([]),
+  externals: z.array(meshExternal).default([]),
+})
+export type MeshFile = z.infer<typeof meshFile>
 
-/** A project's `.graphit/mesh.yaml` at a version (local scope only). */
-export const meshDeclarations = z.object({
-  format: z.literal('graphit.mesh.declarations/v1'),
+/** Whether a mesh file records no relation and no outside system yet. */
+export const isEmptyMeshFile = (mesh: MeshFile) => mesh.provides.length === 0 && mesh.consumes.length === 0 && mesh.externals.length === 0
+
+export const MESH_FILE = '.graphit/mesh.yaml'
+
+/** `GET /api/mesh/file`: a local project's mesh file at a version (local scope only). */
+export const meshFileResponse = z.object({
+  format: z.literal('graphit.mesh.file/v1'),
   system: z.object({ id: z.string(), name: z.string() }),
   version: z.string(),
-  file: z.string(),
-  declarations: z.object({
-    aliases: z.array(z.string()).default([]),
-    provides: z.array(meshDeclared).default([]),
-    consumes: z.array(meshDeclared).default([]),
-    ignore: z.array(meshIgnore).default([]),
-  }),
+  mesh: meshFile,
+  file: z.string().default(MESH_FILE),
 })
-export type MeshDeclarations = z.infer<typeof meshDeclarations>
+export type MeshFileResponse = z.infer<typeof meshFileResponse>
 
-export const DECLARATION_SIDES = ['provides', 'consumes', 'ignore', 'alias'] as const
-export type DeclarationSide = (typeof DECLARATION_SIDES)[number]
+/** A registered system a lookup found: `exact` when its id, name or an alias is the query, `similar` when it only looks like it. */
+export const meshKnown = z.object({
+  id: z.string(),
+  node: meshNodeType,
+  name: z.string().nullable(),
+  aliases: z.array(z.string()).default([]),
+  mapped: z.boolean(),
+  match: z.enum(['exact', 'similar']),
+})
+export type MeshKnown = z.infer<typeof meshKnown>
+
+export const meshLookup = z.object({
+  format: z.literal('graphit.mesh.lookup/v1'),
+  query: z.string(),
+  systems: z.array(meshKnown),
+})
+export type MeshLookup = z.infer<typeof meshLookup>
 
 // ── Queries ──────────────────────────────────────────────────────────────────
 
@@ -277,7 +334,7 @@ export function useMeshImpact(request: ImpactRequest | undefined) {
 
 export type OutageRequest = { project: string; depth?: number }
 
-/** What is affected if a node (project, resource or outside host) goes down. */
+/** What is affected if a node (project, resource or outside system) goes down. */
 export function useMeshOutage(request: OutageRequest | undefined) {
   const depth = request?.depth ?? OUTAGE_DEPTH
   return useQuery({
@@ -289,45 +346,99 @@ export function useMeshOutage(request: OutageRequest | undefined) {
   })
 }
 
-/** A project's declarations at a version. Local scope only: pass no project otherwise. */
-export function useMeshDeclarations(project: string | undefined, version: string | undefined) {
+/** A local project's mesh file at a version (its checkout's when omitted). Local scope only: pass no project otherwise. */
+export function useMeshFile(project: string | undefined, version: string | undefined) {
   return useQuery({
-    queryKey: ['mesh', 'declarations', { project, version: version ?? null }],
-    queryFn: ({ signal }) => get(`/api/mesh/declarations${search({ project, version })}`, meshDeclarations, signal),
+    queryKey: ['mesh', 'file', { project, version: version ?? null }],
+    queryFn: ({ signal }) => get(`/api/mesh/file${search({ project, version })}`, meshFileResponse, signal),
     enabled: !!project,
     staleTime: 30_000,
   })
 }
 
+/** Registered systems a name, alias, host or id may refer to, exact matches first; every one for an empty query. */
+export function lookupMesh(query: string, node?: MeshNodeType, signal?: AbortSignal) {
+  return get(`/api/mesh/lookup${search({ query: query.trim(), node })}`, meshLookup, signal)
+}
+
+export function useMeshLookup(query: string, node?: MeshNodeType, enabled = true) {
+  return useQuery({
+    queryKey: ['mesh', 'lookup', { query: query.trim(), node: node ?? null }],
+    queryFn: ({ signal }) => lookupMesh(query, node, signal),
+    enabled,
+    staleTime: 10_000,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** What a write changes: a relation's side, an alias, an outside system or the description. */
+export const MESH_WRITE_SIDES = ['provides', 'consumes', 'alias', 'external', 'description'] as const
+export type MeshWriteSide = (typeof MESH_WRITE_SIDES)[number]
+
 export type MeshEvidenceInput = { path: string; line?: number; end_line?: number }
 
-/** What `POST /api/mesh/save` writes into `.graphit/mesh.yaml`; `kind` is required except for an alias. */
+/**
+ * What `POST /api/mesh/save` writes into `.graphit/mesh.yaml` (the daemon records UI writes with
+ * the `person` origin). `identity` is the interface or dependency identity, the alias, the outside
+ * system's id or the description.
+ */
 export type MeshSaveInput = {
-  side: DeclarationSide
+  side: MeshWriteSide
   kind?: MeshKind
   identity: string
   role?: MeshRole
   version?: string
-  attributes?: Record<string, string>
-  /** A project id or name. */
+  /** A project id, name or alias, or `external:<id>`. */
   target?: string
+  /** The name of a project not installed here, named by its id. */
+  target_name?: string
   target_version?: string
+  /** An outside system's display name. */
+  name?: string
+  /** An outside system's other names and hosts. */
+  aliases?: string[]
   evidence?: MeshEvidenceInput[]
   note?: string
+  /** Systems a conflict offered that were checked and are not this one. */
+  confirm_distinct?: string[]
 }
 
-export type MeshDeleteInput = { side: DeclarationSide; kind?: MeshKind; identity: string; target?: string }
+/** `target` removes only the entry pointing at that system (an id, name or `external:<id>`). */
+export type MeshDeleteInput = { side: MeshWriteSide; kind?: MeshKind; identity?: string; target?: string }
 
-/** The project version whose `.graphit/mesh.yaml` changes. */
-export type MeshWriteSelection = { project: string; version: string }
+/** The project version whose `.graphit/mesh.yaml` changes; without a version, its checkout's. */
+export type MeshWriteSelection = { project: string; version?: string }
 
-const meshWritten = z.object({ file: z.string().optional(), system: z.unknown().optional(), version: z.string().optional(), digest: z.string().optional() })
+export const meshWritten = z.object({
+  file: z.string().optional(),
+  system: z.unknown().optional(),
+  version: z.string().optional(),
+  digest: z.string().optional(),
+  identity: z.string().optional(),
+  target: meshTarget.optional(),
+  /** The node of an outside system just registered (`external:<id>`). */
+  external: z.string().optional(),
+})
+export type MeshWritten = z.infer<typeof meshWritten>
+
+/**
+ * The id an outside system is registered under, as the daemon writes it: lower case, letters and
+ * digits, other runs as one `-` (`Stripe API` → `stripe-api`).
+ */
+export function externalSlug(text: string): string {
+  let slug = ''
+  for (const c of text.trim().replace(/^external:/, '')) {
+    if (/[a-z0-9]/i.test(c)) slug += c.toLowerCase()
+    else if (slug && !slug.endsWith('-')) slug += '-'
+  }
+  return slug.replace(/-+$/, '')
+}
 
 function writeBody(selection: MeshWriteSelection, input: object) {
-  return { selection: { project_id: selection.project, project_version: selection.version }, input }
+  return { selection: { project_id: selection.project, ...(selection.version ? { project_version: selection.version } : {}) }, input }
 }
 
-/** Saves or deletes a declaration; every mesh read is refreshed afterwards. */
+/** Saves or deletes an entry of a mesh file; every mesh read is refreshed afterwards. */
 export function useMeshWrite() {
   const client = useQueryClient()
   const invalidate = () => client.invalidateQueries({ queryKey: ['mesh'] })

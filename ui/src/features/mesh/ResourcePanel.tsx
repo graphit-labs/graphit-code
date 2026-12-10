@@ -10,9 +10,9 @@ import { OutageButton } from './Outage'
 import { EvidenceText, KindSwatch, StatusBadge } from './parts'
 
 /**
- * A resource (database server, cache, broker…) or a host outside the mesh. Neither has a
- * document, so the panel is built from the graph: engine, owners, the system it is local to,
- * and who connects to it, with where.
+ * A resource (database server, cache, broker…) or a system outside Graphit. Neither has a mesh
+ * file of its own, so the panel is built from the graph: engine, owners and the system it is
+ * local to, or the outside system's names and note, and who connects to it, with where.
  */
 export function ResourcePanel({
   system,
@@ -43,7 +43,7 @@ export function ResourcePanel({
       <header className="flex items-start gap-2 border-b px-4 py-3">
         <Icon aria-hidden className={resource ? 'mt-1 size-4 shrink-0 text-mesh-resource' : 'mt-1 size-4 shrink-0 text-fg-subtle'} />
         <div className="min-w-0 flex-1">
-          <h2 id="mesh-system-title" className="break-all font-mono text-md font-semibold">
+          <h2 id="mesh-system-title" className={resource ? 'break-all font-mono text-md font-semibold' : 'break-all text-md font-semibold'}>
             {name}
           </h2>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -61,6 +61,23 @@ export function ResourcePanel({
       </header>
       <div className="grid gap-4 p-4 text-sm">
         <p className="text-fg-muted">{t(resource ? 'mesh.resource.help' : 'mesh.resource.externalHelp')}</p>
+        {system.description && <p>{system.description}</p>}
+        {!resource && (
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1.5">
+            <Fact label={t('mesh.resource.id')}>
+              <span className="break-all font-mono text-xs">{system.id}</span>
+            </Fact>
+            {system.aliases.length > 0 && (
+              <Fact label={t('mesh.resource.aliases')}>
+                {system.aliases.map((alias) => (
+                  <span key={alias} className="font-mono text-xs">
+                    {alias}
+                  </span>
+                ))}
+              </Fact>
+            )}
+          </dl>
+        )}
         <div>
           <OutageButton onClick={onOutage} />
         </div>

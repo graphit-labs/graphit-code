@@ -1,230 +1,207 @@
 # Service mesh
 
-Status: implemented in v0.5.0, resources, outage and first-class agent instructions in v0.6.0 (graphit-code and graphit-broker); the user guide is
-[Service mesh](../guides/mesh.md). It describes how Graphit keeps a map of how the systems it
-manages depend on each other, per version, locally for each project and complete in the Broker.
+Status: implemented in v0.5.0; resources, outage and agent instructions in v0.6.0; agent-maintained
+(no extraction) with a strict registry of system names in v0.7.0 (graphit-code and
+graphit-broker). The user guide is [Service mesh](../guides/mesh.md). It describes how Graphit
+keeps a map of how the systems it manages depend on each other, per version, locally for each
+project and complete in the Broker.
 
 "Service mesh" here means the dependency map between systems (who calls, publishes to, links
 against or reads from whom), not a runtime proxy layer such as Istio or Linkerd.
 
 Decided (2026-12-10):
-- The first delivery covers every relation kind: packages, HTTP, gRPC/GraphQL, and topics/queues and databases.
+- The map covers every relation kind: packages, HTTP, gRPC, GraphQL, topics, tables and
+  resources (database servers, caches, search engines, object stores, message brokers).
 - Without a Broker, a partial mesh is resolved among the projects installed locally.
 - A system the caller's grants don't cover appears as an anonymous node; it is not hidden.
-- Relations found by agents are saved directly, marked `origin=agent`.
 - Only indexing workers feed the Broker's mesh; developer daemons do not push. What an agent
-  learns reaches the Broker through the committed `.graphit/mesh.yaml` the next time the branch
+  records reaches the Broker through the committed `.graphit/mesh.yaml` the next time the branch
   is indexed, so the Broker's mesh follows the repositories, not uncommitted work.
-- The mesh reads every file Git does not ignore, minus `.astignore` (with `.git/` and `.graphit/`
-  always excluded); unlike the AST graph it keeps documentation folders, where API contracts
-  often live.
 
-## Goals
-
-- Every Graphit project (a *system*) knows, per version, what it **provides** (interfaces) and
-  what it **consumes** (dependencies), with evidence in its own code.
-- The map stays current by itself: indexing (full and incremental) recomputes the affected
-  files, and agents that create, find, edit or fix something touching another system record it
-  through the same tools.
-- The Broker aggregates every project and version in the Broker/Hub into one resolved mesh
-  (consumer → provider edges), serves it to clients and UIs, and shows only what the caller's
-  grants allow.
-- The graphit-code UI and the Broker admin UI explore it: systems, edges, interfaces, versions,
-  drift, and the impact of a change across systems.
-
-## What exists to build on
-
-| Need | Existing piece |
-|---|---|
-| System identity and versions | `ProjectId` (ULID) in `.graphit/project.json`, `VersionContext` and `lance_branch()`, the project inventory, `cluster` labels |
-| Per-file extraction, full and incremental | AST YAML profiles (relation queries, `value_capture`), live graph FILE writes, the watcher |
-| Library dependencies with versions | SCIP external symbols per compiler family (stored, not yet parsed into package and version) |
-| Contracts | protobuf (`Service`, `RPC`) and GraphQL (`Query`, `Mutation`) labels; OpenAPI is plain YAML/JSON today |
-| Versioned records | the `Corpus` pattern (Memory, Answer) over `LanceBranchStore`, Git snapshots, `corpora/<module>` in S3 |
-| Broker | module and capability authorization, append-only SQL migrations, the indexing job queue and its publication hook, the Hub catalogue, the realtime hub |
-
-Missing everywhere: route, client call, topic and package-dependency extraction; a relation
-record kind; any cross-project resolution or aggregation; a graph view in either UI.
+Decided (v0.7.0), replacing the deterministic extractors of v0.5.0 and v0.6.0:
+- **Agents maintain the mesh.** Nothing extracts it from code: rule tables for frameworks,
+  clients and configuration were costly to keep right and still missed what matters (URLs from
+  the environment, which system a host is). The agent that writes, edits, reviews or reads the
+  code records the relations in the same change, as part of its instructions.
+- **`.graphit/mesh.yaml` is the whole mesh of a system**, committed with its code, so every
+  branch has its own and each change is reviewed with the code it describes.
+- **Strict registry.** Every relation points at a registered system (a Graphit project or an
+  outside system registered in some mesh file). The tools refuse free names, names matching
+  several systems and new names that look like registered ones, and return the candidates, so
+  one system never appears under two names.
 
 ## Model
 
-**System**: a project (`ProjectId`) at a version (branch or release). A Broker-side system also
-carries the Hub release it came from (`producer`, artifact id, version, commit).
+**System**: a project (`ProjectId`) at a version (its branch).
 
-**Interface** (provided), keyed by a normalised identity:
+**Interface** (`provides`) and **dependency** (`consumes`), keyed by kind and a normalised
+identity:
 
-| Kind | Identity | Sources |
-|---|---|---|
-| `http` | method + path template (`GET /orders/{id}`), optional host/base path | route registrations and decorators (Express, FastAPI, Spring, axum, actix, Gin, ASP.NET…), OpenAPI |
-| `grpc` | `package.Service/Method` | `.proto`, generated servers |
-| `graphql` | operation type + field | GraphQL schema |
-| `topic` | broker kind + topic/queue/exchange name | producers' and consumers' declarations, AsyncAPI |
-| `package` | ecosystem + package name (+ published version) | `Cargo.toml`, `package.json`, `go.mod`, `pom.xml`, `pyproject.toml`… |
-| `database` | engine + schema/table | DDL, migrations (existing `Table`, `Column` labels) |
-| `resource` | `engine://host[/name]` (`postgres://orders-db/orders`, `redis://local`, `s3://bucket`) | an `owns` declaration: the system responsible for the server |
+| Kind | Identity |
+|---|---|
+| `http` | `METHOD /path` with every parameter written `{}` (`GET /orders/{}`; `*` or no method for any) |
+| `grpc` | `package.Service/Method` (`Service/Method` when the package is unknown, `package.Service/*` for a whole service) |
+| `graphql` | `query.order`, `mutation.pay`, `subscription.…` |
+| `topic` | `<broker>:<name>` (`kafka:orders.created`, `rabbitmq:payments`, `sqs:…`, `nats:…`) |
+| `package` | `<ecosystem>:<name>` (`cargo:`, `npm:`, `go:`, `maven:group:artifact`, `pypi:`, `nuget:`, `gem:`, `composer:`) |
+| `database` | `<engine>:<schema.table>`, or `sql:<table>` when the engine is unknown |
+| `resource` | `<engine>://<host>[/<name>]`, the engine normalised (`postgres`, `mysql`, `mariadb`, `sqlserver`, `oracle`, `mongodb`, `redis`, `memcached`, `rabbitmq`, `kafka`, `nats`, `elasticsearch`, `opensearch`, `clickhouse`, `cassandra`, `neo4j`, `influxdb`, `couchdb`, `s3`, `gcs`, `dynamodb`, `sqs`, `pulsar`) and the host lower case without user, port or options; a loopback, placeholder or generic one-word host becomes `local` |
 
-**Dependency** (consumed): the same kinds, seen from the caller: HTTP client calls with a
-literal or configured URL, generated gRPC/GraphQL clients, topic subscriptions and publishes,
-manifest and lockfile dependencies (with constraint and resolved version), queries against
-another system's schema, and `resource` connections (role `uses`): connection URLs, settings
-keys naming a broker, search or cache host, and Compose service images. A loopback,
-placeholder or generic one-word host (`db`, `redis`, `kafka`) becomes `local`.
-
-Each interface or dependency row carries: kind, normalised identity, version (contract version,
-package version or constraint), evidence (path, line span, entity key), origin (`extracted`,
-`declared`, `agent`), confidence, and the project version it belongs to.
-
-**Edge** (resolved): consumer system@version → provider system@version through an interface,
-with status `resolved`, `ambiguous`, `external` (a provider outside the Broker/Hub), `drift`
-(the consumer uses an interface the provider's matched version no longer offers) or
-`unresolved`.
+A dependency other than a resource has a **target**: a project id (with the project's name as
+written, for reading) or an outside system id, and optionally the provider version to bind to.
+An **outside system** is registered in `externals` with an id (a lowercase slug), a name, its
+hosts as aliases and a note; any mesh file that points at it carries the registration.
 
 ## Capture
 
-1. **Deterministic extraction.** The `graphit-mesh` crate extracts interfaces and dependencies
-   from each file of the mesh scope (every Git ignore rule plus `.astignore`): manifests and lockfiles (Cargo,
-   npm, Go, Maven, PyPI, NuGet, Composer, Bundler) with real TOML, JSON, YAML and XML parsers;
-   OpenAPI, AsyncAPI, proto and GraphQL contracts; route registrations, HTTP clients, gRPC and
-   GraphQL clients, topic producers and consumers, and SQL statements, through per-language
-   rule tables for the main frameworks. Results are cached per file by content digest, so a
-   refresh re-reads only the files that changed: the first run is the full pass and every
-   later one is incremental.
-2. **Declarations.** `.graphit/mesh.yaml` declares the system's aliases and what code cannot show (a base URL that comes
-   from the environment, a service alias, an interface owned by another team), and it is versioned
-   with the code.
-3. **Agents.** `graphit_mesh_save` lets an agent that creates, finds, edits or fixes something
-   touching another system record it with its evidence; the entry is written to
-   `.graphit/mesh.yaml` with `origin: agent`, so it is versioned and reviewed with the code it
-   describes. The mandates tell agents to check `graphit_mesh` impact before changing an
-   interface.
+1. **Agents.** The mesh is a sixth instruction module, enabled with AST: a `mesh_rule` mandate
+   (keep the mesh current in the same change; look the system up before naming it; `impact`
+   before changing an interface, `outage` before taking something down), the `graphit-mesh`
+   skill (keeping it current, mapping a system, naming systems without ambiguity, the file
+   format, worked cases), the session hook (the file's state: empty, unreadable, or its counts),
+   the per-prompt and end-of-unit reminders, the Tracker (mesh entries a diff should add,
+   update or delete) and the Scout (reads). Agents write through `graphit_mesh_save` and
+   `graphit_mesh_delete` with evidence (`path:line`); a delegate reports and its coordinator
+   records.
+2. **People.** The Mesh page edits a local project's file (origin `person`, evidence optional);
+   the CLI's `graphit mesh save|delete` goes through the same checks as the MCP tools.
+
+### The registry and strict writes
+
+The registry is every project installed here, every project a mesh file targets (with its
+recorded name), every outside system in any mesh file (merged by id, aliases unioned) and every
+resource. `lookup` compares a query with ids, names and aliases after lower-casing and dropping
+punctuation: equal is an **exact** match, otherwise names sharing a significant word (generic
+words such as `api` or `www` aside), one word containing another, or words with a close
+Jaro-Winkler score are **similar**. A query with `://` only matches resources.
+
+A save resolves its target against the registry:
+
+| Case | Result |
+|---|---|
+| one exact match | the system's id (and its name, recorded as `target.name`) |
+| `external:<id>` registered | that outside system; its registration is copied into this file |
+| several exact matches | `target_ambiguous`, with the candidates |
+| no match | `target_unknown`, with the similar candidates; a ULID with `target_name` names a project not installed here |
+| this system, or a resource | `target_is_self`, `target_is_resource` |
+
+Registering an outside system or an alias, or recording a resource, that is similar to a
+registered system fails with `external_conflicts`, `alias_conflicts` or `resource_conflicts`
+unless every candidate's id is in `confirm_distinct`; an id or alias another system already has
+fails with `external_taken` or `alias_taken`. An agent save without evidence fails with
+`evidence_required`. Deleting an outside system that a dependency still uses fails with
+`external_in_use`. Error messages list candidates as `Name (id, kind); …`.
 
 ## Persistence
 
-**Local**: each project version's mesh document and its per-file cache live in the project's
-runtime directory (`mesh/<version>-<hash>.json` and `.files.json`). The sources of truth are the
-checkout itself and `.graphit/mesh.yaml`, both versioned by Git, so every branch has its own mesh
-and nothing needs a separate store. Every read and write refreshes the documents first (the
-selected checkout and the other active ones the caller can read); the per-file cache makes that
-a stat of each file plus a re-read of the changed ones, so the mesh is never stale. Local resolution matches dependencies against the
-latest documents of the other projects installed on the machine, which gives a partial mesh
-without a Broker.
+**Local**: `.graphit/mesh.yaml` in the checkout is the source of truth. Each project version's
+resolved document is cached in the project's runtime directory (`mesh/<version>-<hash>.json`)
+and rebuilt from the file when its digest changes; every read and write refreshes the documents
+of the selected checkout and of the other active projects the caller can read, so the mesh is
+never stale. Local resolution matches dependencies against those documents, which gives a
+partial mesh without a Broker.
 
-**Broker**: indexing workers push the document of every branch they index, right after its
-code graph is published (`PUT /v1/mesh/projects/{id}?version=<branch>` with the worker
-credential, accepted only while that worker holds the branch's index job); a failed push is
-logged and never fails the index job. Developer daemons do not push, and nobody deletes a
-document: the Broker drops it within a minute once its branch is no longer indexed (deleted,
-retired, excluded, or its repository deleted). The Broker accepts documents only for projects in its Hub catalogue, stores them in SQL
-(a new migration), resolves edges across every project it holds (package names to the producing
-project and the version matching the constraint; HTTP, gRPC, GraphQL, topic and database
-identities to the systems that provide them, narrowed by aliases, hosts and explicit targets),
-and recomputes on every push, on delete and when a project leaves the catalogue. Reads are
-filtered by each project's `mesh:read` grant (a new `mesh` module beside the others); a system the caller cannot see appears as an
-anonymous node (`anon:<n>`) with its edges but without name, versions or evidence.
+**Broker**: indexing workers build the document of every branch they index from its committed
+`.graphit/mesh.yaml` and push it right after its code graph is published (`PUT
+/v1/mesh/projects/{id}?version=<branch>` with the worker credential, accepted only while that
+worker holds the branch's index job); a failed push is logged and never fails the index job.
+Developer daemons do not push, and nobody deletes a document: the Broker drops it within a
+minute once its branch is no longer indexed (deleted, retired, excluded, or its repository
+deleted). The Broker accepts documents only for projects in its Hub catalogue, stores them in
+SQL, resolves edges across every project it holds with the rules below, and recomputes on every
+push, on delete and when a project leaves the catalogue. Reads are filtered by each project's
+`mesh:read` grant; a system the caller cannot see appears as an anonymous node (`anon:<n>`)
+with its edges but without name, versions, evidence or notes.
 
 ## Wire contract
 
-Both repositories mirror these JSON shapes (no shared crate). Field names are snake_case; unknown
-fields are rejected.
+Both repositories mirror these JSON shapes (no shared crate). Field names are snake_case;
+unknown fields are rejected.
 
-### Mesh document (`graphit.mesh/v1`), one per project version
+### The file (`.graphit/mesh.yaml`)
+
+`description?`, `aliases[]`, `provides[]`, `consumes[]`, `externals[]`. An entry is `kind`,
+`identity`, `role?`, `version?`, `target?` (`{project, name?}` or `{external}`, plus
+`version?`), `origin?` (`agent` when omitted, or `person`), `evidence[]` (`{path, line?,
+end_line?}`), `note?`. An outside system is `{id, name, aliases[], note?}`. `graphit_mesh`
+`file` returns it as `graphit.mesh.file/v1`: `{format, system: {id, name}, version, file, mesh}`.
+
+### Mesh document (`graphit.mesh/v2`), one per project version, built from the file
 
 ```json
 {
-  "format": "graphit.mesh/v1",
+  "format": "graphit.mesh/v2",
   "project": { "id": "01J…", "name": "orders" },
   "version": "main",
   "commit": "9f1c…",
   "generated_at": "2026-12-10T12:00:00Z",
-  "digest": "sha256 hex of the canonical items",
-  "aliases": ["orders-svc", "orders.internal"],
+  "digest": "sha256 hex of the content, without generated_at",
+  "description": "Order intake and history API",
+  "aliases": ["orders-svc.internal"],
+  "externals": [{ "id": "stripe", "name": "Stripe", "aliases": ["api.stripe.com"] }],
   "interfaces": [Item],
   "dependencies": [Item]
 }
 ```
 
-`Item`:
+`Item`: `kind`, `identity` (normalised), `role` (interfaces: `serves`, `publishes`, `owns`,
+`exports`; dependencies: `calls`, `subscribes`, `links`, `reads`, `writes`, `uses`; filled from
+the side and kind when the file omits it), `version?`, `target?` (`{project?, name?, external?,
+version?}`, exactly one of `project` and `external`), `origin` (`agent` or `person`), `evidence`
+(up to 8 `{path, start_line, end_line}`, repository-relative), `note?`.
 
-| Field | Meaning |
-|---|---|
-| `kind` | `http`, `grpc`, `graphql`, `topic`, `package`, `database` |
-| `identity` | normalised key, see below |
-| `role` | interfaces: `serves`, `publishes`, `owns`, `exports`; dependencies: `calls`, `subscribes`, `links`, `reads`, `writes` |
-| `version` | contract or package version; for dependencies the constraint (`^1.2`) or resolved version |
-| `attributes` | string map: `method`, `path`, `host`, `url`, `service`, `rpc`, `operation`, `field`, `broker`, `topic`, `ecosystem`, `package`, `engine`, `table`, `resolved`… |
-| `target` | optional `{ "project": "<id or name>", "version": "…" }` from a declaration or an agent |
-| `origin` | `extracted`, `declared` or `agent` |
-| `confidence` | `high`, `medium` or `low` |
-| `evidence` | up to 8 `{ "path", "start_line", "end_line" }`, repository-relative |
-| `note` | optional free text (declarations and agents) |
-
-Identities: `http` is `METHOD /path` with every parameter written `{}` (`GET /orders/{}`; `*`
-for an unknown method); `grpc` is `package.Service/Method` (`Service/Method` when the package is
-unknown, `package.Service/*` for a whole service); `graphql` is `query.order`, `mutation.pay`;
-`topic` is `<broker>:<name>` (`kafka:orders.created`, `rabbitmq:payments`, `sqs:…`, `nats:…`,
-`pubsub:…`, `redis:…`, `amqp:…` when unknown); `package` is `<ecosystem>:<name>` (`cargo:`,
-`npm:`, `go:`, `maven:group:artifact`, `pypi:`, `nuget:`, `gem:`, `composer:`); `database` is
-`<engine>:<schema.table>` or `sql:<table>` when the engine is unknown; `resource` is
-`<engine>://<host>[/<name>]` with the engine normalised (`postgres`, `mysql`, `mariadb`,
-`sqlserver`, `oracle`, `mongodb`, `redis`, `memcached`, `rabbitmq`, `kafka`, `nats`,
-`elasticsearch`, `opensearch`, `clickhouse`, `cassandra`, `neo4j`, `influxdb`, `couchdb`, `s3`,
-`gcs`, `dynamodb`, `sqs`, `pulsar`) and the host lower case without user, port or options.
-
-### Graph (`graphit.mesh.graph/v1`)
+### Graph (`graphit.mesh.graph/v2`)
 
 ```json
 {
-  "format": "graphit.mesh.graph/v1",
+  "format": "graphit.mesh.graph/v2",
   "scope": "local",
   "systems": [{
-    "id": "01J…", "node": "project", "name": "orders", "anonymous": false,
+    "id": "01J…", "node": "project", "name": "orders", "description": "…",
+    "anonymous": false, "mapped": true,
     "version": "main", "versions": ["main", "release/1"],
-    "aliases": ["orders-svc"], "labels": { "role": ["api"] },
+    "aliases": ["orders-svc.internal"], "labels": {},
     "interfaces": 12, "dependencies": 7, "updated_at": "…"
   }],
   "edges": [{
-    "id": "stable hash", "kind": "http", "identity": "GET /orders/{}",
+    "id": "stable hash", "kind": "http", "identity": "POST /refunds",
     "from": { "system": "01J…", "version": "main" },
     "to": { "system": "01K…", "version": "main" },
-    "status": "resolved", "origins": ["extracted"], "version": "^1.2",
-    "evidence": [{ "path": "src/client.rs", "start_line": 10, "end_line": 12 }]
+    "status": "resolved", "origins": ["agent"], "version": null,
+    "evidence": [{ "path": "src/refund.rs", "start_line": 42, "end_line": 42 }],
+    "note": "base URL from PAYMENTS_URL"
   }]
 }
 ```
 
 `systems` holds one node per system, also with `version=all`: `version` is the default version
 the graph starts from and `versions` every stored one; edges carry the versions on both ends.
-`node` is `project`, `resource` or `external`. Resource nodes (`resource:<engine>://<host>`, or
-`resource:<identity>@<project>` for a local one) and outside hosts (`external:<host>`) follow
-the projects; their `name` is the identity or host, their version is null and their `labels`
-hold `engine`, `owner` (projects with an `owns` interface on it) and `local_to`. `to` is null
-for `unresolved` edges and for `external` packages; an `external` call with a host points at its
-`external:` node. `target` is the project a declaration named,
-else the host the code called. Statuses: `resolved`, `ambiguous` (several providers; `to` is the
-first by name and `candidates` lists all as `{system, version}`), `external` (no system in scope
-provides it), `drift` (the targeted or host-named system does not provide the interface),
-`unresolved`. An anonymous system (one the reader may not see) has `id` `anon:<n>`, `anonymous:
-true`, no `name`, `version` or aliases, zero counts and no `versions`; edges touching it carry
-no evidence and no `target`.
+`node` is `project`, `resource` or `external`. After the projects with a document come the
+nodes edges reach without one: resources (`resource:<engine>://<host>`, or
+`resource:<identity>@<project>` for a local one; `labels` hold `engine`, `owner`, the systems
+that provide it, and `local_to`), outside systems (`external:<id>`, named and described by the
+merged registrations, hosts as aliases) and projects whose mesh is not in this view (`mapped:
+false`, named by the first `target.name` that points at them). An anonymous system has `id`
+`anon:<n>`, `anonymous: true`, no `name`, `description`, `version` or aliases, zero counts and
+no `versions`; edges touching it carry no evidence and no note.
 
-System detail:
+Statuses: `resolved` (the target provides a matching interface; resource edges always),
+`drift` (the target's document does not list it), `external` (the target is an outside system)
+and `unresolved` (no target, `to` null; or a project target without a document here, `to` set
+and the node unmapped).
 
-```json
-{
-  "format": "graphit.mesh.system/v1",
-  "scope": "local",
-  "system": SystemNode,
-  "document": MeshDocument,
-  "inbound": [Edge],
-  "outbound": [Edge]
-}
-```
+System detail (`graphit.mesh.system/v2`): `{format, scope, system: SystemNode, document:
+MeshDocument, inbound: [Edge], outbound: [Edge]}`.
+
+Lookup (`graphit.mesh.lookup/v1`): `{format, query, systems: [{id, node, name, aliases, mapped,
+match: "exact"|"similar"}]}`, exact matches first. On the Broker it is computed by the client
+from the graph the caller may read, without anonymous nodes.
 
 Impact, nearest first; `path` lists the edge ids from the changed interface to the system:
 
 ```json
 {
-  "format": "graphit.mesh.impact/v1",
+  "format": "graphit.mesh.impact/v2",
   "scope": "local",
   "origin": { "system": "01K…", "version": "main" },
   "kind": "http",
@@ -235,15 +212,15 @@ Impact, nearest first; `path` lists the edge ids from the changed interface to t
 ```
 
 `edges` holds every edge on a path, with the consumer's evidence. The first hop is an edge of
-the kind whose identity matches the interface in either direction; later hops any edge. Statuses
-`resolved`, `ambiguous` (through its candidates) and `drift` carry an impact.
+the kind whose identity matches the interface in either direction; later hops any edge. Every
+edge with a `to` carries an impact, whatever its status.
 
-Outage of a node (project, resource or outside host), computed by the client from the graph the
-caller may read, so the local mesh and the Broker's answer the same way:
+Outage of a node (project, resource or outside system), computed by the client from the graph
+the caller may read, so the local mesh and the Broker's answer the same way:
 
 ```json
 {
-  "format": "graphit.mesh.outage/v1",
+  "format": "graphit.mesh.outage/v2",
   "scope": "broker",
   "origin": SystemNode,
   "systems": [{ "system": SystemNode, "effect": "down", "depth": 1, "path": ["edge id"] }],
@@ -251,37 +228,34 @@ caller may read, so the local mesh and the Broker's answer the same way:
 }
 ```
 
-An outage travels from provider to consumer along `resolved`, `ambiguous`, `drift` and
-`external` edges. `http`, `grpc`, `graphql`, `database` and `resource` edges make the consumer
-`down`; a `topic` edge makes it `degraded` (its messages stop or queue up), and a system is
-`down` only when a path of synchronous edges reaches it; `package` edges carry nothing. Entries
-are sorted by effect, depth and id; depth 1 to 12, default 6.
+An outage travels from provider to consumer along every edge with a `to`. `http`, `grpc`,
+`graphql`, `database` and `resource` edges make the consumer `down`; a `topic` edge makes it
+`degraded` (its messages stop or queue up), and a system is `down` only when a path of
+synchronous edges reaches it; `package` edges carry nothing. Entries are sorted by effect, depth
+and id; depth 1 to 12, default 6.
 
-Errors are `{"error": {"code": …}}`; `mesh_system_not_found` names an unknown system.
+Errors are `{"error": {"code", "message"}}`; `mesh_system_not_found` names an unknown system, and
+`file` for a version other than the checked-out one is `mesh_version_not_checked_out`.
 
 ### Resolution
 
 The Broker and the client resolve with the same rules, starting from each system's default
-version (`main`, else `master`, else the most recently updated), or from every version.
+version (`main`, else `master`, else the most recently generated), or from every version.
+Nothing is guessed: the file says which system each dependency reaches.
 
-1. A dependency the system satisfies itself produces no edge.
-2. Matching is per kind: `http` methods equal or either `*`, the same number of path segments,
-   each equal or either `{}`; `grpc` exact, an unqualified `Service/Method` matching the end of a
-   qualified one, or `pkg.Service/*` matching any method; `topic` names equal and brokers equal
-   or either the generic `topic`; other kinds exact.
-3. A `target` pins the provider: an unknown project is `unresolved`, a known one that lacks the
-   interface is `drift`. Without a target, a host equal to a system's name or alias, or whose
-   first DNS label is, pins it the same way.
-4. Otherwise every other system whose provider version satisfies the dependency is a candidate.
-   The provider version of a package dependency with a semver requirement is the highest
-   version whose exported package matches it; every other dependency binds the default version.
-5. A `resource` dependency always resolves to its resource node: the server for a named host,
-   or the identity scoped to the system for a `local` one. It never satisfies itself.
-6. No candidate: a package, or an `http`/`grpc`/`graphql` call with a host (pointing at
-   `external:<host>`), is `external`; a `database`
-   dependency produces no edge (tables nobody owns are private); anything else is `unresolved`.
-   One candidate is `resolved`; several are `ambiguous`.
-7. The edge id is the hex of the first 16 bytes of SHA-256 over `from.system`, `from.version`,
+1. A `resource` dependency resolves to its resource node: the server for a named host, or the
+   identity scoped to the system for a `local` one.
+2. A dependency without a target is `unresolved`, with `to` null.
+3. A target equal to the system itself produces no edge.
+4. An outside target is `external`, to `external:<id>`.
+5. A project target binds the provider document of the pinned version, else its default one.
+   The edge is `resolved` when the provider lists an interface of the same kind whose identity
+   matches, else `drift`; without a provider document it is `unresolved`, to the project.
+   Matching is per kind: `http` methods equal or either `*`, the same number of path segments,
+   each equal or either `{}`; `grpc` exact, an unqualified `Service/Method` matching the end of
+   a qualified one, or `pkg.Service/*` matching any method; `topic` names equal and brokers
+   equal or either the generic `topic`; other kinds exact.
+6. The edge id is the hex of the first 16 bytes of SHA-256 over `from.system`, `from.version`,
    `kind`, `identity` and `to.system` (empty when none), each followed by a zero byte. Edges with
    the same id merge their origins and evidence (at most 8).
 
@@ -292,38 +266,19 @@ version (`main`, else `master`, else the most recently updated), or from every v
 | Broker, worker push | `PUT /v1/mesh/projects/{project_id}?version=<v>` (document) |
 | Broker, reads | `GET /v1/mesh` (graph; `version=default\|all`, `kind=`), `GET /v1/mesh/projects/{project_id}?version=` (system), `GET /v1/mesh/impact?project=&version=&kind=&identity=&depth=` |
 | Broker admin | `GET /admin/api/v1/mesh`, `/admin/api/v1/mesh/projects/{project_id}` |
-| Graphit Code UI | `GET /api/mesh`, `/api/mesh/system?project=&version=`, `/api/mesh/impact?…`, `/api/mesh/outage?project=<node id>&depth=` (local resolution, or the Broker's graph when a Broker is configured); local only: `GET /api/mesh/declarations?project=&version=`, `POST /api/mesh/save` and `/api/mesh/delete` (`{selection: {project_id, project_version}, input}`, saved with the `declared` origin) |
+| Graphit Code UI | `GET /api/mesh`, `/api/mesh/system?project=&version=`, `/api/mesh/impact?…`, `/api/mesh/outage?project=<node id>&depth=`, `/api/mesh/lookup?query=&node=` (local resolution, or the Broker's graph when a Broker is configured); local only: `GET /api/mesh/file?project=&version=`, `POST /api/mesh/save` and `/api/mesh/delete` (`{selection: {project_id, project_version}, input}`, saved with the `person` origin) |
 
-## Reads
+## Reads and writes
 
-- MCP and CLI: `graphit_mesh` with operations `graph`, `system` (what one system provides and
-  consumes), `consumers` and `providers` of an interface, `impact` (systems affected by
-  changing an interface, transitively, with where each consumer uses it), `outage` (systems
-  down or degraded when a system, resource or outside host is unavailable), `drift` and
-  `declarations`; agents learn them from the mesh mandate and the `graphit-mesh` skill, present
-  wherever the other modules' are and enabled with the AST module; `graphit_mesh_save` and
-  `graphit_mesh_delete` edit `.graphit/mesh.yaml` (Root agents only; Scout and Tracker read the
-  mesh of the project they run in). A Broker user over web MCP reads the Broker's mesh.
-- HTTP: `/api/mesh/*` in the local UI (local partial mesh, or the Broker's when signed in) and
-  `/v1/mesh/*` plus `/admin/api/v1/mesh` on the Broker.
-- UI: a Mesh page in both UIs with a graph view (systems, resources and outside hosts as nodes,
-  edges coloured by kind and status), filters by kind, team/cluster label and version, a system
-  panel (interfaces, dependencies, contracts in use, evidence links into the code view), a
-  version switcher, and a drift list. The code UI also answers *what if this changes* (impact
-  with consumer evidence) and *what if it goes down* (outage) as overlays on the graph, and
-  edits a local project's declarations. The
-  graph uses a mature library (Cytoscape.js with an ELK layout, which handles a few thousand
-  nodes) and the usual i18n in English and Portuguese.
-
-## Delivery
-
-graphit-code and graphit-broker change together, without compatibility shims, in one release.
-
-1. The `graphit-mesh` crate (model, extractors, cache, resolver), the `graphit_mesh` tools with declarations and agent writes.
-2. Extractors: manifests and lockfiles, SCIP externals, contracts, then route, client and topic
-   profile queries for the main frameworks, each with fixtures.
-3. Broker: module and grants, migration, push endpoint, resolver, recompute on push and
-   delete, read API, admin Mesh page.
-4. UIs: prototype with mock data for review, then the Mesh pages in both apps.
-5. End to end with the Broker, MinIO and the databases in containers: two or more fixture
-   systems calling each other across versions.
+- MCP and CLI: `graphit_mesh` with operations `lookup`, `file`, `graph`, `system`, `consumers`,
+  `providers`, `impact`, `outage` and `drift`; `graphit_mesh_save` and `graphit_mesh_delete`
+  edit `.graphit/mesh.yaml` (sides `provides`, `consumes`, `external`, `alias`, `description`;
+  Root agents only; Scout and Tracker read the mesh of the project they run in). A Broker user
+  over web MCP reads the Broker's mesh; `file` and writes are local only.
+- UI: a Mesh page in both UIs with a graph view (systems, resources, outside systems and
+  unmapped projects as nodes, edges coloured by kind and status), filters by kind, status and
+  version, a system panel (description, interfaces, dependencies, contracts in use, evidence),
+  *what if this changes* (impact) and *what if it goes down* (outage) overlays, and, in the code
+  UI on the local mesh, an editor of the project's mesh file with registry-backed target
+  picking. The graph uses Cytoscape.js with an ELK layout; strings are in English and
+  Portuguese.

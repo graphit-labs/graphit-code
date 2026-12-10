@@ -6,6 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { useMeshGraph, useMeshImpact, useMeshOutage, useMeshSystem } from '@/api/mesh'
 import { createQueryClient } from '@/app/providers'
+import { PROJECT } from '@/mocks/fixtures/ids'
 import { SYSTEM } from '@/mocks/fixtures/mesh'
 import { server } from '@/mocks/node'
 import { renderApp } from '@/test/render'
@@ -20,12 +21,26 @@ function spy() {
   return urls
 }
 
+type Written = { path: string; body: { selection: { project_id: string; project_version?: string }; input: Record<string, unknown> } }
+
+/** Records the mesh writes the UI sends, with their bodies. */
+function writes() {
+  const sent: Written[] = []
+  server.events.on('request:start', ({ request }) => {
+    const url = new URL(request.url)
+    if (request.method === 'POST' && url.pathname.startsWith('/api/mesh/')) void request.clone().json().then((body) => sent.push({ path: url.pathname, body }))
+  })
+  return sent
+}
+
 const graphLabel = () => screen.findByRole('img', { name: /^Mesh graph:/ })
 
 async function openSystem(user: ReturnType<typeof userEvent.setup>, text: string, option: string | RegExp) {
   await user.type(await screen.findByRole('combobox', { name: 'Find a system' }), text)
   await user.click(await screen.findByRole('option', { name: option }))
 }
+
+const issueButtons = () => within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')
 
 describe('Mesh page', () => {
   it('is in the navigation and draws every system and relation', async () => {
@@ -35,13 +50,15 @@ describe('Mesh page', () => {
     await user.click(await within(nav).findByRole('link', { name: 'Mesh' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/mesh'))
     expect(await screen.findByRole('heading', { level: 1, name: 'Mesh' })).toBeInTheDocument()
-    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 14 systems, 24 relations')
+    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 16 systems, 23 relations')
     expect(screen.getByText("This machine's projects")).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Legend' }))
     const legend = await screen.findByRole('dialog', { name: 'Legend' })
     expect(within(legend).getByText('Drift')).toBeInTheDocument()
-    expect(within(legend).getByText(/no longer offers it/)).toBeInTheDocument()
+    expect(within(legend).getByText(/doesn't list what the consumer uses/)).toBeInTheDocument()
+    expect(within(legend).getByText("Project whose mesh isn't here")).toBeInTheDocument()
+    expect(within(legend).queryByText('Ambiguous')).not.toBeInTheDocument()
   })
 
   it('filters relations by kind and status without losing systems', async () => {
@@ -49,12 +66,13 @@ describe('Mesh page', () => {
     const { router } = renderApp('/mesh')
     await graphLabel()
     await user.click(within(screen.getByRole('group', { name: 'Kinds' })).getByRole('button', { name: 'gRPC' }))
-    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 10 systems, 2 relations')
+    // Resources, outside systems and projects whose mesh isn't here leave with their edges.
+    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 11 systems, 2 relations')
     await user.click(within(screen.getByRole('group', { name: 'Statuses' })).getByRole('button', { name: 'Drift' }))
-    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 10 systems, 1 relations')
+    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 11 systems, 1 relations')
     expect(router.state.location.search).toBe('?kinds=grpc&statuses=drift')
     await user.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 14 systems, 24 relations')
+    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 16 systems, 23 relations')
   })
 
   it('shows every version on request', async () => {
@@ -65,7 +83,7 @@ describe('Mesh page', () => {
     expect(urls.at(-1)?.searchParams.get('version')).toBe('default')
     await user.click(screen.getByRole('radio', { name: 'All versions' }))
     // Still one node per system; the other versions' edges join the graph.
-    await waitFor(() => expect(screen.getByRole('img', { name: /^Mesh graph:/ })).toHaveAccessibleName('Mesh graph: 14 systems, 27 relations'))
+    await waitFor(() => expect(screen.getByRole('img', { name: /^Mesh graph:/ })).toHaveAccessibleName('Mesh graph: 16 systems, 25 relations'))
     expect(urls.at(-1)?.searchParams.get('version')).toBe('all')
     const issues = screen.getByRole('list', { name: 'Issues' })
     const release = within(issues).getByRole('button', { name: /orders@release\/1 → inventory@main/ })
@@ -75,7 +93,7 @@ describe('Mesh page', () => {
     expect(within(relation).getByRole('button', { name: 'inventory@main' })).toBeInTheDocument()
   })
 
-  it('opens a found system: what it provides and consumes, its edges and evidence, per version', async () => {
+  it('opens a found system: its description, what it provides and consumes, its edges and evidence, per version', async () => {
     const user = userEvent.setup()
     const urls = spy()
     const { router } = renderApp('/mesh')
@@ -83,10 +101,11 @@ describe('Mesh page', () => {
     await openSystem(user, 'orders-svc', 'orders main')
     const panel = await screen.findByRole('region', { name: 'orders' })
     expect(router.state.location.search).toContain(`system=${SYSTEM.orders}`)
+    expect(within(panel).getAllByText('Takes, tracks and fulfils orders.')).not.toHaveLength(0)
     const http = await within(panel).findByRole('list', { name: 'HTTP' })
     expect(within(http).getByText('GET /orders/{}/items')).toBeInTheDocument()
-    expect(within(http).getAllByText('Extracted')).not.toHaveLength(0)
-    expect(within(panel).getByRole('list', { name: 'Databases' })).toHaveTextContent('Medium confidence')
+    expect(within(http).getAllByText('Agent')).not.toHaveLength(0)
+    expect(within(panel).getByRole('list', { name: 'Topics and queues' })).toHaveTextContent('published by the outbox relay')
 
     await user.click(within(panel).getByRole('tab', { name: /Consumes/ }))
     const consumes = within(panel).getByRole('list', { name: 'Consumes' })
@@ -106,6 +125,8 @@ describe('Mesh page', () => {
     await user.click(within(panel).getByRole('tab', { name: /Provides/ }))
     await waitFor(() => expect(within(panel).getByRole('list', { name: 'HTTP' })).not.toHaveTextContent('GET /orders/{}/items'))
     expect(router.state.location.search).toContain('version=release%2F1')
+    // The mesh file of that version is the one edited.
+    await waitFor(() => expect(urls.some((u) => u.pathname === '/api/mesh/file' && u.searchParams.get('version') === 'release/1')).toBe(true))
   })
 
   it('runs the impact of an interface and lists the reached systems by depth', async () => {
@@ -146,23 +167,55 @@ describe('Mesh page', () => {
     expect(urls.some((u) => u.pathname === '/api/mesh/system')).toBe(false)
   })
 
-  it('lists the issues, filters them and focuses a relation', async () => {
+  it('draws a project whose mesh is not here from the systems that point at it, without an editor', async () => {
+    const user = userEvent.setup()
+    const urls = spy()
+    renderApp('/mesh')
+    await graphLabel()
+    await openSystem(user, 'mailer', /^mailer/)
+    const panel = await screen.findByRole('region', { name: 'mailer' })
+    expect(within(panel).getByText('Mesh not here')).toBeInTheDocument()
+    expect(panel).toHaveTextContent('its mesh is not here')
+    expect(panel).toHaveTextContent(SYSTEM.mailer)
+    expect(within(panel).getByRole('list', { name: 'Inbound' })).toHaveTextContent('from notifications')
+    expect(within(panel).queryByRole('region', { name: 'Mesh file' })).not.toBeInTheDocument()
+    expect(urls.some((u) => (u.pathname === '/api/mesh/system' || u.pathname === '/api/mesh/file') && u.searchParams.get('project') === SYSTEM.mailer)).toBe(false)
+    // The search says so too.
+    await user.type(screen.getByRole('combobox', { name: 'Find a system' }), 'mail')
+    expect(await screen.findByRole('option', { name: /mailer.*Mesh not here/ })).toBeInTheDocument()
+  })
+
+  it('names an outside system after its registration, with its hosts and note', async () => {
+    const user = userEvent.setup()
+    renderApp('/mesh')
+    await graphLabel()
+    await openSystem(user, 'api.stripe.com', /^Stripe/)
+    const panel = await screen.findByRole('region', { name: 'Stripe' })
+    expect(panel).toHaveTextContent('Outside system')
+    expect(panel).toHaveTextContent('external:stripe')
+    expect(panel).toHaveTextContent('api.stripe.com')
+    expect(panel).toHaveTextContent('Card payments and refunds.')
+    expect(within(within(panel).getByRole('list', { name: 'Used by' })).getByRole('button', { name: 'billing' })).toBeInTheDocument()
+  })
+
+  it('lists the issues, filters them and focuses a relation with its note and evidence', async () => {
     const user = userEvent.setup()
     const { router } = renderApp('/mesh')
     await graphLabel()
-    const issues = screen.getByRole('list', { name: 'Issues' })
-    expect(within(issues).getAllByRole('button')).toHaveLength(5)
+    expect(issueButtons()).toHaveLength(4)
+    expect(screen.queryByRole('radio', { name: /^Ambiguous/ })).not.toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: /^Drift/ }))
-    expect(within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')).toHaveLength(2)
+    expect(issueButtons()).toHaveLength(2)
     await user.click(screen.getByRole('radio', { name: /^Unresolved/ }))
-    const unresolved = within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')
-    expect(unresolved.map((b) => b.textContent)).toEqual([expect.stringContaining('rabbitmq:payments.settled'), expect.stringContaining('mailer')])
+    const unresolved = issueButtons()
+    expect(unresolved.map((b) => b.textContent)).toEqual([expect.stringMatching(/rabbitmq:payments\.settled.*no target named/), expect.stringContaining('notifications → mailer')])
 
     await user.click(unresolved[1]!)
     const relation = await screen.findByRole('region', { name: 'POST /send' })
     expect(relation).toHaveTextContent('Unresolved')
-    expect(relation).toHaveTextContent('Declared')
-    expect(within(relation).getByRole('list', { name: 'Evidence' })).toHaveTextContent('.graphit/mesh.yaml:6')
+    expect(relation).toHaveTextContent('Person')
+    expect(relation).toHaveTextContent('mailer base URL comes from MAILER_URL')
+    expect(within(relation).getByRole('list', { name: 'Evidence' })).toHaveTextContent('src/mail/client.kt:22')
     expect(router.state.location.search).toBe('?edge=e13')
     expect(unresolved[1]).toHaveAttribute('aria-current', 'true')
 
@@ -171,19 +224,16 @@ describe('Mesh page', () => {
     expect(await screen.findByRole('region', { name: 'notifications' })).toBeInTheDocument()
   })
 
-  it('opens an ambiguous relation with its candidates from a link', async () => {
-    renderApp('/mesh?edge=e03')
-    const relation = await screen.findByRole('region', { name: 'GET /health' })
-    expect(within(relation).getByRole('list', { name: 'Candidates' })).toHaveTextContent(/orders.*billing.*inventory/)
-  })
-
-  it('explains an empty mesh and how to declare relations', async () => {
-    localStorage.setItem('graphit.mock.scenario', 'empty')
+  it('explains an empty mesh: agents keep it current, and the first relation can be added here', async () => {
+    const user = userEvent.setup()
+    server.use(http.get('/api/mesh', () => HttpResponse.json({ format: 'graphit.mesh.graph/v2', scope: 'local', systems: [], edges: [] })))
     renderApp('/mesh')
     expect(await screen.findByText('No systems in the mesh yet')).toBeInTheDocument()
-    expect(screen.getByText(/fills in as projects are indexed/)).toBeInTheDocument()
+    expect(screen.getByText(/Agents keep the mesh current as they work/)).toBeInTheDocument()
     expect(screen.getByText('.graphit/mesh.yaml')).toBeInTheDocument()
     expect(screen.queryByRole('img', { name: /^Mesh graph:/ })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Add the first relation' }))
+    expect(await screen.findByRole('dialog', { name: 'Add a relation' })).toHaveTextContent('graphit-code')
   })
 
   it('shows a failure with a retry', async () => {
@@ -293,88 +343,329 @@ describe('Mesh resources and what-ifs', () => {
   })
 })
 
-describe('Mesh declarations', () => {
-  const declarationsOf = async (panel: HTMLElement) => within(panel).findByRole('region', { name: /^Declarations/ })
+describe('Mesh file editor', () => {
+  const editorOf = async (system: string) => within(await screen.findByRole('region', { name: system })).findByRole('region', { name: 'Mesh file' })
+  const dialog = (name: string) => screen.findByRole('dialog', { name })
 
-  it('lists, deletes and adds a project\'s declarations', async () => {
+  async function pickTarget(user: ReturnType<typeof userEvent.setup>, scope: HTMLElement, text: string, option: RegExp) {
+    await user.type(within(scope).getByRole('combobox', { name: 'Uses' }), text)
+    await user.click(await screen.findByRole('option', { name: option }))
+  }
+
+  it('shows the file and edits the description and aliases', async () => {
     const user = userEvent.setup()
-    const urls = spy()
+    const sent = writes()
     renderApp(`/mesh?system=${SYSTEM.orders}`)
-    const panel = await screen.findByRole('region', { name: 'orders' })
-    const section = await declarationsOf(panel)
-    expect(await within(section).findByRole('list', { name: 'Aliases' })).toHaveTextContent('orders.internal')
-    const provided = within(section).getByRole('list', { name: 'Provided' })
-    expect(provided).toHaveTextContent('kafka:orders.created')
-    expect(provided).toHaveTextContent('Declared')
-    expect(within(section).getByRole('list', { name: 'Ignored' })).toHaveTextContent('sql:tmp_*')
-    expect(urls.find((u) => u.pathname === '/api/mesh/declarations')?.searchParams.get('version')).toBe('main')
+    const editor = await editorOf('orders')
+    expect(editor).toHaveTextContent('.graphit/mesh.yaml')
+    expect(await within(editor).findByText('Takes, tracks and fulfils orders.')).toBeInTheDocument()
+    expect(within(editor).getByRole('list', { name: 'Provided' })).toHaveTextContent('kafka:orders.created')
+    expect(within(editor).getByRole('list', { name: 'Consumed' })).toHaveTextContent(/inventory\.Stock\/Reserve.*to inventory/)
+    expect(within(editor).getByRole('list', { name: 'Resources' })).toHaveTextContent(/postgres:\/\/orders-db\/orders.*Uses/)
 
-    // Delete asks first.
-    await user.click(within(section).getByRole('button', { name: 'Delete orders.internal' }))
-    const confirm = await screen.findByRole('alertdialog', { name: 'Delete this declaration?' })
+    // The description, inline.
+    await user.click(within(editor).getByRole('button', { name: 'Edit the description' }))
+    const description = within(editor).getByRole('textbox', { name: 'Description' })
+    await user.clear(description)
+    await user.type(description, 'Order lifecycle{Enter}')
+    expect(await within(editor).findByText('Order lifecycle')).toBeInTheDocument()
+    expect(sent.at(-1)).toEqual({ path: '/api/mesh/save', body: { selection: { project_id: SYSTEM.orders, project_version: 'main' }, input: { side: 'description', identity: 'Order lifecycle' } } })
+
+    // An alias is added in place, and removed after a confirmation.
+    await user.type(within(editor).getByRole('textbox', { name: 'New alias' }), 'Orders-API')
+    await user.click(within(editor).getByRole('button', { name: 'Add alias' }))
+    expect(await within(editor).findByText('orders-api')).toBeInTheDocument()
+    await user.click(within(editor).getByRole('button', { name: 'Remove alias orders.internal' }))
+    const confirm = await screen.findByRole('alertdialog', { name: 'Delete this entry?' })
     expect(confirm).toHaveTextContent('Removes orders.internal from .graphit/mesh.yaml in orders')
     await user.click(within(confirm).getByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(within(section).getByRole('list', { name: 'Aliases' })).not.toHaveTextContent('orders.internal'))
+    await waitFor(() => expect(within(editor).queryByText('orders.internal')).not.toBeInTheDocument())
+    expect(sent.at(-1)?.body.input).toEqual({ side: 'alias', identity: 'orders.internal' })
+    // The UI never claims an origin: the daemon records its writes as a person's.
+    expect(sent.every((w) => !('origin' in w.body.input))).toBe(true)
+  })
 
-    // Add: a resource this system uses, with an example per kind and the server's errors in place.
-    await user.click(within(section).getByRole('button', { name: 'Add' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add a declaration' })
-    expect(within(dialog).getByRole('radio', { name: 'Consumes' })).toHaveAttribute('aria-checked', 'true')
-    await user.click(within(dialog).getByRole('combobox', { name: 'Kind' }))
-    await user.click(await screen.findByRole('option', { name: 'Resources' }))
-    const identity = within(dialog).getByRole('textbox', { name: 'Identity' })
+  it('refuses an alias another system goes by', async () => {
+    const user = userEvent.setup()
+    renderApp(`/mesh?system=${SYSTEM.orders}`)
+    const editor = await editorOf('orders')
+    await user.type(await within(editor).findByRole('textbox', { name: 'New alias' }), 'billing')
+    await user.click(within(editor).getByRole('button', { name: 'Add alias' }))
+    const alert = await within(editor).findByRole('alert')
+    expect(alert).toHaveTextContent('Another system already goes by that name.')
+    expect(within(alert).getByRole('list', { name: 'Systems it may be' })).toHaveTextContent('billing')
+    expect(within(alert).queryByRole('button', { name: 'It is a different system' })).not.toBeInTheDocument()
+  })
+
+  it('adds and removes what a system provides and consumes, picking the target from a lookup', async () => {
+    const user = userEvent.setup()
+    const sent = writes()
+    const urls = spy()
+    renderApp(`/mesh?system=${SYSTEM.orders}`)
+    const editor = await editorOf('orders')
+    await within(editor).findByRole('list', { name: 'Provided' })
+
+    // Provides: no target.
+    await user.click(within(editor).getByRole('button', { name: 'Add relation' }))
+    let form = await dialog('Add a relation')
+    await user.click(within(form).getByRole('radio', { name: 'Provides' }))
+    expect(within(form).queryByRole('combobox', { name: 'Uses' })).not.toBeInTheDocument()
+    await user.type(within(form).getByRole('textbox', { name: 'Identity' }), 'POST /orders')
+    await user.type(within(form).getByRole('textbox', { name: 'Where in the code (optional)' }), 'src/http/orders.rs:90')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a relation' })).not.toBeInTheDocument())
+    const provided = within(editor).getByRole('list', { name: 'Provided' })
+    await waitFor(() => expect(provided).toHaveTextContent(/POST \/orders.*Person.*src\/http\/orders\.rs:90/))
+    expect(sent.at(-1)?.body.input).toEqual({ side: 'provides', kind: 'http', identity: 'POST /orders', evidence: [{ path: 'src/http/orders.rs', line: 90 }] })
+
+    // Consumes: the target comes from a debounced lookup, exact matches first.
+    await user.click(within(editor).getByRole('button', { name: 'Add relation' }))
+    form = await dialog('Add a relation')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('Enter an identity.')
+    await user.click(within(form).getByRole('combobox', { name: 'Kind' }))
+    await user.click(await screen.findByRole('option', { name: 'gRPC' }))
+    await user.type(within(form).getByRole('textbox', { name: 'Identity' }), 'inventory.Stock/Check')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('Choose the system it uses.')
+    await pickTarget(user, form, 'invent', /^inventory/)
+    expect(urls.find((u) => u.pathname === '/api/mesh/lookup')?.searchParams.get('query')).toBe('invent')
+    expect(within(form).getByTestId('mesh-target')).toHaveTextContent('inventory')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a relation' })).not.toBeInTheDocument())
+    expect(sent.at(-1)?.body.input).toEqual({ side: 'consumes', kind: 'grpc', identity: 'inventory.Stock/Check', target: SYSTEM.inventory })
+    await waitFor(() => expect(within(editor).getByRole('list', { name: 'Consumed' })).toHaveTextContent(/inventory\.Stock\/Check.*to inventory/))
+    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 16 systems, 24 relations')
+
+    // Removing the drifting dependency also clears its issue.
+    expect(issueButtons()).toHaveLength(4)
+    await user.click(within(editor).getByRole('button', { name: 'Delete inventory.Stock/Reserve' }))
+    await user.click(within(await screen.findByRole('alertdialog', { name: 'Delete this entry?' })).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(issueButtons()).toHaveLength(3))
+    expect(sent.at(-1)).toMatchObject({ path: '/api/mesh/delete', body: { input: { side: 'consumes', kind: 'grpc', identity: 'inventory.Stock/Reserve', target: SYSTEM.inventory } } })
+  })
+
+  it('flags similar names in the lookup as maybe the same system', async () => {
+    const user = userEvent.setup()
+    renderApp(`/mesh?system=${SYSTEM.orders}`)
+    const editor = await editorOf('orders')
+    await user.click(await within(editor).findByRole('button', { name: 'Add relation' }))
+    const form = await dialog('Add a relation')
+    await user.type(within(form).getByRole('combobox', { name: 'Uses' }), 'billings')
+    const option = await screen.findByRole('option', { name: /^billing/ })
+    expect(option).toHaveTextContent('May be the same system')
+  })
+
+  it('adds a resource and registers an outside system', async () => {
+    const user = userEvent.setup()
+    const sent = writes()
+    renderApp(`/mesh?system=${SYSTEM.orders}`)
+    const editor = await editorOf('orders')
+    await user.click(await within(editor).findByRole('button', { name: 'Add resource' }))
+    let form = await dialog('Add a resource')
+    expect(within(form).getByRole('radio', { name: 'Uses' })).toHaveAttribute('aria-checked', 'true')
+    const identity = within(form).getByRole('textbox', { name: 'Resource' })
     expect(identity).toHaveAttribute('placeholder', 'postgres://orders-db/orders')
     await user.type(identity, 'not a url')
-    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent("That identity doesn't fit its kind")
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('A resource is engine://host[/name]')
     await user.clear(identity)
     await user.type(identity, 'redis://cache-1')
-    await user.type(within(dialog).getByRole('combobox', { name: 'Provider (optional)' }), 'billing')
-    await user.type(within(dialog).getByRole('textbox', { name: 'Note (optional)' }), 'session cache')
-    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a declaration' })).not.toBeInTheDocument())
-    const consumed = await within(section).findByRole('list', { name: 'Consumed' })
-    expect(consumed).toHaveTextContent('redis://cache-1')
-    expect(consumed).toHaveTextContent('to billing')
-    expect(consumed).toHaveTextContent('session cache')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a resource' })).not.toBeInTheDocument())
+    await waitFor(() => expect(within(editor).getByRole('list', { name: 'Resources' })).toHaveTextContent('redis://cache-1'))
+    expect(sent.at(-1)?.body.input).toEqual({ side: 'consumes', kind: 'resource', identity: 'redis://cache-1' })
+
+    await user.click(within(editor).getByRole('button', { name: 'Register outside system' }))
+    form = await dialog('Register an outside system')
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Twilio')
+    expect(form).toHaveTextContent('Its node is external:twilio.')
+    await user.type(within(form).getByRole('textbox', { name: 'Hosts and other names (optional)' }), 'api.twilio.com')
+    await user.type(within(form).getByRole('textbox', { name: 'Note (optional)' }), 'SMS')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Register an outside system' })).not.toBeInTheDocument())
+    const externals = await within(editor).findByRole('list', { name: 'Outside systems' })
+    expect(externals).toHaveTextContent(/Twilio.*external:twilio.*api\.twilio\.com.*SMS/)
+    expect(sent.at(-1)?.body.input).toEqual({ side: 'external', identity: 'Twilio', name: 'Twilio', aliases: ['api.twilio.com'], note: 'SMS' })
   })
 
-  it('fixes a relation from its panel: ignore it, or choose its provider', async () => {
+  it('retries a registration with confirm_distinct once it is confirmed as a different system', async () => {
     const user = userEvent.setup()
+    const sent = writes()
+    renderApp(`/mesh?system=${SYSTEM.analytics}`)
+    const editor = await editorOf('analytics')
+    await user.click(await within(editor).findByRole('button', { name: 'Register outside system' }))
+    const form = await dialog('Register an outside system')
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Stripe API')
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    const alert = await within(form).findByRole('alert')
+    expect(alert).toHaveTextContent('A system with a similar name is already registered.')
+    // The daemon's words, and the system it named, by name.
+    expect(alert).toHaveTextContent('may already be registered as Stripe (external:stripe, external)')
+    expect(await within(alert).findByRole('button', { name: 'Use Stripe' })).toBeInTheDocument()
+    await user.click(within(alert).getByRole('button', { name: 'It is a different system' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Register an outside system' })).not.toBeInTheDocument())
+    expect(sent.at(-1)?.body.input).toEqual({ side: 'external', identity: 'Stripe API', name: 'Stripe API', confirm_distinct: ['external:stripe'] })
+    expect(await within(editor).findByRole('list', { name: 'Outside systems' })).toHaveTextContent(/Stripe API.*external:stripe-api/)
+  })
+
+  it('points at the registered system a conflict offers instead of registering a second name', async () => {
+    const user = userEvent.setup()
+    const sent = writes()
+    renderApp(`/mesh?system=${SYSTEM.notifications}`)
+    const editor = await editorOf('notifications')
+    await user.click(await within(editor).findByRole('button', { name: 'Add relation' }))
+    const form = await dialog('Add a relation')
+    await user.type(within(form).getByRole('textbox', { name: 'Identity' }), 'POST /v2/send')
+    // A project not installed here, by an id other than the one already registered under its name.
+    await user.click(within(form).getByRole('button', { name: 'A project not installed here' }))
+    await user.type(within(form).getByRole('textbox', { name: 'Project id' }), '01JM8MA1LER5S6T7V8W9X0Y1Z3')
+    await user.type(within(form).getByRole('textbox', { name: 'Project name' }), 'mailer')
+    await user.click(within(form).getByRole('button', { name: 'Use this project' }))
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(sent.at(-1)?.body.input).toMatchObject({ target: '01JM8MA1LER5S6T7V8W9X0Y1Z3', target_name: 'mailer' })
+    const alert = await within(form).findByRole('alert')
+    expect(alert).toHaveTextContent('A system with a similar name is already registered.')
+    await user.click(await within(alert).findByRole('button', { name: 'Use mailer' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a relation' })).not.toBeInTheDocument())
+    expect(sent.at(-1)?.body.input).toEqual({ side: 'consumes', kind: 'http', identity: 'POST /v2/send', target: SYSTEM.mailer })
+    await waitFor(() => expect(within(editor).getByRole('list', { name: 'Consumed' })).toHaveTextContent(/POST \/v2\/send.*to mailer/))
+  })
+
+  it('explains an unknown target and offers the similar systems the daemon named', async () => {
+    const user = userEvent.setup()
+    const sent = writes()
+    server.use(
+      http.post(
+        '/api/mesh/save',
+        () =>
+          HttpResponse.json(
+            {
+              error: {
+                code: 'target_unknown',
+                message: `No registered system is named \`inventry\`. Similar: inventory (${SYSTEM.inventory}, project). Use one of their ids; for a Graphit project not installed here pass its project id (from Hub search) with \`target_name\`; register a system outside Graphit with side \`external\` first.`,
+              },
+            },
+            { status: 404 },
+          ),
+        { once: true },
+      ),
+    )
+    renderApp(`/mesh?system=${SYSTEM.gateway}`)
+    const editor = await editorOf('edge-gateway')
+    await user.click(await within(editor).findByRole('button', { name: 'Add relation' }))
+    const form = await dialog('Add a relation')
+    await user.type(within(form).getByRole('textbox', { name: 'Identity' }), 'GET /stock')
+    await pickTarget(user, form, 'analytics', /^analytics/)
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    const alert = await within(form).findByRole('alert')
+    expect(alert).toHaveTextContent('No registered system has that name.')
+    expect(alert).toHaveTextContent('Similar: inventory')
+    // Not a conflict to confirm: only a system to choose.
+    expect(within(alert).queryByRole('button', { name: 'It is a different system' })).not.toBeInTheDocument()
+    await user.click(await within(alert).findByRole('button', { name: 'Use inventory' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a relation' })).not.toBeInTheDocument())
+    expect(sent.at(-1)?.body.input).toMatchObject({ identity: 'GET /stock', target: SYSTEM.inventory })
+  })
+
+  it('invites the first relation while a mesh file is empty', async () => {
+    const user = userEvent.setup()
+    renderApp(`/mesh?system=${SYSTEM.reports}`)
+    const editor = await editorOf('reports')
+    expect(await within(editor).findByText("This system's mesh is empty")).toBeInTheDocument()
+    expect(editor).toHaveTextContent('Agents keep the mesh current as they write, edit and read the code')
+    await user.click(within(editor).getByRole('button', { name: 'Add the first relation' }))
+    const form = await dialog('Add a relation')
+    await user.type(within(form).getByRole('textbox', { name: 'Identity' }), 'GET /orders/{{id}')
+    await pickTarget(user, form, 'orders', /^orders/)
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(within(editor).getByRole('list', { name: 'Consumed' })).toHaveTextContent(/GET \/orders\/\{\}.*to orders/))
+    expect(within(editor).queryByText("This system's mesh is empty")).not.toBeInTheDocument()
+    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 16 systems, 24 relations')
+  })
+
+  it("invites the current project's first relation above the graph", async () => {
+    const user = userEvent.setup()
+    server.use(
+      http.get('/api/mesh/file', ({ request }) =>
+        new URL(request.url).searchParams.get('project') === PROJECT.code
+          ? HttpResponse.json({ format: 'graphit.mesh.file/v1', system: { id: PROJECT.code, name: 'graphit-code' }, version: 'simplify', mesh: {}, file: '.graphit/mesh.yaml' })
+          : undefined,
+      ),
+    )
+    renderApp('/mesh')
+    const callout = await screen.findByRole('region', { name: 'Empty mesh file' })
+    expect(callout).toHaveTextContent('graphit-code has no relations recorded yet')
+    await user.click(within(callout).getByRole('button', { name: 'Add the first relation' }))
+    expect(await dialog('Add a relation')).toHaveTextContent('graphit-code')
+  })
+
+  it('retargets a drifting dependency: saves the new target, then removes the old', async () => {
+    const user = userEvent.setup()
+    const sent = writes()
+    const { router } = renderApp('/mesh?edge=e05')
+    const relation = await screen.findByRole('region', { name: 'inventory.Stock/Reserve' })
+    expect(relation).toHaveTextContent('Fix this relation')
+    await user.click(within(relation).getByRole('button', { name: 'Retarget' }))
+    const form = await dialog('Retarget this dependency')
+    await pickTarget(user, form, 'billing', /^billing/)
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Retarget this dependency' })).not.toBeInTheDocument())
+    expect(sent.map((w) => [w.path, w.body.input.target])).toEqual([
+      ['/api/mesh/save', SYSTEM.billing],
+      ['/api/mesh/delete', SYSTEM.inventory],
+    ])
+    expect(sent[0]!.body.input).toMatchObject({ side: 'consumes', kind: 'grpc', identity: 'inventory.Stock/Reserve', evidence: [{ path: 'src/clients/stock.rs', line: 31, end_line: 33 }] })
+    // The consumer opens with its new relation.
+    await waitFor(() => expect(router.state.location.search).toBe(`?system=${SYSTEM.orders}`))
+    expect(await screen.findByRole('region', { name: 'orders' })).toBeInTheDocument()
+    await waitFor(() => expect(issueButtons()).toHaveLength(4))
+    expect(screen.getByRole('list', { name: 'Issues' })).toHaveTextContent('orders → billing')
+  })
+
+  it('retargets a dependency without a target in three steps, keeping the new entry', async () => {
+    const user = userEvent.setup()
+    const sent = writes()
     renderApp('/mesh?edge=e10')
     const relation = await screen.findByRole('region', { name: 'rabbitmq:payments.settled' })
-    expect(within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')).toHaveLength(5)
-    await user.click(within(relation).getByRole('button', { name: 'Not a real dependency' }))
-    const confirm = await screen.findByRole('alertdialog', { name: 'Ignore this dependency?' })
-    expect(confirm).toHaveTextContent('.graphit/mesh.yaml in analytics')
-    await user.click(within(confirm).getByRole('button', { name: 'Ignore it' }))
-    // The relation leaves the mesh.
-    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 14 systems, 23 relations')
-    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')).toHaveLength(4))
-
-    // An unresolved relation gets a provider.
-    await user.click(within(screen.getByRole('list', { name: 'Issues' })).getByRole('button', { name: /POST \/send/ }))
-    const send = await screen.findByRole('region', { name: 'POST /send' })
-    await user.click(within(send).getByRole('button', { name: 'Choose provider' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Add a declaration' })
-    expect(within(dialog).getByRole('textbox', { name: 'Identity' })).toHaveValue('POST /send')
-    const target = within(dialog).getByRole('combobox', { name: 'Provider (optional)' })
-    expect(target).toHaveValue('mailer')
-    await user.clear(target)
-    await user.type(target, 'billing')
-    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')).toHaveLength(3))
+    await user.click(within(relation).getByRole('button', { name: 'Retarget' }))
+    const form = await dialog('Retarget this dependency')
+    await pickTarget(user, form, 'billing', /^billing/)
+    await user.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Retarget this dependency' })).not.toBeInTheDocument())
+    expect(sent.map((w) => [w.path, w.body.input.target])).toEqual([
+      ['/api/mesh/save', SYSTEM.billing],
+      ['/api/mesh/delete', undefined],
+      ['/api/mesh/save', SYSTEM.billing],
+    ])
+    expect(sent[0]!.body.input).toMatchObject({ note: 'no one has said who publishes it yet' })
+    const editor = await editorOf('analytics')
+    await waitFor(() => expect(within(editor).getByRole('list', { name: 'Consumed' })).toHaveTextContent(/rabbitmq:payments\.settled.*to billing/))
   })
 
-  it('picks one candidate of an ambiguous relation', async () => {
+  it('removes a dependency from its relation after a confirmation', async () => {
     const user = userEvent.setup()
-    renderApp('/mesh?edge=e03')
-    const relation = await screen.findByRole('region', { name: 'GET /health' })
-    await user.click(within(relation).getByRole('button', { name: 'Use billing as the provider' }))
-    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')).toHaveLength(4))
+    const sent = writes()
+    renderApp('/mesh?edge=e13')
+    const relation = await screen.findByRole('region', { name: 'POST /send' })
+    await user.click(within(relation).getByRole('button', { name: 'Remove dependency' }))
+    const confirm = await screen.findByRole('alertdialog', { name: 'Remove this dependency?' })
+    expect(confirm).toHaveTextContent('Removes POST /send (HTTP) from .graphit/mesh.yaml in notifications')
+    await user.click(within(confirm).getByRole('button', { name: 'Remove it' }))
+    await waitFor(() => expect(issueButtons()).toHaveLength(3))
+    expect(sent.at(-1)).toEqual({ path: '/api/mesh/delete', body: { selection: { project_id: SYSTEM.notifications, project_version: 'main' }, input: { side: 'consumes', kind: 'http', identity: 'POST /send', target: SYSTEM.mailer } } })
+    // Its target had no other system pointing at it: it leaves the graph.
+    expect(await graphLabel()).toHaveAccessibleName('Mesh graph: 15 systems, 22 relations')
   })
 
-  it('offers no editing in the Broker mesh or for a resource', async () => {
+  it('offers no fix for a resolved relation', async () => {
+    renderApp('/mesh?edge=e01')
+    const relation = await screen.findByRole('region', { name: 'GET /orders/{}' })
+    expect(within(relation).queryByRole('button', { name: 'Retarget' })).not.toBeInTheDocument()
+    expect(within(relation).queryByRole('button', { name: 'Remove dependency' })).not.toBeInTheDocument()
+  })
+
+  it('offers no editing in the Broker mesh', async () => {
     const urls = spy()
     server.use(
       http.get('/api/mesh', async () => {
@@ -385,16 +676,34 @@ describe('Mesh declarations', () => {
     renderApp(`/mesh?system=${SYSTEM.orders}`)
     const panel = await screen.findByRole('region', { name: 'orders' })
     await within(panel).findByRole('list', { name: 'HTTP' })
-    expect(within(panel).queryByRole('region', { name: /^Declarations/ })).not.toBeInTheDocument()
-    expect(urls.some((u) => u.pathname === '/api/mesh/declarations')).toBe(false)
+    expect(within(panel).queryByRole('region', { name: 'Mesh file' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Empty mesh file' })).not.toBeInTheDocument()
+    expect(urls.some((u) => u.pathname === '/api/mesh/file')).toBe(false)
   })
 
-  it('says when the declarations file cannot be written', async () => {
+  it('offers no fix for a Broker relation', async () => {
+    server.use(
+      http.get('/api/mesh', async () => {
+        const { meshGraphFixture } = await import('@/mocks/fixtures/mesh')
+        return HttpResponse.json(meshGraphFixture('default', undefined, 'broker'))
+      }),
+    )
+    renderApp('/mesh?edge=e05')
+    const relation = await screen.findByRole('region', { name: 'inventory.Stock/Reserve' })
+    expect(relation).toHaveTextContent('Drift')
+    expect(within(relation).queryByRole('button', { name: 'Retarget' })).not.toBeInTheDocument()
+  })
+
+  it('says when an outside system is still in use, and when the file cannot be written', async () => {
     const user = userEvent.setup()
-    server.use(http.post('/api/mesh/delete', () => HttpResponse.json({ error: { code: 'declarations_unwritable' } }, { status: 500 })))
-    renderApp(`/mesh?system=${SYSTEM.orders}`)
-    const section = await declarationsOf(await screen.findByRole('region', { name: 'orders' }))
-    await user.click(await within(section).findByRole('button', { name: 'Delete sql:tmp_*' }))
+    renderApp(`/mesh?system=${SYSTEM.billing}`)
+    const editor = await editorOf('billing')
+    await user.click(await within(editor).findByRole('button', { name: 'Delete Stripe' }))
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Dependencies still point at this outside system. Remove or retarget them first.')).toBeInTheDocument()
+
+    server.use(http.post('/api/mesh/delete', () => HttpResponse.json({ error: { code: 'mesh_file_unwritable' } }, { status: 500 })))
+    await user.click(within(editor).getByRole('button', { name: 'Delete POST /v1/charges' }))
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     expect(await screen.findByText(/couldn't write .graphit\/mesh.yaml/)).toBeInTheDocument()
   })
@@ -426,7 +735,7 @@ describe('mesh hooks', () => {
     const { result } = renderHook(() => useMeshOutage({ project: SYSTEM.stripe }), { wrapper })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(urls.at(-1)?.search).toBe(`?project=${encodeURIComponent(SYSTEM.stripe)}&depth=6`)
-    expect(result.current.data?.origin.node).toBe('external')
+    expect(result.current.data?.origin).toMatchObject({ node: 'external', name: 'Stripe' })
     expect(result.current.data?.systems[0]).toMatchObject({ system: { name: 'billing' }, effect: 'down', depth: 1 })
   })
 

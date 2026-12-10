@@ -2,6 +2,7 @@
 {% include "policy/hooks/project-version-notice.md" %}
 {% include "policy/hooks/router.md" %}
 {% include "policy/hooks/core-invariant.md" %}
+{% include "policy/hooks/mesh-state.md" %}
 {% if hook_host | default("") == "cursor" %}{% include "policy/hooks/cursor-compensation.md" %}
 {% elif hook_host | default("") == "antigravity" %}{% include "policy/hooks/antigravity-compensation.md" %}
 {% endif %}

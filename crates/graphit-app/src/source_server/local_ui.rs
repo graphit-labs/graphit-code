@@ -340,11 +340,10 @@ async fn execute(
                     None => failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
                 }
             }
-            "/api/mesh"
-            | "/api/mesh/system"
-            | "/api/mesh/impact"
-            | "/api/mesh/outage"
-            | "/api/mesh/declarations" => mesh(ui, &path, request.uri(), original).await,
+            "/api/mesh" | "/api/mesh/system" | "/api/mesh/impact" | "/api/mesh/outage"
+            | "/api/mesh/lookup" | "/api/mesh/file" => {
+                mesh(ui, &path, request.uri(), original).await
+            }
             _ => failure(StatusCode::NOT_FOUND, "unknown_operation"),
         };
     }
@@ -666,8 +665,9 @@ async fn execute(
     }
 }
 
-/// `GET /api/mesh`, `/api/mesh/system` and `/api/mesh/impact`: the local mesh, resolved over
-/// the local projects; `project` names the system (an id or name), not the selection.
+/// `GET /api/mesh`, `/api/mesh/system`, `/api/mesh/impact`, `/api/mesh/outage`,
+/// `/api/mesh/lookup` and `/api/mesh/file`: the local mesh, resolved over the local projects;
+/// `project` names the system (an id or name), not the selection, except for `file`.
 async fn mesh(
     ui: &LocalUi,
     path: &str,
@@ -682,6 +682,8 @@ async fn mesh(
         kind: Option<String>,
         identity: Option<String>,
         depth: Option<usize>,
+        query: Option<String>,
+        node: Option<String>,
     }
     let Ok(axum::extract::Query(query)) = axum::extract::Query::<Query>::try_from_uri(uri) else {
         return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
@@ -696,8 +698,11 @@ async fn mesh(
         "/api/mesh/outage" => {
             json!({"operation": "outage", "system": query.project, "depth": query.depth})
         }
-        // The declarations of the named project's checkout, so the selection names it.
-        "/api/mesh/declarations" => {
+        "/api/mesh/lookup" => {
+            json!({"operation": "lookup", "query": query.query, "node": query.node})
+        }
+        // The mesh file of the named project's checkout, so the selection names it.
+        "/api/mesh/file" => {
             let Some(id) = query
                 .project
                 .as_deref()
@@ -707,7 +712,7 @@ async fn mesh(
             };
             selection.project_id = Some(id);
             selection.project_version = query.version.clone();
-            json!({"operation": "declarations"})
+            json!({"operation": "file"})
         }
         _ => json!({
             "operation": "impact", "system": query.project, "version": query.version,
@@ -730,8 +735,8 @@ async fn mesh(
     }
 }
 
-/// `POST /api/mesh/save` and `/api/mesh/delete`: a person edits the declarations of the project
-/// the selection names; what they save is recorded with the `declared` origin.
+/// `POST /api/mesh/save` and `/api/mesh/delete`: a person edits the mesh file of the project
+/// the selection names; what they save is recorded with the `person` origin.
 async fn mesh_write(
     ui: &LocalUi,
     operation: &'static str,
@@ -746,7 +751,7 @@ async fn mesh_write(
     match arguments.input.as_mut().and_then(Value::as_object_mut) {
         Some(input) if !input.contains_key("origin") => {
             if operation == "mesh_save" {
-                input.insert("origin".into(), json!("declared"));
+                input.insert("origin".into(), json!("person"));
             }
         }
         _ => return failure(StatusCode::BAD_REQUEST, "invalid_arguments"),

@@ -7,13 +7,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { EmptyState } from '@/components/ui/states'
 import { cn } from '@/lib/utils'
-import { endpointLabel, ISSUE_STATUSES, isIssue, targetText, type IssueStatus, type MeshElements } from './elements'
+import { endpointLabel, ISSUE_STATUSES, isIssue, type IssueStatus, type MeshElements } from './elements'
 import type { MeshSelection } from './MeshGraph'
 import { KindSwatch, StatusBadge } from './parts'
 
 type StatusFilter = 'all' | IssueStatus
 
-/** Drift, unresolved and ambiguous relations: the ones someone should look at. */
+/** Drifting and unresolved relations: the ones someone should look at. */
 export function Issues({
   elements,
   versions,
@@ -88,7 +88,7 @@ export function Issues({
                       <span className="truncate font-mono text-sm">{edge.identity}</span>
                     </span>
                     <span className="text-sm text-fg-muted">
-                      {endpointLabel(elements, edge.from, restricted, versions)} → {edge.to ? endpointLabel(elements, edge.to, restricted, versions) : <span className="font-mono">{targetText(edge)}</span>}
+                      {endpointLabel(elements, edge.from, restricted, versions)} → {edge.to ? endpointLabel(elements, edge.to, restricted, versions) : <span className="italic">{t('mesh.edge.noTarget')}</span>}
                     </span>
                   </button>
                 </li>

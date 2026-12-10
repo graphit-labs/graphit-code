@@ -1,8 +1,8 @@
 //! Native `mesh_read`, `mesh_save` and `mesh_delete`: the local service mesh of the selected
-//! project, resolved against the other local projects the caller can read.
+//! project, resolved against the other local projects the caller can read, and strict writes to
+//! its `.graphit/mesh.yaml` checked against every system registered here.
 use super::*;
 use crate::mesh_local::{self, LocalSystem};
-use graphit_core::ignore_rules::IgnoreScope;
 use graphit_core::project_paths::ProjectPaths;
 use graphit_core::version_context::VersionContext;
 
@@ -12,12 +12,17 @@ type Selection = (
     VersionContext,
 );
 
-impl TaskServer {
-    /// The files of a checkout the mesh reads.
-    fn mesh_scope(paths: &ProjectPaths) -> io::Result<IgnoreScope> {
-        graphit_mesh::scope(paths.root(), paths.brand().directory())
+impl From<mesh_local::MeshError> for Failure {
+    fn from(error: mesh_local::MeshError) -> Self {
+        let mut failure = Failure::new(error.code);
+        if let Some(message) = error.message {
+            failure.message = message.into();
+        }
+        failure
     }
+}
 
+impl TaskServer {
     fn mesh_system(
         paths: &ProjectPaths,
         id: graphit_core::project_identity::ProjectId,
@@ -36,10 +41,55 @@ impl TaskServer {
             version: version.version().to_owned(),
             commit: None,
             store: paths.project_runtime(id, &["mesh"])?,
-            declarations: paths
-                .brand_directory()
-                .join(graphit_mesh::declaration::FILE_NAME),
+            file: paths.brand_directory().join(graphit_mesh::file::FILE_NAME),
         })
+    }
+
+    /// Every stored document of the local projects the caller can read, each active checkout
+    /// read again first; one that cannot be read keeps its last document.
+    fn local_mesh_documents(
+        &self,
+        projects: &[Selection],
+        names: &[crate::live_project_selections::ProjectName],
+        caller: &Principal,
+        original: &RequestContext<'_>,
+    ) -> Result<Vec<graphit_mesh::MeshDocument>, ReadFailure> {
+        let fail = |code| ReadFailure::task(Failure::new(code));
+        let mut stores = std::collections::BTreeSet::new();
+        let mut documents = Vec::new();
+        for (paths, id, version) in projects {
+            original
+                .check()
+                .map_err(|_| fail("request_cancelled_or_expired"))?;
+            let Ok(project) = PublicationScope::project(paths, *id) else {
+                continue;
+            };
+            let readable = caller
+                .with_project(ProjectSelection {
+                    scope: &project,
+                    version,
+                })
+                .is_ok_and(|admitted| authorize(&admitted, Permission::Read(Module::Ast)).is_ok());
+            if !readable
+                || !self
+                    .0
+                    .live_projects
+                    .is_active(paths, *id, version)
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(system) = Self::mesh_system(paths, *id, version, names) else {
+                continue;
+            };
+            let _ = system.refresh();
+            if stores.insert(system.store.clone())
+                && let Ok(stored) = system.store().documents()
+            {
+                documents.extend(stored);
+            }
+        }
+        Ok(documents)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -54,6 +104,7 @@ impl TaskServer {
         original: &RequestContext<'_>,
     ) -> Result<Value, ReadFailure> {
         let fail = |code| ReadFailure::task(Failure::new(code));
+        let mesh_fail = |error: mesh_local::MeshError| ReadFailure::task(error.into());
         let denied = |e| ReadFailure::task(Failure::auth(e));
         let input = input.ok_or_else(|| fail("invalid_arguments"))?;
         let names =
@@ -64,102 +115,71 @@ impl TaskServer {
             .ok_or_else(|| fail("selection_unavailable"))?;
         let current = Self::mesh_system(paths, *id, version, &names)
             .map_err(|_| fail("selection_unavailable"))?;
-        let refresh = |paths: &ProjectPaths,
-                       system: &LocalSystem|
-         -> Result<graphit_mesh::Refresh, ReadFailure> {
-            let scope = Self::mesh_scope(paths).map_err(|_| fail("mesh_unavailable"))?;
-            system.refresh(&scope).map_err(|_| fail("mesh_unavailable"))
-        };
-        match operation {
-            "mesh_save" | "mesh_delete" => {
-                authorize(principal, Permission::MutateModule(Module::Ast)).map_err(denied)?;
-                let mut value = if operation == "mesh_save" {
-                    let mut input = input;
-                    let origin = match input.as_object_mut().and_then(|i| i.remove("origin")) {
-                        Some(Value::String(origin)) if origin == "declared" => {
-                            graphit_mesh::Origin::Declared
-                        }
-                        _ => graphit_mesh::Origin::Agent,
-                    };
-                    let input =
-                        serde_json::from_value(input).map_err(|_| fail("invalid_arguments"))?;
-                    mesh_local::save(&current.declarations, input, origin)
-                } else {
-                    let input =
-                        serde_json::from_value(input).map_err(|_| fail("invalid_arguments"))?;
-                    mesh_local::delete(&current.declarations, input)
-                }
-                .map_err(fail)?;
-                let document = refresh(paths, &current)?.document;
-                value["file"] = json!(relative_file(paths, &current));
-                value["system"] = json!(document.project);
-                value["version"] = json!(document.version);
-                value["digest"] = json!(document.digest);
-                Ok(value)
-            }
-            "mesh_read" => {
-                authorize(principal, Permission::Read(Module::Ast)).map_err(denied)?;
-                let input: mesh_local::ReadInput =
-                    serde_json::from_value(input).map_err(|_| fail("invalid_arguments"))?;
-                refresh(paths, &current)?;
-                let mut stores = std::collections::BTreeSet::new();
-                let mut documents = Vec::new();
-                for (index, (other_paths, other_id, other_version)) in projects.iter().enumerate() {
-                    original
-                        .check()
-                        .map_err(|_| fail("request_cancelled_or_expired"))?;
-                    let Ok(project) = PublicationScope::project(other_paths, *other_id) else {
-                        continue;
-                    };
-                    let readable = caller
-                        .with_project(ProjectSelection {
-                            scope: &project,
-                            version: other_version,
-                        })
-                        .is_ok_and(|admitted| {
-                            authorize(&admitted, Permission::Read(Module::Ast)).is_ok()
-                        });
-                    if !readable
-                        || !self
-                            .0
-                            .live_projects
-                            .is_active(other_paths, *other_id, other_version)
-                            .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    let Ok(system) =
-                        Self::mesh_system(other_paths, *other_id, other_version, &names)
-                    else {
-                        continue;
-                    };
-                    // Another checkout is refreshed too; one that cannot be read keeps its last document.
-                    if index != selected {
-                        let _ = refresh(other_paths, &system);
-                    }
-                    if stores.insert(system.store.clone())
-                        && let Ok(stored) = system.store().documents()
-                    {
-                        documents.extend(stored);
-                    }
-                }
-                let mut value = mesh_local::read(input, &current, &documents).map_err(fail)?;
-                if value["format"] == json!("graphit.mesh.declarations/v1") {
-                    value["file"] = json!(relative_file(paths, &current));
-                }
-                Ok(value)
-            }
-            _ => Err(fail("unknown_operation")),
+        let write = operation == "mesh_save" || operation == "mesh_delete";
+        if write {
+            authorize(principal, Permission::MutateModule(Module::Ast)).map_err(denied)?;
+        } else if operation == "mesh_read" {
+            authorize(principal, Permission::Read(Module::Ast)).map_err(denied)?;
+        } else {
+            return Err(fail("unknown_operation"));
         }
+        current.refresh().map_err(|_| fail("mesh_unavailable"))?;
+        let documents = self.local_mesh_documents(projects, &names, caller, original)?;
+        // Every project installed here is a registered system, mapped or not.
+        let installed: Vec<(String, String)> = names
+            .iter()
+            .map(|n| (n.project_id.to_string(), n.name.clone()))
+            .collect();
+        let registry = graphit_mesh::Registry::new(
+            installed
+                .iter()
+                .map(|(id, name)| (id.as_str(), name.as_str())),
+            &documents,
+        );
+        let own = current.project.id.clone();
+        if write {
+            let mut value = if operation == "mesh_save" {
+                let mut input = input;
+                let origin = match input.as_object_mut().and_then(|i| i.remove("origin")) {
+                    Some(Value::String(origin)) if origin == "person" => {
+                        graphit_mesh::Origin::Person
+                    }
+                    _ => graphit_mesh::Origin::Agent,
+                };
+                let input = serde_json::from_value(input).map_err(|_| fail("invalid_arguments"))?;
+                mesh_local::save(&current.file, &own, input, origin, &registry)
+            } else {
+                let input = serde_json::from_value(input).map_err(|_| fail("invalid_arguments"))?;
+                mesh_local::delete(&current.file, input, &registry)
+            }
+            .map_err(mesh_fail)?;
+            let document = current
+                .refresh()
+                .map_err(|_| fail("mesh_unavailable"))?
+                .document;
+            value["file"] = json!(relative_file(paths, &current));
+            value["system"] = json!(document.project);
+            value["version"] = json!(document.version);
+            value["digest"] = json!(document.digest);
+            return Ok(value);
+        }
+        let input: mesh_local::ReadInput =
+            serde_json::from_value(input).map_err(|_| fail("invalid_arguments"))?;
+        let mut value =
+            mesh_local::read(input, &current, &documents, &registry).map_err(mesh_fail)?;
+        if value["format"] == json!(graphit_mesh::FILE_FORMAT) {
+            value["file"] = json!(relative_file(paths, &current));
+        }
+        Ok(value)
     }
 }
 
-/// The declarations file, relative to the checkout and written with `/`.
+/// The mesh file, relative to the checkout and written with `/`.
 fn relative_file(paths: &ProjectPaths, system: &LocalSystem) -> String {
     system
-        .declarations
+        .file
         .strip_prefix(paths.root())
-        .unwrap_or(&system.declarations)
+        .unwrap_or(&system.file)
         .to_string_lossy()
         .replace('\\', "/")
 }
@@ -186,13 +206,16 @@ impl TaskServer {
         let (paths, id, version) = selected;
         let current =
             Self::mesh_system(paths, *id, version, &names).map_err(|_| "selection_unavailable")?;
-        let scope = Self::mesh_scope(paths).map_err(|_| "mesh_unavailable")?;
-        current.refresh(&scope).map_err(|_| "mesh_unavailable")?;
+        current.refresh().map_err(|_| "mesh_unavailable")?;
         let documents = current
             .store()
             .documents()
             .map_err(|_| "mesh_unavailable")?;
-        mesh_local::read(input, &current, &documents)
+        let registry = graphit_mesh::Registry::new(
+            [(current.project.id.as_str(), current.project.name.as_str())],
+            &documents,
+        );
+        mesh_local::read(input, &current, &documents, &registry).map_err(|e| e.code)
     }
 
     /// `mesh_read` for a signed-in Broker user: the Broker's complete mesh, as that user may
@@ -217,7 +240,8 @@ impl TaskServer {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             let system = || input.system.clone().ok_or_else(|| fail("system_required"));
             let path = match input.operation {
-                Op::Declarations => return Err(fail("mesh_declarations_local_only")),
+                Op::File => return Err(fail("mesh_file_local_only")),
+                Op::Lookup => "/v1/mesh".to_owned(),
                 Op::Graph | Op::Drift | Op::Outage => {
                     let versions = match input.operation {
                         Op::Drift => Some("all"),
@@ -281,7 +305,7 @@ impl TaskServer {
                         graphit_mesh::Kind::parse(edge["kind"].as_str().unwrap_or(""))
                             .unwrap_or(graphit_mesh::Kind::Http),
                     );
-                    let identity = graphit_mesh::declaration::normalise_identity(kind, identity);
+                    let identity = graphit_mesh::identity::normalise(kind, identity);
                     let found = edge["identity"].as_str().unwrap_or("");
                     graphit_mesh::identity::matches(kind, found, &identity)
                         || graphit_mesh::identity::matches(kind, &identity, found)
@@ -313,6 +337,28 @@ impl TaskServer {
                     .ok_or_else(|| fail("mesh_system_not_found"))?;
                 serde_json::to_value(outage).map_err(|_| fail("mesh_unavailable"))?
             }
+            Op::Lookup => {
+                // Every system the Broker's mesh shows the reader, as a registry.
+                let graph: graphit_mesh::MeshGraph =
+                    serde_json::from_value(value).map_err(|_| fail("mesh_unavailable"))?;
+                let known = graph
+                    .systems
+                    .iter()
+                    .filter(|s| !s.anonymous)
+                    .map(|s| graphit_mesh::Known {
+                        id: s.id.clone(),
+                        node: s.node,
+                        name: s.name.clone(),
+                        aliases: s.aliases.clone(),
+                        mapped: s.mapped,
+                    })
+                    .collect();
+                serde_json::to_value(
+                    graphit_mesh::Registry::from_known(known)
+                        .lookup(input.query.as_deref().unwrap_or(""), input.node),
+                )
+                .map_err(|_| fail("mesh_unavailable"))?
+            }
             Op::Consumers | Op::Providers => {
                 let side = if input.operation == Op::Consumers {
                     "inbound"
@@ -329,12 +375,11 @@ impl TaskServer {
                         edges
                             .iter()
                             .filter(|e| {
-                                matches!(
-                                    e["status"].as_str(),
-                                    Some("drift" | "unresolved" | "ambiguous")
-                                ) && input.system.as_deref().is_none_or(|s| {
-                                    e["from"]["system"] == json!(s) || e["to"]["system"] == json!(s)
-                                })
+                                matches!(e["status"].as_str(), Some("drift" | "unresolved"))
+                                    && input.system.as_deref().is_none_or(|s| {
+                                        e["from"]["system"] == json!(s)
+                                            || e["to"]["system"] == json!(s)
+                                    })
                             })
                             .cloned()
                             .collect()

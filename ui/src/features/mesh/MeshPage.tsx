@@ -1,15 +1,16 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { Network } from 'lucide-react'
-import { EDGE_STATUSES, MESH_KINDS, OUTAGE_DEPTH, useMeshGraph, useMeshImpact, useMeshOutage, type EdgeStatus, type MeshKind, type MeshVersionMode } from '@/api/mesh'
+import { Bot, Network, Plus } from 'lucide-react'
+import { EDGE_STATUSES, isEmptyMeshFile, MESH_KINDS, OUTAGE_DEPTH, useMeshFile, useMeshGraph, useMeshImpact, useMeshOutage, type EdgeStatus, type MeshKind, type MeshVersionMode, type MeshWriteSelection } from '@/api/mesh'
 import { useProject } from '@/app/project'
 import { Page, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
-import type { ProjectOption } from './Declarations'
+import { RelationDialog } from './dialogs'
 import { buildElements, hiddenIds, impactHighlight, matchSystems, outageHighlight, type MeshFilters } from './elements'
 import { EdgePanel } from './EdgePanel'
 import { ImpactCard } from './Impact'
@@ -27,10 +28,12 @@ function list<T extends string>(value: string | null, allowed: readonly T[]): T[
 }
 
 /**
- * Mesh: how the systems (Graphit projects) and the resources they use depend on each other, per
- * version. A graph of systems and their relations, a panel for the selected system or relation,
- * "what if it goes down?" and "what if this changes?" overlays, and the relations that need
- * attention. The URL keeps the version mode, filters and selection.
+ * Mesh: how the systems (Graphit projects) and the resources and outside systems they use depend
+ * on each other, per version, as agents record it in each project's `.graphit/mesh.yaml` while
+ * they work. A graph of systems and their relations, a panel for the selected system or relation
+ * (with its mesh file to edit, locally), "what if it goes down?" and "what if this changes?"
+ * overlays, and the relations that need attention. The URL keeps the version mode, filters and
+ * selection.
  */
 export function MeshPage() {
   const { t } = useTranslation()
@@ -106,11 +109,11 @@ export function MeshPage() {
   // The previous answer stays drawn while a new depth loads; another node's never does.
   const outageData = outageTarget && outage.data?.origin.id === outageTarget.project ? outage.data : undefined
   const outageMarks = useMemo(() => (outageData ? outageHighlight(outageData) : null), [outageData])
-  const projects = useMemo<ProjectOption[]>(
-    () => (graph.data?.systems ?? []).filter((s) => s.node === 'project' && !s.anonymous && s.name).map((s) => ({ id: s.id, name: s.name! })),
-    [graph.data],
-  )
   const scope = graph.data?.scope ?? 'local'
+  // The project this page was opened for: invited to record its first relation while its mesh file is empty.
+  const own = scope === 'local' && project ? graph.data?.systems.find((s) => s.id === project.id && s.mapped) : undefined
+  const ownSelection: MeshWriteSelection | undefined = graph.data && scope === 'local' && project ? { project: project.id, ...(project.version ? { version: project.version } : {}) } : undefined
+  const [adding, setAdding] = useState(false)
   const find = useCallback((text: string) => (graph.data && elements ? matchSystems(graph.data, elements, text) : []), [graph.data, elements])
 
   const empty = graph.data && graph.data.systems.length === 0
@@ -154,16 +157,28 @@ export function MeshPage() {
             </div>
           ) : empty ? (
             <div className="rounded-lg border bg-surface">
-              <EmptyState icon={<Network />} title={t('mesh.empty.title')}>
+              <EmptyState
+                icon={<Network />}
+                title={t('mesh.empty.title')}
+                action={
+                  ownSelection && (
+                    <Button variant="primary" onClick={() => setAdding(true)}>
+                      <Plus />
+                      {t('mesh.editor.empty.add')}
+                    </Button>
+                  )
+                }
+              >
                 <p>{t('mesh.empty.body')}</p>
                 <p className="mt-2">
-                  {t('mesh.empty.declare')} <code className="rounded-sm bg-surface-2 px-1 font-mono text-xs text-fg">.graphit/mesh.yaml</code>
+                  {t('mesh.empty.file')} <code className="rounded-sm bg-surface-2 px-1 font-mono text-xs text-fg">.graphit/mesh.yaml</code>
                 </p>
               </EmptyState>
             </div>
           ) : (
             elements && (
               <>
+                {own && <EmptyFileCallout selection={{ project: own.id, ...(project?.version ? { version: project.version } : {}) }} name={own.name ?? own.id} onAdd={() => setAdding(true)} />}
                 <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_26rem] 2xl:grid-cols-[minmax(0,1fr)_28rem]" aria-busy={graph.isFetching}>
                   <MeshGraph elements={elements} hidden={hidden} selection={selection} impact={highlight} outage={outageMarks} onSelect={onSelect} className={GRAPH_HEIGHT} />
                   <aside aria-label={t('mesh.panel.label')} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:max-h-[min(68dvh,46rem)] xl:overflow-y-auto xl:scrollbar-thin">
@@ -195,7 +210,6 @@ export function MeshPage() {
                         onVersion={(v) => set({ version: v })}
                         currentProject={project?.id}
                         scope={scope}
-                        projects={projects}
                         onImpact={setImpactTarget}
                         onOutage={() => setOutageTarget({ project: selectedSystem.id, depth: outageTarget?.depth ?? OUTAGE_DEPTH })}
                         onClose={() => onSelect(null)}
@@ -203,7 +217,7 @@ export function MeshPage() {
                         onSelect={onSelect}
                       />
                     ) : selectedEdge ? (
-                      <EdgePanel edge={selectedEdge} elements={elements} onSelect={onSelect} scope={scope} projects={projects} />
+                      <EdgePanel edge={selectedEdge} elements={elements} onSelect={onSelect} scope={scope} />
                     ) : (
                       !impactTarget && !outageTarget && <NoSelection />
                     )}
@@ -215,6 +229,27 @@ export function MeshPage() {
           )}
         </>
       )}
+      {ownSelection && <RelationDialog open={adding} onOpenChange={setAdding} selection={ownSelection} systemName={project?.name ?? ''} />}
     </Page>
+  )
+}
+
+/** Shown while the current project's mesh file records nothing: agents fill it as they work, and people can start it here. */
+function EmptyFileCallout({ selection, name, onAdd }: { selection: MeshWriteSelection; name: string; onAdd: () => void }) {
+  const { t } = useTranslation()
+  const file = useMeshFile(selection.project, selection.version)
+  if (!file.data || !isEmptyMeshFile(file.data.mesh)) return null
+  return (
+    <section aria-label={t('mesh.emptyFile.label')} className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-dashed bg-surface px-4 py-3">
+      <Bot aria-hidden className="size-5 shrink-0 text-fg-muted" />
+      <div className="min-w-0 flex-1 basis-64">
+        <p className="font-medium">{t('mesh.emptyFile.title', { system: name })}</p>
+        <p className="text-sm text-fg-muted">{t('mesh.editor.empty.body')}</p>
+      </div>
+      <Button variant="primary" size="sm" onClick={onAdd}>
+        <Plus />
+        {t('mesh.editor.empty.add')}
+      </Button>
+    </section>
   )
 }

@@ -1,9 +1,11 @@
 
 # Service Mesh
-Before changing, removing or taking down anything another system uses (an HTTP route, RPC, GraphQL field, topic, published package, table, or a resource: database, cache, search engine, object store, message broker), and whenever work names another system, read `{{ skill_name_mesh }}` if it is not in context; then use its {{ brand_display }} MCP tools.
-Who depends on what → `{{ mcp_tool_mesh }}` (`consumers`, `providers`, `system`); a contract change → `impact` with the interface's kind and identity, then check each consumer's evidence; a system or resource going down, a migration or a decommission → `outage`; gaps → `drift`.
+The service mesh is yours to keep current: each system's mesh file, committed with its code, records what this system provides and what it consumes from other systems and resources, and nothing else maintains it. Read `{{ skill_name_mesh }}` if it is not in context; then use its {{ brand_display }} MCP tools.
+Whenever you write, edit, review or read code that provides or uses something across a system boundary (an HTTP route or client, RPC, GraphQL field or operation, topic producer or consumer, a table another system reads, an internal package, a database, cache, search engine, object store or message broker, an outside API), make the mesh match it in the same change: add what is new, update what moved, delete what is gone. When the mesh of the system you work in is empty or misses the area you touch, map it as you go.
+Never give a known system a second name: find the system with `{{ mcp_tool_mesh }}` `lookup` before naming it, point at the registered one, and when a save is refused as similar, pick a candidate or confirm it is different only after checking.
+Before changing or removing an interface another system uses → `{{ mcp_tool_mesh }}` `impact`, then read each consumer's evidence; before taking a system or resource down or migrating it → `outage`.
 {% if mandate_audience | default("") == "delegate" -%}
-Report a relation to another system or resource that the code does not show, or a wrong one, with its evidence; the coordinator records it.
+Report each relation to add, update or remove with its evidence (file and line) and the system it points at; the coordinator records it.
 {% else -%}
-When you create, discover or fix a relation to another system or resource that the code does not show, record it with `{{ mcp_tool_mesh_save }}` (target and evidence); remove a wrong one with `{{ mcp_tool_mesh_delete }}`. A read-only role reports it instead.
+Record with `{{ mcp_tool_mesh_save }}` (evidence: the file and line) and remove with `{{ mcp_tool_mesh_delete }}`. A read-only role reports the change instead.
 {% endif -%}

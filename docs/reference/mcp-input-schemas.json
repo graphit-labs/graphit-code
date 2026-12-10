@@ -650,7 +650,7 @@
     },
     {
       "name": "graphit_mesh",
-      "description": "Service mesh: which systems this one calls, publishes to, links, reads from or connects to (databases, caches, search, object stores, brokers: kind resource), and which depend on it, across projects and versions. graph (every system, resource, outside host and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside host becomes unavailable), drift (calls nothing provides, ambiguous or unresolved) and declarations (the checkout's mesh.yaml). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
+      "description": "Service mesh, which you keep current: how this system and the others depend on each other across projects and versions (HTTP, gRPC, GraphQL, topics, internal packages, tables and resources: databases, caches, search, object stores, brokers). lookup (registered systems a name, alias, host or id may mean: run it before naming a system), file (this checkout's .graphit/mesh.yaml), graph (every system, resource, outside system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside system becomes unavailable) and drift (dependencies whose target does not list them, or whose target's mesh is not here). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
       "inputSchema": {
         "required": [
           "operation"
@@ -666,7 +666,8 @@
               "impact",
               "drift",
               "outage",
-              "declarations"
+              "lookup",
+              "file"
             ]
           },
           "MeshKind": {
@@ -699,6 +700,14 @@
               "default",
               "all"
             ]
+          },
+          "MeshNode": {
+            "type": "string",
+            "enum": [
+              "project",
+              "resource",
+              "external"
+            ]
           }
         },
         "type": "object",
@@ -707,7 +716,7 @@
             "$ref": "#/$defs/MeshOperation"
           },
           "system": {
-            "description": "A project id or name; for outage also a resource or outside host id from the graph\n(`resource:postgres://orders-db`, `external:api.stripe.com`). Omitted: the current project.",
+            "description": "A project id, name or alias; for outage also a resource or outside system id from the\ngraph (`resource:postgres://orders-db`, `external:stripe`). Omitted: the current project.",
             "type": [
               "string",
               "null"
@@ -758,6 +767,24 @@
               }
             ]
           },
+          "query": {
+            "description": "lookup: a name, alias, host or id; omitted lists every registered system.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "description": "lookup: only projects, resources or outside systems.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MeshNode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "project": {
             "type": [
               "string",
@@ -773,7 +800,7 @@
     },
     {
       "name": "graphit_mesh_save",
-      "description": "Record in the checkout's mesh declarations a relation code does not show: an interface this system provides, a dependency it consumes (target names the other project when known), an alias it answers to, or an ignore for a wrong extracted item. Save as soon as you create, discover or fix something that reaches another system; evidence points at the code.",
+      "description": "Keep this system's mesh (.graphit/mesh.yaml) current in the same change as the code: record an interface it provides, a dependency it consumes (target: the registered system it uses, by id, name or alias; never a new name for a known system), a resource it uses or owns (kind resource, no target), an outside system it uses (side external: id, name, hosts as aliases), an alias other systems call it by, or its description. Save whenever you write, edit or find code that provides or uses something across a system boundary; evidence points at that code. A name a lookup finds similar to a registered system is refused with the candidates: use one, or confirm it is distinct.",
       "inputSchema": {
         "required": [
           "side",
@@ -790,14 +817,19 @@
                 ]
               },
               {
-                "description": "Hide a wrong extracted item (identity may end in `*`).",
-                "type": "string",
-                "const": "ignore"
-              },
-              {
-                "description": "A host or service name this system answers to.",
+                "description": "A host or service name other systems use for this one.",
                 "type": "string",
                 "const": "alias"
+              },
+              {
+                "description": "A system outside Graphit this one uses (identity: its id, such as `stripe`).",
+                "type": "string",
+                "const": "external"
+              },
+              {
+                "description": "What this system is for, in one sentence (identity: the sentence).",
+                "type": "string",
+                "const": "description"
               }
             ]
           },
@@ -876,7 +908,7 @@
             "$ref": "#/$defs/MeshSide"
           },
           "kind": {
-            "description": "Required except for an alias.",
+            "description": "provides and consumes: required.",
             "anyOf": [
               {
                 "$ref": "#/$defs/MeshKind"
@@ -887,7 +919,7 @@
             ]
           },
           "identity": {
-            "description": "The interface or dependency identity, or the alias.",
+            "description": "The interface or dependency identity (`GET /orders/{}`, `kafka:orders.created`,\n`npm:@shop/client`, `sql:orders`, `postgres://orders-db/orders`); the alias; the\noutside system's id; the description.",
             "type": "string"
           },
           "role": {
@@ -902,36 +934,52 @@
             ]
           },
           "version": {
-            "description": "A version, or a semver requirement for a package dependency.",
+            "description": "A package version or version requirement.",
             "type": [
               "string",
               "null"
             ]
           },
-          "attributes": {
-            "description": "Extra facts, such as `host` for a call.",
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": {
-              "type": "string"
-            }
-          },
           "target": {
-            "description": "consumes: the project (id or name) that provides it, when known.",
+            "description": "consumes (not a resource): required, the system it uses: a project id, name or alias,\nor `external:<id>`, as lookup shows it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target_name": {
+            "description": "The name of a project not installed here, named by its id (from Hub search).",
             "type": [
               "string",
               "null"
             ]
           },
           "target_version": {
+            "description": "A provider version (branch) to bind to instead of its default.",
             "type": [
               "string",
               "null"
             ]
           },
+          "name": {
+            "description": "external: its display name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "aliases": {
+            "description": "external: its hosts and other names.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "evidence": {
+            "description": "provides and consumes: where the code provides or uses it (required for agents).",
             "type": [
               "array",
               "null"
@@ -941,11 +989,21 @@
             }
           },
           "note": {
-            "description": "Why the relation exists.",
+            "description": "Why the relation exists, or what the outside system is.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "confirm_distinct": {
+            "description": "Ids a refused save offered as similar that you checked and are different systems.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "project": {
             "type": [
@@ -962,11 +1020,10 @@
     },
     {
       "name": "graphit_mesh_delete",
-      "description": "Remove a declared relation, alias or ignore from the checkout's mesh declarations.",
+      "description": "Remove from this system's mesh an interface or dependency the code no longer has (target narrows to one), an alias, an outside system nothing uses any more, or the description.",
       "inputSchema": {
         "required": [
-          "side",
-          "identity"
+          "side"
         ],
         "$defs": {
           "MeshSide": {
@@ -979,14 +1036,19 @@
                 ]
               },
               {
-                "description": "Hide a wrong extracted item (identity may end in `*`).",
-                "type": "string",
-                "const": "ignore"
-              },
-              {
-                "description": "A host or service name this system answers to.",
+                "description": "A host or service name other systems use for this one.",
                 "type": "string",
                 "const": "alias"
+              },
+              {
+                "description": "A system outside Graphit this one uses (identity: its id, such as `stripe`).",
+                "type": "string",
+                "const": "external"
+              },
+              {
+                "description": "What this system is for, in one sentence (identity: the sentence).",
+                "type": "string",
+                "const": "description"
               }
             ]
           },
@@ -1031,9 +1093,14 @@
             ]
           },
           "identity": {
-            "type": "string"
+            "description": "The interface or dependency identity, alias or outside system id; omitted for the\ndescription.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "target": {
+            "description": "Only the dependency on this system (id, name or `external:<id>`).",
             "type": [
               "string",
               "null"

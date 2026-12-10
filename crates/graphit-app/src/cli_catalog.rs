@@ -1,9 +1,9 @@
 //! CLI commands over the agent catalogue. Each command serializes to one catalogue input and
 //! is called on `/mcp` with JSON delivery; CLI-only operations use `/admin/mcp`.
 use crate::agent_catalog::input::{
-    AstMode, Classification, Direction, ListView, MeshKind, MeshRole, MeshSide, MeshVersions,
-    NoteKind, Period, RecordKind, ReferenceKind, Scope, SearchKind, SearchScope, SearchSort,
-    ShareState, Status, TextMode,
+    AstMode, Classification, Direction, ListView, MeshKind, MeshNode, MeshRole, MeshSide,
+    MeshVersions, NoteKind, Period, RecordKind, ReferenceKind, Scope, SearchKind, SearchScope,
+    SearchSort, ShareState, Status, TextMode,
 };
 use clap::{Args, Subcommand, builder::TypedValueParser};
 use graphit_core::project_paths::InstallationPaths;
@@ -772,15 +772,18 @@ pub enum MeshCommand {
     Providers(MeshRead),
     /// Systems that break if an interface changes, transitively.
     Impact(MeshImpact),
-    /// Calls nothing provides, ambiguous providers and unresolved dependencies.
+    /// Dependencies their target does not list, or whose target's mesh is not here.
     Drift(MeshRead),
-    /// Systems down or degraded if a system, resource or outside host becomes unavailable.
+    /// Systems down or degraded if a system, resource or outside system becomes unavailable.
     Outage(MeshOutage),
-    /// The checkout's mesh.yaml declarations.
-    Declarations(MeshDeclarations),
-    /// Declare a relation, alias or ignore in the checkout's mesh.yaml.
+    /// Registered systems a name, alias, host or id may refer to.
+    Lookup(MeshLookup),
+    /// The checkout's .graphit/mesh.yaml.
+    File(MeshFileArgs),
+    /// Record an interface, dependency, resource, outside system, alias or the description in
+    /// the checkout's mesh.yaml.
     Save(MeshSaveArgs),
-    /// Remove a declared relation, alias or ignore.
+    /// Remove an interface, dependency, outside system, alias or the description.
     Delete(MeshDeleteArgs),
 }
 #[derive(Args, Serialize)]
@@ -836,15 +839,27 @@ pub struct MeshImpact {
     pub project: Project,
 }
 #[derive(Args, Serialize)]
-pub struct MeshDeclarations {
+pub struct MeshFileArgs {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshLookup {
+    /// A name, alias, host or id; omitted lists every registered system.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query: Option<String>,
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node: Option<MeshNode>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: Project,
 }
 #[derive(Args, Serialize)]
 pub struct MeshOutage {
-    /// A project id or name, or a resource or outside host id from the graph
-    /// (`resource:postgres://orders-db`, `external:api.stripe.com`); default: this checkout.
+    /// A project id, name or alias, or a resource or outside system id from the graph
+    /// (`resource:postgres://orders-db`, `external:stripe`); default: this checkout.
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<String>,
     /// Hops of dependents to follow (1 to 12, default 6).
@@ -859,7 +874,8 @@ pub struct MeshOutage {
 pub struct MeshSaveArgs {
     #[arg(value_enum)]
     side: MeshSide,
-    /// The interface or dependency identity, or the alias.
+    /// The interface or dependency identity; the alias; the outside system's id; the
+    /// description.
     identity: String,
     #[arg(long, value_enum)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -867,17 +883,33 @@ pub struct MeshSaveArgs {
     #[arg(long, value_enum)]
     #[serde(skip_serializing_if = "Option::is_none")]
     role: Option<MeshRole>,
-    /// A version, or a semver requirement for a package dependency.
+    /// A package version or version requirement.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
-    /// The project (id or name) that provides a dependency.
+    /// The system a dependency uses: a project id, name or alias, or `external:<id>`.
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<String>,
+    /// The name of a project not installed here, named by its id.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_name: Option<String>,
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     target_version: Option<String>,
+    /// An outside system's display name.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// An outside system's host or other name (repeatable).
+    #[arg(long = "alias")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<String>,
+    /// A system a refused save offered as similar that is a different one (repeatable).
+    #[arg(long = "confirm-distinct", value_name = "ID")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    confirm_distinct: Vec<String>,
     /// Where the code shows it: `path` or `path:line` (repeatable).
     #[arg(long = "evidence", value_name = "PATH[:LINE]")]
     #[serde(skip)]
@@ -893,7 +925,10 @@ pub struct MeshSaveArgs {
 pub struct MeshDeleteArgs {
     #[arg(value_enum)]
     side: MeshSide,
-    identity: String,
+    /// The interface or dependency identity, alias or outside system id; omitted for the
+    /// description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
     #[arg(long, value_enum)]
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<MeshKind>,
@@ -917,9 +952,8 @@ impl MeshCommand {
             Self::Drift(input) => read(input, "drift")?,
             Self::Impact(input) => Call::catalog("mesh", input)?.with("operation", "impact"),
             Self::Outage(input) => Call::catalog("mesh", input)?.with("operation", "outage"),
-            Self::Declarations(input) => {
-                Call::catalog("mesh", input)?.with("operation", "declarations")
-            }
+            Self::Lookup(input) => Call::catalog("mesh", input)?.with("operation", "lookup"),
+            Self::File(input) => Call::catalog("mesh", input)?.with("operation", "file"),
             Self::Save(input) => {
                 let mut call = Call::catalog("mesh_save", input)?;
                 if !input.evidence.is_empty() {

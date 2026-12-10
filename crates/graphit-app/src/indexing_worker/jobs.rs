@@ -459,7 +459,7 @@ impl Worker {
                     }
                 }
                 // The branch's service mesh, read from the same checkout, for the Broker's mesh.
-                match mesh_document(&src, &job_dir.join("mesh"), project, branch, commit) {
+                match mesh_document(&src, project, branch, commit) {
                     Ok(document) => {
                         match self.broker.put_mesh(&project.id, branch, &document).await {
                             Ok(()) => log.line(format!(
@@ -702,28 +702,25 @@ fn scip_lines(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// The mesh document of one indexed checkout. A mesh failure never fails the index job.
+/// The mesh document of one indexed checkout: its committed `.graphit/mesh.yaml`. A mesh
+/// failure never fails the index job.
 fn mesh_document(
     src: &std::path::Path,
-    store: &std::path::Path,
     project: &super::wire::LeasedProject,
     branch: &str,
     commit: &str,
 ) -> std::io::Result<graphit_mesh::MeshDocument> {
     let brand = graphit_core::brand::Brand::default();
-    let scope = graphit_mesh::scope(src, brand.directory())?;
-    let declarations = src
+    let file = src
         .join(brand.directory())
-        .join(graphit_mesh::declaration::FILE_NAME);
-    let refresh = graphit_mesh::Store::new(store).refresh(
-        &scope,
-        &declarations,
+        .join(graphit_mesh::file::FILE_NAME);
+    Ok(graphit_mesh::MeshFile::load(&file)?.document(
         graphit_mesh::ProjectRef {
             id: project.id.clone(),
             name: project.name.clone(),
         },
         branch,
         Some(commit.to_owned()),
-    )?;
-    Ok(refresh.document)
+        graphit_mesh::store::timestamp(),
+    ))
 }

@@ -29,7 +29,7 @@ function definitions(elements: MeshElements): ElementDefinition[] {
   return [
     ...elements.nodes.map((node) => ({
       group: 'nodes' as const,
-      data: { id: node.key, label: node.label, anonymous: node.anonymous, ghost: node.ghost, type: node.type, width: nodeWidth(node.label) },
+      data: { id: node.key, label: node.label, anonymous: node.anonymous, unmapped: node.unmapped, ghost: node.ghost, type: node.type, width: nodeWidth(node.label) },
     })),
     ...elements.links.map((link) => ({
       group: 'edges' as const,
@@ -39,7 +39,7 @@ function definitions(elements: MeshElements): ElementDefinition[] {
 }
 
 /**
- * The mesh as a graph: systems, resources and outside hosts are nodes, relations are edges
+ * The mesh as a graph: systems, resources and outside systems are nodes, relations are edges
  * coloured by kind and styled by status. Layout is ELK's layered algorithm (in a worker); zoom,
  * pan, fit and selection are Cytoscape's. Filters hide elements without moving the others. An
  * impact or an outage fades everything it does not reach.

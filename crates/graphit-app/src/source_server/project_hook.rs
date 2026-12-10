@@ -100,6 +100,7 @@ impl HookPolicy {
         let sets = [
             policy_prompt(PolicyPrompt::ProjectHookContext),
             policy_prompt(PolicyPrompt::PromptReminder),
+            policy_prompt(PolicyPrompt::DocumentationConsistencyReminder),
         ]
         .into_iter()
         .chain(
@@ -307,9 +308,36 @@ fn short_context(
         .then_some(PolicyPrompt::PromptReminder)
 }
 
+/// What the session hook says about the project's service mesh: `disabled` (AST is off),
+/// `empty` (the mesh file records nothing yet), `invalid` (it cannot be read) or `mapped`, with
+/// a summary of what it records.
+fn mesh_state(
+    paths: &graphit_core::project_paths::ProjectPaths,
+    ast: bool,
+) -> (&'static str, String) {
+    if !ast {
+        return ("disabled", String::new());
+    }
+    let file = paths.brand_directory().join(graphit_mesh::file::FILE_NAME);
+    match graphit_mesh::MeshFile::load(&file) {
+        Err(_) => ("invalid", String::new()),
+        Ok(mesh) if mesh.is_empty() => ("empty", String::new()),
+        Ok(mesh) => (
+            "mapped",
+            format!(
+                "{} interfaces, {} dependencies and {} outside systems",
+                mesh.provides.len(),
+                mesh.consumes.len(),
+                mesh.externals.len()
+            ),
+        ),
+    }
+}
+
 fn hook_variables<'a>(
     policy: &'a HookPolicy,
     version: &'a graphit_core::version_context::VersionContext,
+    mesh: &'a (&'static str, String),
 ) -> Vec<InstructionVariable<'a>> {
     policy
         .variables
@@ -318,10 +346,20 @@ fn hook_variables<'a>(
             name,
             value: InstructionValue::Text(value),
         })
-        .chain(std::iter::once(InstructionVariable {
-            name: "project_version",
-            value: InstructionValue::Text(version.version()),
-        }))
+        .chain([
+            InstructionVariable {
+                name: "project_version",
+                value: InstructionValue::Text(version.version()),
+            },
+            InstructionVariable {
+                name: "mesh_state",
+                value: InstructionValue::Text(mesh.0),
+            },
+            InstructionVariable {
+                name: "mesh_summary",
+                value: InstructionValue::Text(&mesh.1),
+            },
+        ])
         .collect()
 }
 
@@ -358,6 +396,7 @@ async fn execute(
         .map_err(|_| "Session hook project configuration unavailable")?;
     let live =
         PublicationScope::project(paths, *id).map_err(|_| "Session hook project capture failed")?;
+    let mesh = mesh_state(paths, modules.enabled(Module::Ast));
     let (binding, event) = (input.engine, input.event);
     let delivers_context = event
         .accepts_context(binding)
@@ -412,7 +451,7 @@ async fn execute(
                 &original,
             )
             .map_err(|_| "Broker instruction layer unavailable")?;
-            let variables = hook_variables(policy, version);
+            let variables = hook_variables(policy, version, &mesh);
             let prompt = policy_prompt(prompt);
             reminder = sources
                 .render(
@@ -493,7 +532,7 @@ async fn execute(
     } else {
         None
     };
-    let variables = hook_variables(policy, version);
+    let variables = hook_variables(policy, version, &mesh);
     let sources = crate::instruction_overrides::InstructionSources::capture(
         state.auth.issuer(),
         &state.policy,

@@ -90,10 +90,27 @@
     "invalid_identity": "That identity doesn't fit its kind. Compare it with the example under the field.",
     "kind_required": "Choose a kind.",
     "role_does_not_fit_side": "That role doesn't fit this section.",
-    "declaration_not_found": "That declaration is no longer in the file.",
-    "declarations_unwritable": "Graphit couldn't write .graphit/mesh.yaml. Check that the file and its folder are writable.",
-    "invalid_declarations": ".graphit/mesh.yaml has an error. Fix it by hand, then retry.",
-    "mesh_declarations_local_only": "Declarations can be edited only for this machine's projects."
+    "target_required": "Choose the system it uses.",
+    "target_unknown": "No registered system has that name.",
+    "target_ambiguous": "That name fits more than one system. Pick the one meant.",
+    "target_conflicts": "A system with a similar name is already registered. Point at it, or confirm this is a different system.",
+    "target_name_required": "That project isn't installed here: enter its name too.",
+    "target_is_self": "A system can't depend on itself.",
+    "target_is_resource": "That is a resource: add it as a resource, without a target.",
+    "target_not_allowed": "This entry takes no target.",
+    "external_taken": "That outside system is already registered. Point at it instead of registering it again.",
+    "external_conflicts": "A system with a similar name is already registered. Use it, or confirm this is a different system.",
+    "resource_conflicts": "A resource with a similar server is already registered. Use it, or confirm this is a different server.",
+    "invalid_resource_identity": "A resource is engine://host[/name], such as postgres://orders-db/orders, or a connection URL.",
+    "alias_taken": "Another system already goes by that name.",
+    "alias_conflicts": "That name looks like another system's. Confirm this system really goes by it.",
+    "name_required": "Enter the outside system's name.",
+    "external_in_use": "Dependencies still point at this outside system. Remove or retarget them first.",
+    "mesh_entry_not_found": "That entry is no longer in the mesh file.",
+    "evidence_required": "Say where in the code it is provided or used.",
+    "invalid_mesh_file": ".graphit/mesh.yaml has an error. Fix it by hand, then retry.",
+    "mesh_file_unwritable": "Graphit couldn't write .graphit/mesh.yaml. Check that the file and its folder are writable.",
+    "mesh_file_local_only": "A mesh file can be edited only for this machine's projects."
   },
   "nav": {
     "label": "Main",
@@ -1459,7 +1476,7 @@
   },
   "mesh": {
     "title": "Mesh",
-    "description": "How your systems depend on each other, per version: who calls, publishes to, links against or reads from whom.",
+    "description": "How your systems depend on each other, per version: who calls, publishes to, links against or reads from whom, as agents record it while they work.",
     "counts": "{{systems}} systems · {{edges}} relations",
     "scope": {
       "local": "This machine's projects",
@@ -1477,27 +1494,19 @@
     },
     "statuses": {
       "resolved": "Resolved",
-      "ambiguous": "Ambiguous",
-      "external": "External",
       "drift": "Drift",
+      "external": "External",
       "unresolved": "Unresolved"
     },
     "statusHelp": {
-      "resolved": "one system provides what the consumer uses.",
-      "ambiguous": "several systems provide it; the first is drawn.",
-      "external": "no system in this mesh provides it.",
-      "drift": "the provider's matched version no longer offers it.",
-      "unresolved": "the consumer's target could not be matched."
+      "resolved": "the target provides what the consumer uses.",
+      "drift": "the target's mesh doesn't list what the consumer uses: one side is out of date.",
+      "external": "the target is a system outside Graphit.",
+      "unresolved": "the target's mesh isn't here, or the entry names no target."
     },
     "origins": {
-      "extracted": "Extracted",
-      "declared": "Declared",
-      "agent": "Agent"
-    },
-    "confidence": {
-      "high": "High confidence",
-      "medium": "Medium confidence",
-      "low": "Low confidence"
+      "agent": "Agent",
+      "person": "Person"
     },
     "versionMode": {
       "label": "Versions",
@@ -1516,9 +1525,10 @@
       "nodes": "Nodes",
       "system": "System",
       "restricted": "Restricted system (your grants don't cover it)",
-      "outside": "Target without a node (unresolved, outside package)",
+      "outside": "Relation without a target",
       "resource": "Resource (database server, cache, broker…)",
-      "external": "Host outside the mesh"
+      "unmapped": "Project whose mesh isn't here",
+      "external": "System outside Graphit"
     },
     "search": {
       "label": "Find a system",
@@ -1536,8 +1546,8 @@
     },
     "empty": {
       "title": "No systems in the mesh yet",
-      "body": "The mesh fills in as projects are indexed: each one records what it provides and what it consumes, and the relations between them appear here.",
-      "declare": "To declare aliases and relations the code cannot show (a base URL from the environment, a service alias), add them to"
+      "body": "Agents keep the mesh current as they work: each project records what it provides and what it consumes, and the relations between systems appear here. You can edit it here too.",
+      "file": "Each project keeps its mesh in"
     },
     "panel": {
       "label": "Details",
@@ -1568,10 +1578,10 @@
       "to": "to",
       "from": "from",
       "consumes": "consumes from",
-      "target": "Named target",
-      "candidates": "Candidates",
-      "origins": "Found by",
-      "noEvidence": "No evidence visible to you."
+      "origins": "Recorded by",
+      "noEvidence": "No evidence visible to you.",
+      "noTarget": "no target named",
+      "note": "Note"
     },
     "impact": {
       "button": "Impact",
@@ -1590,7 +1600,7 @@
     "issues": {
       "title": "Issues",
       "noneTitle": "No issues",
-      "noneBody": "No relation drifts, is unresolved or is ambiguous.",
+      "noneBody": "No relation drifts or is unresolved.",
       "status": "Issue status",
       "all": "All",
       "kind": "Issue kind",
@@ -1600,7 +1610,7 @@
     "nodes": {
       "project": "System",
       "resource": "Resource",
-      "external": "Outside host"
+      "external": "Outside system"
     },
     "outage": {
       "button": "What if it goes down?",
@@ -1632,65 +1642,146 @@
     },
     "resource": {
       "help": "Infrastructure systems connect to. It has no document of its own: what is shown comes from the systems that use it.",
-      "externalHelp": "A host outside the mesh that systems call. Its outage can still be followed.",
+      "externalHelp": "A system outside Graphit that systems use. Its outage can still be followed.",
       "owners": "Owned by",
       "localTo": "Local to",
       "consumers": "Used by",
       "noConsumers": "No system uses it.",
-      "openRelation": "{{identity}} from {{system}}"
-    },
-    "declarations": {
-      "title": "Declarations",
-      "help": "What code cannot show, committed with the code. Changes are written to the file; commit it to share them.",
-      "add": "Add",
-      "addTitle": "Add a declaration",
-      "addBody": "Written to {{file}} in {{system}}.",
-      "none": "Nothing declared yet.",
-      "side": "Section",
-      "sides": {
-        "provides": "Provides",
-        "consumes": "Consumes",
-        "ignore": "Ignore",
-        "alias": "Alias"
-      },
-      "groups": {
-        "provides": "Provided",
-        "consumes": "Consumed",
-        "ignore": "Ignored",
-        "alias": "Aliases"
-      },
-      "sideHelp": {
-        "provides": "An interface this system offers that the code doesn't show.",
-        "consumes": "Something this system uses from another; name the provider if you know it.",
-        "ignore": "An extracted item that is wrong for this system; end the identity with * to match a prefix.",
-        "alias": "A host or service name this system answers to; calls to it resolve here."
-      },
-      "kind": "Kind",
-      "identity": "Identity",
-      "alias": "Host or name",
-      "example": "For example {{example}}",
-      "target": "Provider (optional)",
-      "targetHint": "A project name or id.",
-      "note": "Note (optional)",
-      "notePlaceholder": "Why this is declared",
-      "identityRequired": "Enter an identity.",
-      "delete": "Delete {{identity}}",
-      "deleteTitle": "Delete this declaration?",
-      "deleteImpact": "Removes {{identity}} from {{file}} in {{system}}. Commit the file to share the change.",
-      "saved": "Saved to {{file}}",
-      "deleted": "Removed from {{file}}",
-      "failed": "The declarations weren't changed"
+      "openRelation": "{{identity}} from {{system}}",
+      "id": "Id",
+      "aliases": "Also known as"
     },
     "fix": {
       "title": "Fix this relation",
       "help": "Writes to {{file}} in {{system}}.",
-      "choose": "Choose provider",
-      "ignore": "Not a real dependency",
-      "ignoreTitle": "Ignore this dependency?",
-      "ignoreImpact": "Adds an ignore rule for {{identity}} ({{kind}}) to {{file}} in {{system}}, so the relation leaves the mesh.",
-      "ignoreConfirm": "Ignore it",
-      "use": "Use {{system}} as the provider",
-      "useShort": "Use"
+      "retarget": "Retarget",
+      "remove": "Remove dependency",
+      "removeTitle": "Remove this dependency?",
+      "removeImpact": "Removes {{identity}} ({{kind}}) from {{file}} in {{system}}, so the relation leaves the mesh. Commit the file to share the change.",
+      "removeConfirm": "Remove it"
+    },
+    "emptyFile": {
+      "label": "Empty mesh file",
+      "title": "{{system}} has no relations recorded yet"
+    },
+    "unmapped": {
+      "badge": "Mesh not here",
+      "body": "Other systems point at this project, but its mesh is not here: it isn't installed on this machine, or it has no mesh file yet. What is shown comes from the systems that point at it."
+    },
+    "editor": {
+      "title": "Mesh file",
+      "help": "Agents keep this file current as they work; your changes are written to it. Commit it to share them.",
+      "description": "Description",
+      "descriptionPlaceholder": "What this system is for, in one sentence",
+      "editDescription": "Edit the description",
+      "noDescription": "No description yet.",
+      "aliases": "Aliases",
+      "noAliases": "No aliases. Other systems may call this one by a host or service name.",
+      "newAlias": "New alias",
+      "addAlias": "Add alias",
+      "removeAlias": "Remove alias {{alias}}",
+      "groups": {
+        "provides": "Provided",
+        "consumes": "Consumed",
+        "resources": "Resources",
+        "externals": "Outside systems"
+      },
+      "none": {
+        "provides": "Nothing provided yet.",
+        "consumes": "Nothing consumed yet.",
+        "resources": "No resources yet.",
+        "externals": "No outside systems registered."
+      },
+      "addRelation": "Add relation",
+      "addResource": "Add resource",
+      "addExternal": "Register outside system",
+      "empty": {
+        "title": "This system's mesh is empty",
+        "body": "Agents keep the mesh current as they write, edit and read the code, so it fills in as they work. You can also record what this system provides and uses here.",
+        "add": "Add the first relation"
+      },
+      "delete": "Delete {{identity}}",
+      "deleteTitle": "Delete this entry?",
+      "deleteImpact": "Removes {{identity}} from {{file}} in {{system}}. Commit the file to share the change.",
+      "saved": "Saved to {{file}}",
+      "deleted": "Removed from {{file}}",
+      "failed": "The mesh file wasn't changed"
+    },
+    "relation": {
+      "title": "Add a relation",
+      "resourceTitle": "Add a resource",
+      "body": "Written to {{file}} in {{system}}.",
+      "side": "Section",
+      "sides": {
+        "consumes": "Consumes",
+        "provides": "Provides"
+      },
+      "resourceSides": {
+        "consumes": "Uses",
+        "provides": "Owns"
+      },
+      "help": {
+        "consumes": "Something this system uses from another system: pick the system it uses.",
+        "provides": "An interface this system offers to others."
+      },
+      "resourceHelp": {
+        "consumes": "A database server, cache, search engine, object store or broker this system connects to.",
+        "provides": "A resource this system owns: others that use it depend on this system."
+      },
+      "kind": "Kind",
+      "identity": "Identity",
+      "resource": "Resource",
+      "example": "For example {{example}}",
+      "target": "Uses",
+      "targetVersion": "Provider version (optional)",
+      "version": "Version or constraint (optional)",
+      "evidence": "Where in the code (optional)",
+      "evidenceHint": "A path, optionally with :line.",
+      "note": "Note (optional)",
+      "notePlaceholder": "Anything the code doesn't say",
+      "identityRequired": "Enter an identity.",
+      "targetRequired": "Choose the system it uses."
+    },
+    "picker": {
+      "placeholder": "Find a system by name, alias, host or id",
+      "results": "Registered systems",
+      "searching": "Looking up…",
+      "none": "No registered system matches. Register an outside system, or name a project not installed here.",
+      "similar": "May be the same system",
+      "change": "Choose another system",
+      "register": "Register an outside system",
+      "remote": "A project not installed here",
+      "remoteHelp": "A Graphit project that isn't on this machine: enter its project id and name as the Hub or the Broker shows them.",
+      "remoteId": "Project id",
+      "remoteName": "Project name",
+      "remoteUse": "Use this project",
+      "back": "Back to search",
+      "notInstalled": "Project not installed here"
+    },
+    "conflict": {
+      "candidates": "Systems it may be",
+      "use": "Use this",
+      "useNamed": "Use {{system}}",
+      "distinct": "It is a different system"
+    },
+    "external": {
+      "title": "Register an outside system",
+      "body": "A system outside Graphit (a SaaS API, a partner, a legacy system), written to {{file}}. Register each one once.",
+      "name": "Name",
+      "id": "Id (optional)",
+      "idHint": "Its node is {{node}}.",
+      "aliases": "Hosts and other names (optional)",
+      "aliasesHint": "Separated by commas or spaces, such as api.stripe.com.",
+      "note": "Note (optional)",
+      "notePlaceholder": "What it is used for",
+      "nameRequired": "Enter a name."
+    },
+    "retarget": {
+      "title": "Retarget this dependency",
+      "body": "Points {{identity}} of {{system}} at another system, in {{file}}.",
+      "target": "Uses",
+      "same": "It already points at that system.",
+      "partial": "The new target was saved, but the old entry couldn't be removed: {{reason}}"
     }
   }
 }

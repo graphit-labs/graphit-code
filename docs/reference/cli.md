@@ -79,22 +79,26 @@ Graphit's own installation directory), never an agent's home configuration such 
 
 ## Service mesh
 
-The [service mesh](../guides/mesh.md) of this checkout, resolved against the other installed projects.
+The [service mesh](../guides/mesh.md) of this checkout, kept in its `.graphit/mesh.yaml` and resolved against the other installed projects.
 
 | Command | Does |
 |---|---|
+| `mesh lookup [QUERY] [--node project\|resource\|external]` | registered systems a name, alias, host or id may mean, exact matches first (no query: every one) |
+| `mesh file` | this checkout's `.graphit/mesh.yaml` |
 | `mesh graph [--versions default\|all]` | every system and edge |
 | `mesh system [SYSTEM] [--version V]` | one system's interfaces, dependencies and edges (default: this checkout) |
 | `mesh consumers [SYSTEM] [--version V] [--kind K] [--identity I]` | systems that depend on it |
 | `mesh providers [SYSTEM] [--version V] [--kind K] [--identity I]` | systems it depends on |
 | `mesh impact --kind K [--identity I] [SYSTEM] [--version V] [--depth N]` | systems affected by changing an interface, transitively (depth 1–8, default 3) |
-| `mesh drift [SYSTEM]` | drift, unresolved and ambiguous edges |
-| `mesh outage [SYSTEM] [--depth N]` | systems down or degraded if a system, resource (`resource:postgres://orders-db`) or outside host (`external:api.stripe.com`) is unavailable (depth 1–12, default 6) |
-| `mesh declarations` | this checkout's `.graphit/mesh.yaml` |
-| `mesh save provides\|consumes\|alias\|ignore <identity> [--kind K] [--role R] [--version V] [--target P] [--target-version V] [--evidence PATH[:LINE]]... [--note N]` | declare it in `.graphit/mesh.yaml` |
-| `mesh delete provides\|consumes\|alias\|ignore <identity> [--kind K] [--target P]` | remove a declaration |
+| `mesh drift [SYSTEM]` | dependencies their target does not list, or whose target's mesh is not here |
+| `mesh outage [SYSTEM] [--depth N]` | systems down or degraded if a system, resource (`resource:postgres://orders-db`) or outside system (`external:stripe`) is unavailable (depth 1–12, default 6) |
+| `mesh save provides\|consumes <identity> --kind K [--role R] [--version V] [--target SYSTEM] [--target-name N] [--target-version V] [--evidence PATH[:LINE]]... [--note N] [--confirm-distinct ID]...` | record an interface or a dependency; a dependency other than a resource needs `--target` (project id, name or alias, or `external:<id>`), and evidence is required |
+| `mesh save external <id> --name N [--alias HOST]... [--note N] [--confirm-distinct ID]...` | register an outside system |
+| `mesh save alias <name> [--confirm-distinct ID]...` | a name other systems use for this one |
+| `mesh save description <text>` | what this system is for |
+| `mesh delete provides\|consumes\|alias\|external\|description [<identity>] [--kind K] [--target SYSTEM]` | remove an entry (an outside system only when nothing uses it) |
 
-Kinds: `http`, `grpc`, `graphql`, `topic`, `package`, `database`.
+Kinds: `http`, `grpc`, `graphql`, `topic`, `package`, `database`, `resource`. A save naming an unknown, ambiguous or similar system is refused with the candidates; see [One name per system](../guides/mesh.md#one-name-per-system).
 
 ## Knowledge
 

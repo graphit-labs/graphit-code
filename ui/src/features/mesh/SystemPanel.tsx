@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import { Activity, Lock, X } from 'lucide-react'
+import { Activity, CircleDashed, Lock, X } from 'lucide-react'
 import { MESH_KINDS, useMeshSystem, type MeshEdge, type MeshItem, type MeshScope, type MeshSystem, type MeshSystemDetail } from '@/api/mesh'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -9,11 +9,11 @@ import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { errorMessage } from '@/lib/errors'
 import { ContractsInUse } from './Contracts'
-import { Declarations, type ProjectOption } from './Declarations'
-import { endpointLabel, groupByKind, targetText, type MeshElements } from './elements'
+import { endpointLabel, groupByKind, systemLabel, type MeshElements } from './elements'
+import { MeshEditor } from './MeshEditor'
 import type { MeshSelection } from './MeshGraph'
 import { OutageButton } from './Outage'
-import { EvidenceText, KindSwatch, StatusBadge } from './parts'
+import { EvidenceText, KindSwatch, OriginBadge, StatusBadge } from './parts'
 
 export type ImpactTarget = { project: string; version: string; kind: MeshItem['kind']; identity: string }
 
@@ -24,7 +24,8 @@ type Shared = {
 
 /**
  * The selected system: what it provides and consumes, the contracts others use, its edges and
- * the evidence for them; in the local scope, its declarations too.
+ * the evidence for them; in the local scope, its mesh file to edit. A project whose mesh is not
+ * here is drawn from the systems that point at it.
  */
 export function SystemPanel({
   system,
@@ -32,7 +33,6 @@ export function SystemPanel({
   onVersion,
   currentProject,
   scope,
-  projects,
   onImpact,
   onOutage,
   onClose,
@@ -44,16 +44,15 @@ export function SystemPanel({
   onVersion: (version: string) => void
   currentProject: string | undefined
   scope: MeshScope
-  /** Projects a declaration can name as a provider. */
-  projects: ProjectOption[]
   onImpact: (target: ImpactTarget) => void
   onOutage: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const anonymous = system.anonymous || !system.name
-  const detail = useMeshSystem(anonymous ? undefined : system.id, version ?? system.version ?? undefined)
-  const title = anonymous ? t('mesh.restricted') : system.name!
+  const anonymous = system.anonymous
+  const unmapped = !anonymous && !system.mapped
+  const detail = useMeshSystem(anonymous || unmapped ? undefined : system.id, version ?? system.version ?? undefined)
+  const title = systemLabel(system, t('mesh.restricted'))
 
   return (
     <section aria-labelledby="mesh-system-title" className="rounded-lg border bg-surface">
@@ -66,6 +65,12 @@ export function SystemPanel({
           {!anonymous && (
             <div className="mt-1 flex flex-wrap items-center gap-1.5">
               {system.id === currentProject && <Badge tone="accent">{t('mesh.system.current')}</Badge>}
+              {unmapped && (
+                <Badge tone="outline">
+                  <CircleDashed />
+                  {t('mesh.unmapped.badge')}
+                </Badge>
+              )}
               {Object.entries(system.labels).flatMap(([key, values]) =>
                 values.map((value) => (
                   <Badge key={`${key}:${value}`} tone="outline">
@@ -75,6 +80,7 @@ export function SystemPanel({
               )}
             </div>
           )}
+          {system.description && <p className="mt-2 text-sm text-fg-muted">{system.description}</p>}
           <div className="mt-2">
             <OutageButton onClick={onOutage} />
           </div>
@@ -84,9 +90,10 @@ export function SystemPanel({
         </Button>
       </header>
 
-      {anonymous ? (
+      {anonymous || unmapped ? (
         <div className="p-4">
-          <p className="mb-4 text-sm text-fg-muted">{t('mesh.system.restrictedBody')}</p>
+          <p className="mb-4 text-sm text-fg-muted">{t(anonymous ? 'mesh.system.restrictedBody' : 'mesh.unmapped.body')}</p>
+          {unmapped && <p className="mb-4 break-all font-mono text-xs text-fg-subtle">{system.id}</p>}
           <EdgeLists inbound={inboundOf(elements, system)} outbound={outboundOf(elements, system)} elements={elements} onSelect={onSelect} />
         </div>
       ) : (
@@ -122,7 +129,7 @@ export function SystemPanel({
           ) : (
             <>
               <Detail detail={detail.data} elements={elements} onSelect={onSelect} onImpact={onImpact} />
-              {scope === 'local' && <Declarations selection={{ project: system.id, version: detail.data.document.version }} systemName={title} projects={projects} />}
+              {scope === 'local' && detail.data.scope === 'local' && <MeshEditor selection={{ project: system.id, version: detail.data.document.version }} systemName={title} />}
             </>
           )}
         </div>
@@ -202,7 +209,7 @@ function Detail({ detail, elements, onSelect, onImpact }: Shared & { detail: Mes
             <ul aria-label={t('mesh.system.consumes')} className="divide-y rounded-md border">
               {document.dependencies.map((item) => {
                 const edge = detail.outbound.find((e) => e.kind === item.kind && e.identity === item.identity)
-                const target = edge ? (edge.to ? endpointLabel(elements, edge.to, t('mesh.restricted'), true) : targetText(edge)) : item.target?.project
+                const target = edge?.to ? endpointLabel(elements, edge.to, t('mesh.restricted'), true) : (item.target?.name ?? item.target?.project ?? item.target?.external)
                 return (
                   <li key={`${item.kind}:${item.identity}`}>
                     <button
@@ -216,6 +223,7 @@ function Detail({ detail, elements, onSelect, onImpact }: Shared & { detail: Mes
                         <span className="block break-all font-mono text-sm">{item.identity}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
                           {edge ? <StatusBadge status={edge.status} /> : <Badge tone="outline">{t('mesh.system.notResolved')}</Badge>}
+                          {!target && <span>{t('mesh.edge.noTarget')}</span>}
                           {target && (
                             <span>
                               {t('mesh.edge.to')} <span className="font-medium text-fg">{target}</span>
@@ -263,12 +271,10 @@ function Count({ n }: { n: number }) {
 }
 
 function ItemMeta({ item }: { item: MeshItem }) {
-  const { t } = useTranslation()
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1.5">
       {item.version && <Badge tone="neutral" className="font-mono">{item.version}</Badge>}
-      <Badge tone={item.origin === 'extracted' ? 'neutral' : 'accent'}>{t(`mesh.origins.${item.origin}`)}</Badge>
-      <Badge tone={item.confidence === 'high' ? 'success' : item.confidence === 'medium' ? 'info' : 'warning'}>{t(`mesh.confidence.${item.confidence}`)}</Badge>
+      <OriginBadge origin={item.origin} />
       {item.note && <span className="text-xs text-fg-muted">{item.note}</span>}
     </div>
   )
@@ -290,7 +296,7 @@ function EdgeLists({ inbound, outbound, elements, onSelect }: Shared & { inbound
             ) : (
               <ul aria-label={t(`mesh.system.${direction}`)} className="divide-y rounded-md border">
                 {edges.map((edge) => {
-                  const other = direction === 'inbound' ? endpointLabel(elements, edge.from, t('mesh.restricted'), true) : edge.to ? endpointLabel(elements, edge.to, t('mesh.restricted'), true) : targetText(edge)
+                  const other = direction === 'inbound' ? endpointLabel(elements, edge.from, t('mesh.restricted'), true) : edge.to ? endpointLabel(elements, edge.to, t('mesh.restricted'), true) : t('mesh.edge.noTarget')
                   return (
                     <li key={edge.id}>
                       <button type="button" onClick={() => onSelect({ type: 'edge', id: edge.id })} className="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-surface-2">

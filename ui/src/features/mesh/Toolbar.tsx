@@ -136,6 +136,10 @@ function Legend() {
           </li>
           <li className="flex items-center gap-2">
             <span aria-hidden className="h-4 w-7 rounded-sm border-[1.5px] border-dashed border-fg-subtle bg-surface-2" />
+            {t('mesh.legend.unmapped')}
+          </li>
+          <li className="flex items-center gap-2">
+            <span aria-hidden className="h-4 w-7 rounded-sm border-2 border-dotted border-fg-subtle bg-surface-2" />
             {t('mesh.legend.external')}
           </li>
           <li className="flex items-center gap-2">
@@ -213,9 +217,11 @@ export function SystemSearch({ find, onPick }: { find: (text: string) => MeshNod
                 onClick={() => pick(node)}
                 className={cn('flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-base', index === active && 'bg-surface-2', node.anonymous && 'italic text-fg-muted')}
               >
-                <span className={cn('truncate', node.type !== 'project' && 'font-mono text-sm')}>{node.label}</span>
+                <span className={cn('truncate', node.type === 'resource' && 'font-mono text-sm')}>{node.label}</span>
                 {node.version ? (
                   <span className="ml-auto shrink-0 font-mono text-xs text-fg-subtle">{node.version}</span>
+                ) : node.unmapped ? (
+                  <span className="ml-auto shrink-0 text-xs text-fg-subtle">{t('mesh.unmapped.badge')}</span>
                 ) : (
                   node.type !== 'project' && <span className="ml-auto shrink-0 text-xs text-fg-subtle">{node.engine ?? t(`mesh.nodes.${node.type}`)}</span>
                 )}

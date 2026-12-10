@@ -8,16 +8,12 @@ description = "Service mesh: what each system provides and consumes, and the edg
 
 [dependencies]
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
-graphit-core = { path = "../graphit-core" }
 hex.workspace = true
-quick-xml = { version = "=0.42.0", default-features = false }
-regex.workspace = true
-semver = "=1.0.28"
 serde.workspace = true
 serde-saphyr = { version = "=1.3.0", default-features = false, features = ["deserialize", "serialize"] }
 serde_json.workspace = true
 sha2.workspace = true
-toml_edit = { version = "=0.25.15", default-features = false, features = ["parse"] }
+strsim = "=0.11.1"
 
 [dev-dependencies]
 tempfile.workspace = true

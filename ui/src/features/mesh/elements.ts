@@ -3,18 +3,20 @@ import type { EdgeStatus, MeshEdge, MeshEndpoint, MeshEvidence, MeshGraph, MeshI
 /*
  * Turns the mesh graph into graph elements. Every system is one node, keyed by its id, also when
  * every version is shown: edges carry the versions on both ends. Resources (databases, caches,
- * brokers…) and hosts outside the mesh are nodes of their own. An edge without a provider
- * (`unresolved`, an external package) points at a "ghost" node named after its target (or,
- * without one, its identity), one per kind and name.
+ * brokers…), systems outside Graphit and projects whose mesh is not in this view are nodes of
+ * their own. An edge whose entry names no target points at a "ghost" node named after its
+ * identity, one per kind and identity.
  */
 
 export type MeshNode = {
   /** The system id, or `ghost:<kind>:<name>`. */
   key: string
   label: string
-  /** The default version; null for anonymous systems, resources, outside hosts and ghosts. */
+  /** The default version; null for anonymous systems, resources, outside systems, unmapped projects and ghosts. */
   version: string | null
   anonymous: boolean
+  /** A project others point at whose mesh is not in this view. */
+  unmapped: boolean
   /** A target without a node of its own, not a system. */
   ghost: boolean
   /** What the node stands for; ghosts are `ghost`. */
@@ -34,13 +36,18 @@ export type MeshElements = {
   resolve: (endpoint: Pick<MeshEndpoint, 'system'> | null | undefined) => MeshNode | undefined
 }
 
-/** What an external or unresolved edge points at: its target, else its identity. */
+/** What an edge without a target is drawn as: its identity. */
 export function targetText(edge: MeshEdge): string {
-  return edge.target || edge.identity
+  return edge.identity
 }
 
-export function systemLabel(system: Pick<MeshSystem, 'name' | 'anonymous'>, restricted: string): string {
-  return system.anonymous || !system.name ? restricted : system.name
+/**
+ * A system's name: restricted when the caller may not see it; a project known only by id (one
+ * others point at without naming it) is shown by its id.
+ */
+export function systemLabel(system: Pick<MeshSystem, 'id' | 'name' | 'anonymous'>, restricted: string): string {
+  if (system.anonymous || system.id.startsWith('anon:')) return restricted
+  return system.name ?? system.id
 }
 
 /** The label of an endpoint's system, with its version when asked (anonymous versions are ""). */
@@ -59,7 +66,8 @@ export function buildElements(graph: MeshGraph, restricted: string): MeshElement
       key: system.id,
       label: systemLabel(system, restricted),
       version: system.version,
-      anonymous: system.anonymous || !system.name,
+      anonymous: system.anonymous,
+      unmapped: system.node === 'project' && !system.anonymous && !system.mapped,
       ghost: false,
       type: system.node,
       ...(engine ? { engine } : {}),
@@ -80,7 +88,7 @@ export function buildElements(graph: MeshGraph, restricted: string): MeshElement
       const key = `ghost:${edge.kind}:${text}`
       target = byKey.get(key)
       if (!target) {
-        target = { key, label: text, version: null, anonymous: false, ghost: true, type: 'ghost' }
+        target = { key, label: text, version: null, anonymous: false, unmapped: false, ghost: true, type: 'ghost' }
         nodes.push(target)
         byKey.set(key, target)
       }
@@ -99,12 +107,12 @@ export function passes(link: Pick<MeshLink, 'kind' | 'status'>, filters: MeshFil
   return (filters.kinds.length === 0 || filters.kinds.includes(link.kind)) && (filters.statuses.length === 0 || filters.statuses.includes(link.status))
 }
 
-/** Nodes that exist only because an edge reaches them: ghosts, resources and outside hosts. */
-export const isProvided = (node: MeshNode) => node.type !== 'project'
+/** Nodes that exist only because an edge reaches them: ghosts, resources, outside systems and unmapped projects. */
+export const isProvided = (node: MeshNode) => node.type !== 'project' || node.unmapped
 
 /**
- * Ids of the elements the filters hide: edges that fail them, and ghosts, resources and outside
- * hosts left without a visible edge.
+ * Ids of the elements the filters hide: edges that fail them, and ghosts, resources, outside
+ * systems and unmapped projects left without a visible edge.
  */
 export function hiddenIds(elements: MeshElements, filters: MeshFilters): Set<string> {
   const hidden = new Set<string>()
@@ -117,7 +125,7 @@ export function hiddenIds(elements: MeshElements, filters: MeshFilters): Set<str
   return hidden
 }
 
-export const ISSUE_STATUSES = ['drift', 'unresolved', 'ambiguous'] as const satisfies readonly EdgeStatus[]
+export const ISSUE_STATUSES = ['drift', 'unresolved'] as const satisfies readonly EdgeStatus[]
 export type IssueStatus = (typeof ISSUE_STATUSES)[number]
 
 export function isIssue(edge: Pick<MeshEdge, 'status'>): edge is MeshEdge & { status: IssueStatus } {
@@ -177,8 +185,7 @@ export function consumerEvidence(impact: MeshImpact, consumer: string): MeshEvid
   const seen = new Set<string>()
   const found: MeshEvidence[] = []
   for (const edge of impact.edges) {
-    const reaches = edge.to?.system === impact.origin.system || edge.candidates.some((c) => c.system === impact.origin.system)
-    if (edge.from.system !== consumer || !reaches) continue
+    if (edge.from.system !== consumer || edge.to?.system !== impact.origin.system) continue
     for (const ev of edge.evidence) {
       const key = `${ev.path}:${ev.start_line}`
       if (!seen.has(key)) {
