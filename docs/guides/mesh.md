@@ -122,7 +122,8 @@ shows the Broker's complete mesh. The Broker's admin UI has its own Mesh page.
 
 Indexing workers publish the mesh of every branch they index (`PUT /v1/mesh/projects/{id}`)
 right after its code graph. The Broker resolves the edges across every project and version it
-holds, recomputes them on each push and when a project leaves the catalogue, and serves
+holds, recomputes them on each push, when a project leaves the catalogue and when a branch
+stops being indexed (deleted, retired or excluded, or its repository deleted), and serves
 `GET /v1/mesh`, `/v1/mesh/projects/{id}` and `/v1/mesh/impact` filtered by the caller's
 `mesh:read` grants, which the Broker's administrators give per project like the other modules.
 Developer daemons do not push: the Broker's mesh follows what is indexed from the repositories.

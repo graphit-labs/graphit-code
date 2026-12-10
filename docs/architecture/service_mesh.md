@@ -108,8 +108,10 @@ without a Broker.
 
 **Broker**: indexing workers push the document of every branch they index, right after its
 code graph is published (`PUT /v1/mesh/projects/{id}?version=<branch>` with the worker
-credential); a failed push is logged and never fails the index job. Developer daemons do not
-push. The Broker accepts documents only for projects in its Hub catalogue, stores them in SQL
+credential, accepted only while that worker holds the branch's index job); a failed push is
+logged and never fails the index job. Developer daemons do not push, and nobody deletes a
+document: the Broker drops it within a minute once its branch is no longer indexed (deleted,
+retired, excluded, or its repository deleted). The Broker accepts documents only for projects in its Hub catalogue, stores them in SQL
 (a new migration), resolves edges across every project it holds (package names to the producing
 project and the version matching the constraint; HTTP, gRPC, GraphQL, topic and database
 identities to the systems that provide them, narrowed by aliases, hosts and explicit targets),
@@ -248,7 +250,7 @@ version (`main`, else `master`, else the most recently updated), or from every v
 
 | Where | Route |
 |---|---|
-| Broker, worker push | `PUT /v1/mesh/projects/{project_id}?version=<v>` (document), `DELETE` the same |
+| Broker, worker push | `PUT /v1/mesh/projects/{project_id}?version=<v>` (document) |
 | Broker, reads | `GET /v1/mesh` (graph; `version=default\|all`, `kind=`), `GET /v1/mesh/projects/{project_id}?version=` (system), `GET /v1/mesh/impact?project=&version=&kind=&identity=&depth=` |
 | Broker admin | `GET /admin/api/v1/mesh`, `/admin/api/v1/mesh/projects/{project_id}` |
 | Graphit Code UI | `GET /api/mesh`, `/api/mesh/system?project=&version=`, `/api/mesh/impact?…` (local resolution, or the Broker's graph when a Broker is configured) |
