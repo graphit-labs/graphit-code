@@ -4,6 +4,7 @@ const TOOL: &str = "graphit_module_skill";
 use graphit_core::{
     brand::Brand,
     config::{ConfigKey, ConfigSnapshot, ConfigStore},
+    module_settings::Module,
 };
 use rmcp::{
     RoleClient,
@@ -243,7 +244,7 @@ async fn root_catalog_dispatch_current_project_settings_and_neutral_global() {
     assert!(!content.contains("guides-a-current"));
     assert!(!content.contains("guides-b"));
     assert!(!content.contains("installation-guides"));
-    for module in ["ast", "hub", "task", "memory", "knowledge"] {
+    for module in ["ast", "hub", "task", "memory", "knowledge", "mesh"] {
         let result = value(
             runtime
                 .call_tool(params(json!({"module":module})))
@@ -335,6 +336,16 @@ async fn root_authority_exact_reference_and_observed_override_fail_closed() {
             .unwrap()
             .is_error,
         Some(true)
+    );
+    // The mesh has no module of its own: its skill follows the AST read permission.
+    assert_eq!(
+        value(
+            runtime
+                .call_tool(params(json!({"module":"mesh"})))
+                .await
+                .unwrap()
+        )["module"],
+        "mesh"
     );
     let wrong = client(&uri, "invalid-runtime-bearer", "runtime").await;
     assert_eq!(

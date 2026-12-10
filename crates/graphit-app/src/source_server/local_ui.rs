@@ -340,9 +340,11 @@ async fn execute(
                     None => failure(StatusCode::UNAUTHORIZED, "runtime_unavailable"),
                 }
             }
-            "/api/mesh" | "/api/mesh/system" | "/api/mesh/impact" => {
-                mesh(ui, &path, request.uri(), original).await
-            }
+            "/api/mesh"
+            | "/api/mesh/system"
+            | "/api/mesh/impact"
+            | "/api/mesh/outage"
+            | "/api/mesh/declarations" => mesh(ui, &path, request.uri(), original).await,
             _ => failure(StatusCode::NOT_FOUND, "unknown_operation"),
         };
     }
@@ -378,6 +380,13 @@ async fn execute(
     let raw = secret.as_deref().map(String::as_str).unwrap_or_default();
     if path == "/api/dream/status" {
         return dream_status(&ui.source, &bytes, &caller, original);
+    }
+    if let Some(operation) = match path.as_str() {
+        "/api/mesh/save" => Some("mesh_save"),
+        "/api/mesh/delete" => Some("mesh_delete"),
+        _ => None,
+    } {
+        return mesh_write(ui, operation, &bytes, &caller, original).await;
     }
     match path.as_str() {
         "/api/tasks/save" => return api::task_write(ui, "save", &bytes, raw, original).await,
@@ -677,11 +686,28 @@ async fn mesh(
     let Ok(axum::extract::Query(query)) = axum::extract::Query::<Query>::try_from_uri(uri) else {
         return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
     };
+    let mut selection = crate::task_server::request::Selection::default();
     let input = match path {
         // The page filters kinds itself; `version` chooses default or every version.
         "/api/mesh" => json!({"operation": "graph", "versions": query.version}),
         "/api/mesh/system" => {
             json!({"operation": "system", "system": query.project, "version": query.version})
+        }
+        "/api/mesh/outage" => {
+            json!({"operation": "outage", "system": query.project, "depth": query.depth})
+        }
+        // The declarations of the named project's checkout, so the selection names it.
+        "/api/mesh/declarations" => {
+            let Some(id) = query
+                .project
+                .as_deref()
+                .and_then(|p| serde_json::from_value(json!(p)).ok())
+            else {
+                return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
+            };
+            selection.project_id = Some(id);
+            selection.project_version = query.version.clone();
+            json!({"operation": "declarations"})
         }
         _ => json!({
             "operation": "impact", "system": query.project, "version": query.version,
@@ -692,12 +718,42 @@ async fn mesh(
         return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable");
     };
     let arguments = crate::task_server::request::Arguments {
-        selection: Default::default(),
+        selection,
         input: Some(input),
     };
     match ui.source.task_server() {
         Ok(tasks) => tasks
             .read_local(arguments, "mesh_read", &caller, original)
+            .await
+            .into_response(),
+        Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+    }
+}
+
+/// `POST /api/mesh/save` and `/api/mesh/delete`: a person edits the declarations of the project
+/// the selection names; what they save is recorded with the `declared` origin.
+async fn mesh_write(
+    ui: &LocalUi,
+    operation: &'static str,
+    bytes: &[u8],
+    caller: &graphit_auth::Principal,
+    original: &RequestContext<'_>,
+) -> Response {
+    let Ok(mut arguments) = serde_json::from_slice::<crate::task_server::request::Arguments>(bytes)
+    else {
+        return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
+    };
+    match arguments.input.as_mut().and_then(Value::as_object_mut) {
+        Some(input) if !input.contains_key("origin") => {
+            if operation == "mesh_save" {
+                input.insert("origin".into(), json!("declared"));
+            }
+        }
+        _ => return failure(StatusCode::BAD_REQUEST, "invalid_arguments"),
+    }
+    match ui.source.task_server() {
+        Ok(tasks) => tasks
+            .read_local(arguments, operation, caller, original)
             .await
             .into_response(),
         Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "unavailable"),

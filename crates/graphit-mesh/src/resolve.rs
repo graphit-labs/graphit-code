@@ -4,11 +4,11 @@
 use crate::declaration::is_interface;
 use crate::identity;
 use crate::model::{
-    Edge, EdgeStatus, Endpoint, GRAPH_FORMAT, IMPACT_FORMAT, Impact, ImpactEntry, Item, Kind,
-    MAX_EVIDENCE, MeshDocument, MeshGraph, SYSTEM_FORMAT, Scope, SystemDetail, SystemNode,
+    Edge, EdgeStatus, Endpoint, GRAPH_FORMAT, Impact, Item, Kind, MAX_EVIDENCE, MeshDocument,
+    MeshGraph, NodeType, Role, SYSTEM_FORMAT, Scope, SystemDetail, SystemNode,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Which versions of each system the graph starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +132,7 @@ impl<'a> Corpus<'a> {
             .or_else(|| self.default_document(system))?;
         Some(SystemNode {
             id: document.project.id.clone(),
+            node: NodeType::Project,
             name: Some(document.project.name.clone()),
             anonymous: false,
             version: Some(document.version.clone()),
@@ -159,6 +160,14 @@ impl<'a> Corpus<'a> {
     }
 
     fn resolve(&self, from: &MeshDocument, dependency: &Item) -> Option<Edge> {
+        if dependency.kind == Kind::Resource {
+            // Resources are nodes of their own: every system naming the same server meets there.
+            let to = Endpoint {
+                system: resource_node(&from.project.id, &dependency.identity)?,
+                version: String::new(),
+            };
+            return Some(self.edge(from, dependency, EdgeStatus::Resolved, Some(to), Vec::new()));
+        }
         if satisfied_by(from, dependency) {
             return None; // The system provides it to itself.
         }
@@ -170,28 +179,7 @@ impl<'a> Corpus<'a> {
             (None, None) => None,
         };
         let edge = |status: EdgeStatus, to: Option<Endpoint>, candidates: Vec<Endpoint>| {
-            let id = edge_id(from, dependency, to.as_ref());
-            Edge {
-                id,
-                kind: dependency.kind,
-                identity: dependency.identity.clone(),
-                from: Endpoint {
-                    system: from.project.id.clone(),
-                    version: from.version.clone(),
-                },
-                to,
-                status,
-                origins: vec![dependency.origin],
-                version: dependency.version.clone(),
-                // The project a declaration names, else the host the code called.
-                target: dependency
-                    .target
-                    .as_ref()
-                    .map(|t| t.project.clone())
-                    .or_else(|| dependency.host().map(str::to_owned)),
-                candidates,
-                evidence: dependency.evidence.clone(),
-            }
+            self.edge(from, dependency, status, to, candidates)
         };
         match pinned {
             Some(Err(())) => return Some(edge(EdgeStatus::Unresolved, None, Vec::new())),
@@ -227,8 +215,14 @@ impl<'a> Corpus<'a> {
             0 => match dependency.kind {
                 Kind::Database => None,
                 Kind::Package => Some(edge(EdgeStatus::External, None, Vec::new())),
-                Kind::Http | Kind::Grpc if dependency.host().is_some() => {
-                    Some(edge(EdgeStatus::External, None, Vec::new()))
+                // A host outside the mesh is a node, so its outage can be followed.
+                Kind::Http | Kind::Grpc | Kind::Graphql if dependency.host().is_some() => {
+                    let host = dependency.host().unwrap_or_default();
+                    let to = Endpoint {
+                        system: format!("{EXTERNAL_PREFIX}{host}"),
+                        version: String::new(),
+                    };
+                    Some(edge(EdgeStatus::External, Some(to), Vec::new()))
                 }
                 _ => Some(edge(EdgeStatus::Unresolved, None, Vec::new())),
             },
@@ -252,6 +246,105 @@ impl<'a> Corpus<'a> {
         }
     }
 
+    fn edge(
+        &self,
+        from: &MeshDocument,
+        dependency: &Item,
+        status: EdgeStatus,
+        to: Option<Endpoint>,
+        candidates: Vec<Endpoint>,
+    ) -> Edge {
+        Edge {
+            id: edge_id(from, dependency, to.as_ref()),
+            kind: dependency.kind,
+            identity: dependency.identity.clone(),
+            from: Endpoint {
+                system: from.project.id.clone(),
+                version: from.version.clone(),
+            },
+            to,
+            status,
+            origins: vec![dependency.origin],
+            version: dependency.version.clone(),
+            // The project a declaration names, else the host the code called.
+            target: dependency
+                .target
+                .as_ref()
+                .map(|t| t.project.clone())
+                .or_else(|| dependency.host().map(str::to_owned)),
+            candidates,
+            evidence: dependency.evidence.clone(),
+        }
+    }
+
+    /// Resource and external nodes the edges reach, with each resource's engine, the systems
+    /// that own it (an `owns` interface naming its server or a database on it) and, for a local
+    /// one, the system it belongs to.
+    fn synthetic_nodes(&self, edges: &[Edge]) -> Vec<SystemNode> {
+        let mut nodes: BTreeMap<String, SystemNode> = BTreeMap::new();
+        for edge in edges {
+            let Some(to) = &edge.to else { continue };
+            if nodes.contains_key(&to.system) {
+                continue;
+            }
+            let (node, name, mut labels) =
+                if let Some(rest) = to.system.strip_prefix(RESOURCE_PREFIX) {
+                    let (identity, local) = match rest.rsplit_once('@') {
+                        Some((identity, system)) => (identity, Some(system)),
+                        None => (rest, None),
+                    };
+                    let mut labels = BTreeMap::new();
+                    if let Some((engine, _, _)) = identity::resource_parts(identity) {
+                        labels.insert("engine".to_owned(), vec![engine.to_owned()]);
+                    }
+                    if let Some(system) = local {
+                        labels.insert("local_to".to_owned(), vec![system.to_owned()]);
+                    }
+                    (NodeType::Resource, identity.to_owned(), labels)
+                } else if let Some(host) = to.system.strip_prefix(EXTERNAL_PREFIX) {
+                    (NodeType::External, host.to_owned(), BTreeMap::new())
+                } else {
+                    continue;
+                };
+            if node == NodeType::Resource {
+                let owners: Vec<String> = self
+                    .systems
+                    .keys()
+                    .filter_map(|system| self.default_document(system))
+                    .filter(|document| {
+                        document.interfaces.iter().any(|i| {
+                            i.kind == Kind::Resource
+                                && i.role == Role::Owns
+                                && (identity::matches(Kind::Resource, &name, &i.identity)
+                                    || identity::matches(Kind::Resource, &i.identity, &name))
+                        })
+                    })
+                    .map(|document| document.project.id.clone())
+                    .collect();
+                if !owners.is_empty() {
+                    labels.insert("owner".to_owned(), owners);
+                }
+            }
+            nodes.insert(
+                to.system.clone(),
+                SystemNode {
+                    id: to.system.clone(),
+                    node,
+                    name: Some(name),
+                    anonymous: false,
+                    version: None,
+                    versions: Vec::new(),
+                    aliases: Vec::new(),
+                    labels,
+                    interfaces: 0,
+                    dependencies: 0,
+                    updated_at: None,
+                },
+            );
+        }
+        nodes.into_values().collect()
+    }
+
     fn pinned_provider(&self, system: &str, dependency: &Item) -> Option<&'a MeshDocument> {
         let wanted = dependency
             .target
@@ -266,11 +359,12 @@ impl<'a> Corpus<'a> {
         let starts = self.starts(versions);
         let mut edges: Vec<Edge> = starts.iter().flat_map(|d| self.edges_from(d)).collect();
         edges.sort_by(|a, b| (&a.from, a.kind, &a.identity).cmp(&(&b.from, b.kind, &b.identity)));
-        let systems = self
+        let mut systems: Vec<SystemNode> = self
             .systems
             .keys()
             .filter_map(|system| self.node(system, None))
             .collect();
+        systems.extend(self.synthetic_nodes(&edges));
         MeshGraph {
             format: GRAPH_FORMAT.to_owned(),
             scope,
@@ -328,67 +422,18 @@ impl<'a> Corpus<'a> {
             Some(version) => self.document(system, version)?,
             None => self.default_document(system)?,
         };
-        let edges: Vec<Edge> = self
-            .starts(Versions::Default)
-            .into_iter()
-            .flat_map(|d| self.edges_from(d))
-            .filter(|e| {
-                matches!(
-                    e.status,
-                    EdgeStatus::Resolved | EdgeStatus::Ambiguous | EdgeStatus::Drift
-                )
-            })
-            .collect();
-        let points_to = |edge: &Edge, target: &str| {
-            edge.to.as_ref().is_some_and(|to| to.system == target)
-                || edge.candidates.iter().any(|c| c.system == target)
-        };
-        let mut seen = BTreeSet::from([system.to_owned()]);
-        let mut queue: VecDeque<(String, usize, Vec<String>)> = VecDeque::new();
-        let mut systems = Vec::new();
-        for edge in &edges {
-            let direct = points_to(edge, system)
-                && edge.kind == kind
-                && (identity.is_empty()
-                    || identity::matches(kind, &edge.identity, &normalise(kind, identity)));
-            if direct && seen.insert(edge.from.system.clone()) {
-                queue.push_back((edge.from.system.clone(), 1, vec![edge.id.clone()]));
-            }
-        }
-        while let Some((current, depth, path)) = queue.pop_front() {
-            if depth < max_depth {
-                for edge in &edges {
-                    if points_to(edge, &current) && seen.insert(edge.from.system.clone()) {
-                        let mut next = path.clone();
-                        next.push(edge.id.clone());
-                        queue.push_back((edge.from.system.clone(), depth + 1, next));
-                    }
-                }
-            }
-            if let Some(node) = self.node(&current, None) {
-                systems.push(ImpactEntry {
-                    system: node,
-                    depth,
-                    path,
-                });
-            }
-        }
-        Some(Impact {
-            format: IMPACT_FORMAT.to_owned(),
-            scope,
-            origin: Endpoint {
+        let graph = self.graph(scope, Versions::Default);
+        crate::analysis::impact(
+            &graph,
+            &Endpoint {
                 system: system.to_owned(),
                 version: document.version.clone(),
             },
             kind,
-            identity: identity.to_owned(),
-            systems,
-        })
+            identity,
+            max_depth,
+        )
     }
-}
-
-fn normalise(kind: Kind, identity: &str) -> String {
-    crate::declaration::normalise_identity(kind, identity)
 }
 
 fn satisfied_by(provider: &MeshDocument, dependency: &Item) -> bool {
@@ -397,6 +442,28 @@ fn satisfied_by(provider: &MeshDocument, dependency: &Item) -> bool {
             && interface.kind == dependency.kind
             && identity::matches(dependency.kind, &dependency.identity, &interface.identity)
     })
+}
+
+/// Graph node ids of resources and of hosts outside the mesh start with these.
+pub const RESOURCE_PREFIX: &str = "resource:";
+pub const EXTERNAL_PREFIX: &str = "external:";
+
+/// The node a resource dependency reaches: its server (`resource:postgres://orders-db`), shared
+/// by every system naming it, or, when the host is local or a placeholder, the resource as that
+/// system names it (`resource:postgres://local/orders@<system>`), since nothing shows that two
+/// systems mean the same one.
+pub fn resource_node(system: &str, identity: &str) -> Option<String> {
+    let (engine, host, _) = identity::resource_parts(identity)?;
+    Some(if host == identity::LOCAL_HOST {
+        format!("{RESOURCE_PREFIX}{identity}@{system}")
+    } else {
+        format!("{RESOURCE_PREFIX}{engine}://{host}")
+    })
+}
+
+/// Whether a node id names a Graphit project rather than a resource or an outside host.
+pub fn is_project_node(id: &str) -> bool {
+    !id.starts_with(RESOURCE_PREFIX) && !id.starts_with(EXTERNAL_PREFIX)
 }
 
 pub fn edge_id(from: &MeshDocument, dependency: &Item, to: Option<&Endpoint>) -> String {
@@ -437,15 +504,27 @@ fn merge_edge(existing: &mut Edge, other: Edge) {
 pub fn anonymise(graph: &mut MeshGraph, visible: impl Fn(&str) -> bool) {
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     for system in &graph.systems {
-        if !visible(&system.id) {
+        if is_project_node(&system.id) && !visible(&system.id) {
             let alias = format!("anon:{}", names.len() + 1);
             names.insert(system.id.clone(), alias);
         }
     }
     let hidden = |id: &str| names.get(id).cloned();
+    // A resource or outside host stays only if a visible system reaches it: one only hidden
+    // systems use would reveal their infrastructure.
+    let shown: BTreeSet<String> = graph
+        .edges
+        .iter()
+        .filter(|e| hidden(&e.from.system).is_none())
+        .filter_map(|e| e.to.as_ref().map(|to| to.system.clone()))
+        .filter(|id| !is_project_node(id))
+        .collect();
     graph.edges.retain(|e| {
-        !(hidden(&e.from.system).is_some()
-            && e.to.as_ref().is_none_or(|to| hidden(&to.system).is_some()))
+        let to_hidden = e.to.as_ref().is_none_or(|to| {
+            hidden(&to.system).is_some()
+                || (!is_project_node(&to.system) && !shown.contains(&to.system))
+        });
+        !(hidden(&e.from.system).is_some() && to_hidden)
     });
     for edge in &mut graph.edges {
         let mut touched = false;
@@ -488,9 +567,20 @@ pub fn anonymise(graph: &mut MeshGraph, visible: impl Fn(&str) -> bool) {
     graph
         .systems
         .retain_mut(|system| match names.get(&system.id) {
+            None if !is_project_node(&system.id) => {
+                // An owner the reader may not see is not named.
+                if let Some(owners) = system.labels.get_mut("owner") {
+                    owners.retain(|owner| !names.contains_key(owner));
+                    if owners.is_empty() {
+                        system.labels.remove("owner");
+                    }
+                }
+                shown.contains(&system.id)
+            }
             Some(alias) => {
                 *system = SystemNode {
                     id: alias.clone(),
+                    node: NodeType::Project,
                     name: None,
                     anonymous: true,
                     version: None,

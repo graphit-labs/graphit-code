@@ -1,14 +1,12 @@
 //! Every tool a template names must exist in the agent catalogue.
-use graphit_core::{
-    brand::Brand, file_io::SnapshotContext, file_lock::Cancellation, module_settings::Module,
-};
+use graphit_core::{brand::Brand, file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_runtime::{
-    AGENT_TOOLS, ManagedRole, compose_role,
+    AGENT_TOOLS, InstructionModule, ManagedRole, compose_role,
     instructions::{
         CapturedInstruction, InstructionLimits, InstructionValue, InstructionVariable,
         render_instruction,
     },
-    policy_instructions::{PROFILE_MODULES, append_coordinator_mandates},
+    policy_instructions::append_coordinator_mandates,
     skill_instructions::skill_templates,
 };
 use std::{
@@ -96,8 +94,8 @@ fn check_rendered(what: &str, text: &str) {
 fn rendered_skills_mandates_and_roles_name_only_catalogue_tools() {
     let brand = Brand::default();
     let original = request();
-    for module in PROFILE_MODULES {
-        let set = skill_templates(module).unwrap();
+    for module in InstructionModule::ALL {
+        let set = skill_templates(module);
         let mut slots = Vec::new();
         for candidate in set.candidates() {
             for name in names_after(candidate.markdown, "mcp_tool_") {
@@ -105,6 +103,12 @@ fn rendered_skills_mandates_and_roles_name_only_catalogue_tools() {
                 slots.push((
                     format!("mcp_tool_{name}"),
                     brand.mcp_tool_name(&parts).unwrap(),
+                ));
+            }
+            for name in names_after(candidate.markdown, "skill_name_") {
+                slots.push((
+                    format!("skill_name_{name}"),
+                    brand.skill_name(name).unwrap(),
                 ));
             }
         }
@@ -155,7 +159,6 @@ fn rendered_skills_mandates_and_roles_name_only_catalogue_tools() {
         let composed = compose_role(role, &brand, &original).unwrap();
         check_rendered(composed.name(), composed.body());
     }
-    assert!(skill_templates(Module::Dream).is_err());
 }
 
 #[test]

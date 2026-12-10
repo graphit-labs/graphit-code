@@ -35,7 +35,8 @@
     "mcp_tool_answer_share": "catalog_s_g__answer_share",
     "mcp_tool_mesh": "catalog_s_g__mesh",
     "mcp_tool_mesh_save": "catalog_s_g__mesh_save",
-    "mcp_tool_mesh_delete": "catalog_s_g__mesh_delete"
+    "mcp_tool_mesh_delete": "catalog_s_g__mesh_delete",
+    "skill_name_mesh": "installed-graphit-mesh"
   },
   "orbit": {
     "brand": "orbit",
@@ -73,6 +74,7 @@
     "mcp_tool_answer_share": "catalog_s_o__answer_share",
     "mcp_tool_mesh": "catalog_s_o__mesh",
     "mcp_tool_mesh_save": "catalog_s_o__mesh_save",
-    "mcp_tool_mesh_delete": "catalog_s_o__mesh_delete"
+    "mcp_tool_mesh_delete": "catalog_s_o__mesh_delete",
+    "skill_name_mesh": "installed-orbit-mesh"
   }
 }

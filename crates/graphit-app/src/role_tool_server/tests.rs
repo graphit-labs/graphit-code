@@ -876,6 +876,7 @@ async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
         Some(true)
     );
     assert_eq!(run(json!({"module":"ast"})).await.is_error, Some(true));
+    assert_eq!(run(json!({"module":"mesh"})).await.is_error, Some(true));
     assert_eq!(run(json!({"module":"unknown"})).await.is_error, Some(true));
     let root = &project_snapshot(&server).projects[0].0;
     let project = root
@@ -936,6 +937,28 @@ async fn module_skill_captured_precedence_exact_reference_and_denied_module() {
         let source = value["source"].as_str().unwrap();
         assert!(source.contains("graphit_hub_search"), "{source}");
         assert!(!source.contains("graphit_projects"), "{source}");
+    }
+    // The AST skill names the mesh skill, which follows the AST read permission.
+    let (_ast_run, ast_reference, ast_bearer) = credential(
+        &server,
+        &raw,
+        Role::Scout,
+        &[Permission::Read(Module::Ast)],
+        Duration::from_secs(60),
+    );
+    for (module, expected) in [("ast", "`graphit-mesh`"), ("mesh", "graphit_mesh_save")] {
+        let skill = dispatch(
+            &server,
+            "graphit_module_skill",
+            json!({"module":module}),
+            role_credential(&ast_reference, &ast_bearer, server.0.task.content),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(skill.is_error, Some(false), "{module}");
+        let value: Value = typed_value(&skill);
+        let source = value["source"].as_str().unwrap();
+        assert!(source.contains(expected), "{source}");
     }
     server.shutdown().await.unwrap();
 }

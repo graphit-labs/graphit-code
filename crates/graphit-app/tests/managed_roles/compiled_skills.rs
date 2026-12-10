@@ -72,8 +72,8 @@ pub(super) fn local_hub_skill(f: &Fixture) -> std::path::PathBuf {
 fn native_skill(f: &Fixture, name: &str) -> std::path::PathBuf {
     f.project.root().join(".agents/skills").join(name)
 }
-fn assert_five_sets(f: &Fixture, result: &InstallOutcome, task_name: &str, selected_hub: bool) {
-    assert_eq!(result.skills.len(), 5);
+fn assert_six_sets(f: &Fixture, result: &InstallOutcome, task_name: &str, selected_hub: bool) {
+    assert_eq!(result.skills.len(), 6);
     let mut companions = 0;
     for effect in &result.skills {
         assert!(effect.effect.is_none());
@@ -90,17 +90,8 @@ fn assert_five_sets(f: &Fixture, result: &InstallOutcome, task_name: &str, selec
         let descriptor = SkillDescriptor::parse(&bytes, &mut renderer).unwrap();
         assert_eq!(descriptor.name(), effect.name);
         assert!(!descriptor.body().contains("{{"));
-        let module = [
-            graphit_core::module_settings::Module::Task,
-            graphit_core::module_settings::Module::Memory,
-            graphit_core::module_settings::Module::Ast,
-            graphit_core::module_settings::Module::Knowledge,
-            graphit_core::module_settings::Module::Hub,
-        ]
-        .into_iter()
-        .find(|module| module.name() == effect.module)
-        .unwrap();
-        let templates = graphit_runtime::skill_instructions::skill_templates(module).unwrap();
+        let module = graphit_runtime::InstructionModule::from_name(&effect.module).unwrap();
+        let templates = graphit_runtime::skill_instructions::skill_templates(module);
         for reference in templates.references() {
             let text = fs::read_to_string(root.join(reference.relative_path)).unwrap();
             assert!(!text.is_empty());
@@ -152,7 +143,7 @@ fn assert_five_sets(f: &Fixture, result: &InstallOutcome, task_name: &str, selec
             );
         }
     }
-    assert_eq!(companions, 10);
+    assert_eq!(companions, 11);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -284,7 +275,7 @@ async fn compiled_install_sync_materializes_skills_companions_overrides_and_shar
         "task=delivered-task",
     ];
     let first = outcome(&f.executable(&args).await);
-    assert_five_sets(&f, &first, "delivered-task", false);
+    assert_six_sets(&f, &first, "delivered-task", false);
     let shared = outcome(
         &f.executable(&[
             "roles",
@@ -305,7 +296,7 @@ async fn compiled_install_sync_materializes_skills_companions_overrides_and_shar
             .iter()
             .all(|effect| effect.publication.as_deref() == Some("Unchanged"))
     );
-    assert_five_sets(&f, &shared, "delivered-task", false);
+    assert_six_sets(&f, &shared, "delivered-task", false);
     let retargeted = outcome(
         &f.executable(&[
             "roles",
@@ -321,7 +312,7 @@ async fn compiled_install_sync_materializes_skills_companions_overrides_and_shar
         ])
         .await,
     );
-    assert_five_sets(&f, &retargeted, "retargeted-task", true);
+    assert_six_sets(&f, &retargeted, "retargeted-task", true);
     assert!(!native_skill(&f, "delivered-task").exists());
     let foreign = native_skill(&f, "blocked-task");
     fs::create_dir_all(&foreign).unwrap();
@@ -342,9 +333,8 @@ async fn compiled_install_sync_materializes_skills_companions_overrides_and_shar
     .unwrap();
     fs::write(foreign.join("SKILL.md"), &equal_candidate.bytes).unwrap();
     let task = graphit_runtime::skill_instructions::skill_templates(
-        graphit_core::module_settings::Module::Task,
-    )
-    .unwrap();
+        graphit_runtime::InstructionModule::Task,
+    );
     fs::create_dir(foreign.join("references")).unwrap();
     for reference in task.references() {
         fs::copy(
@@ -446,7 +436,7 @@ async fn installed_local_bundle_uses_current_brand_precedence_and_rejects_invali
         assert!(response.status().is_success());
         let outcome: InstallOutcome = response.json().await.unwrap();
         assert!(outcome.failure.is_none());
-        assert_eq!(outcome.skills.len(), 5);
+        assert_eq!(outcome.skills.len(), 6);
         let task = outcome
             .skills
             .iter()

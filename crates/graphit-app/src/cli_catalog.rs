@@ -774,6 +774,10 @@ pub enum MeshCommand {
     Impact(MeshImpact),
     /// Calls nothing provides, ambiguous providers and unresolved dependencies.
     Drift(MeshRead),
+    /// Systems down or degraded if a system, resource or outside host becomes unavailable.
+    Outage(MeshOutage),
+    /// The checkout's mesh.yaml declarations.
+    Declarations(MeshDeclarations),
     /// Declare a relation, alias or ignore in the checkout's mesh.yaml.
     Save(MeshSaveArgs),
     /// Remove a declared relation, alias or ignore.
@@ -824,6 +828,26 @@ pub struct MeshImpact {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     /// Hops of consumers to follow (1 to 8, default 3).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    depth: Option<usize>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshDeclarations {
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshOutage {
+    /// A project id or name, or a resource or outside host id from the graph
+    /// (`resource:postgres://orders-db`, `external:api.stripe.com`); default: this checkout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    /// Hops of dependents to follow (1 to 12, default 6).
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     depth: Option<usize>,
@@ -892,6 +916,10 @@ impl MeshCommand {
             Self::Providers(input) => read(input, "providers")?,
             Self::Drift(input) => read(input, "drift")?,
             Self::Impact(input) => Call::catalog("mesh", input)?.with("operation", "impact"),
+            Self::Outage(input) => Call::catalog("mesh", input)?.with("operation", "outage"),
+            Self::Declarations(input) => {
+                Call::catalog("mesh", input)?.with("operation", "declarations")
+            }
             Self::Save(input) => {
                 let mut call = Call::catalog("mesh_save", input)?;
                 if !input.evidence.is_empty() {

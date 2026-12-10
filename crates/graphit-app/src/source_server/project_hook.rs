@@ -15,7 +15,7 @@ use graphit_records::{
     user_memory_store::UserMemoryListRead,
 };
 use graphit_runtime::{
-    ManagedRole, OutputLimits,
+    InstructionModule, ManagedRole, OutputLimits,
     instructions::{InstructionLimits, InstructionValue, InstructionVariable},
     policy_instructions::{MandateAudience, PolicyPrompt, module_mandate, policy_prompt},
 };
@@ -103,18 +103,8 @@ impl HookPolicy {
         ]
         .into_iter()
         .chain(
-            [
-                Module::Task,
-                Module::Memory,
-                Module::Ast,
-                Module::Hub,
-                Module::Knowledge,
-            ]
-            .into_iter()
-            .map(|module| {
-                module_mandate(module, MandateAudience::Coordinator)
-                    .expect("compiled policy module")
-            }),
+            InstructionModule::ALL
+                .map(|module| module_mandate(module, MandateAudience::Coordinator)),
         );
         for set in sets {
             for candidate in set.candidates() {
@@ -1486,14 +1476,8 @@ mod tests {
             &fixture.server.0.hook.as_ref().unwrap().base,
         )
         .unwrap();
-        for module in [
-            Module::Task,
-            Module::Memory,
-            Module::Ast,
-            Module::Hub,
-            Module::Knowledge,
-        ] {
-            let set = module_mandate(module, MandateAudience::Coordinator).unwrap();
+        for module in InstructionModule::ALL {
+            let set = module_mandate(module, MandateAudience::Coordinator);
             for candidate in set.candidates() {
                 for prefix in ["mcp_tool_", "skill_name_"] {
                     for (offset, _) in candidate.markdown.match_indices(prefix) {

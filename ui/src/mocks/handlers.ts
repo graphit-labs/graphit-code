@@ -12,7 +12,7 @@ import { docsHandlers } from './docs'
 import { hubHandlers, resetHub } from './hub'
 import { liveHandlers, mockAgent, resetLive } from './live'
 import { memoryHandlers, resetMemories } from './memory'
-import { meshHandlers } from './mesh'
+import { meshHandlers, resetMesh } from './mesh'
 import { presenceHandlers, resetPresence } from './presence'
 import { searchHandlers } from './search'
 import { statusHandlers } from './status'
@@ -36,6 +36,7 @@ export function resetMockDb() {
   resetHub()
   resetLive()
   resetPresence()
+  resetMesh()
 }
 
 function sessionHead(s: (typeof db.sessions)[number]) {

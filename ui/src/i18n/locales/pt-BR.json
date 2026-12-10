@@ -86,7 +86,14 @@
     "search_unavailable": "A busca não está disponível agora.",
     "invalid_output": "A resposta do agente não veio no formato esperado; nada mudou.",
     "mesh_system_not_found": "Este sistema não está mais na malha. O projeto dele pode ter sido removido.",
-    "mesh_unavailable": "Não é possível ler a malha agora. Tente de novo em instantes."
+    "mesh_unavailable": "Não é possível ler a malha agora. Tente de novo em instantes.",
+    "invalid_identity": "Essa identidade não combina com o tipo. Compare com o exemplo abaixo do campo.",
+    "kind_required": "Escolha um tipo.",
+    "role_does_not_fit_side": "Esse papel não combina com esta seção.",
+    "declaration_not_found": "Essa declaração não está mais no arquivo.",
+    "declarations_unwritable": "O Graphit não conseguiu gravar .graphit/mesh.yaml. Verifique se o arquivo e a pasta permitem escrita.",
+    "invalid_declarations": "O .graphit/mesh.yaml tem um erro. Corrija à mão e tente de novo.",
+    "mesh_declarations_local_only": "As declarações só podem ser editadas nos projetos desta máquina."
   },
   "nav": {
     "label": "Principal",
@@ -1465,7 +1472,8 @@
       "graphql": "GraphQL",
       "topic": "Tópicos e filas",
       "package": "Pacotes",
-      "database": "Bancos de dados"
+      "database": "Bancos de dados",
+      "resource": "Recursos"
     },
     "statuses": {
       "resolved": "Resolvida",
@@ -1508,11 +1516,13 @@
       "nodes": "Nós",
       "system": "Sistema",
       "restricted": "Sistema restrito (suas permissões não o cobrem)",
-      "outside": "Alvo fora da malha"
+      "outside": "Alvo sem nó (não resolvido, pacote de fora)",
+      "resource": "Recurso (servidor de banco, cache, broker…)",
+      "external": "Host fora da malha"
     },
     "search": {
       "label": "Encontrar um sistema",
-      "placeholder": "Encontre um sistema por nome ou apelido",
+      "placeholder": "Encontre um sistema, recurso ou host",
       "results": "Sistemas",
       "none": "Nenhum sistema corresponde"
     },
@@ -1574,7 +1584,8 @@
       "count_other": "{{count}} sistemas são afetados, do mais próximo ao mais distante.",
       "depth_one": "Consumidores diretos",
       "depth_other": "A {{count}} passos",
-      "via": "via {{path}}"
+      "via": "via {{path}}",
+      "usedAt": "Onde {{system}} usa"
     },
     "issues": {
       "title": "Problemas",
@@ -1585,6 +1596,101 @@
       "kind": "Tipo do problema",
       "allKinds": "Todos os tipos",
       "filtered": "Nenhum problema corresponde a esses filtros."
+    },
+    "nodes": {
+      "project": "Sistema",
+      "resource": "Recurso",
+      "external": "Host externo"
+    },
+    "outage": {
+      "button": "E se cair?",
+      "title": "E se cair?",
+      "of": "Se {{system}} ficar indisponível",
+      "clear": "Limpar queda",
+      "depth": "Profundidade",
+      "down_one": "{{count}} fora do ar",
+      "down_other": "{{count}} fora do ar",
+      "degraded_one": "{{count}} degradado",
+      "degraded_other": "{{count}} degradados",
+      "none": "Nada depende dele em tempo de execução nesta profundidade.",
+      "help": "Fora do ar: as chamadas falham (HTTP, gRPC, GraphQL, tabelas, recursos). Degradado: as mensagens param ou se acumulam (há um tópico no caminho). Pacotes são ligados na compilação e nunca propagam uma queda.",
+      "effects": {
+        "down": "Fora do ar",
+        "degraded": "Degradados"
+      },
+      "group": "{{effect}}, {{depth}}"
+    },
+    "contracts": {
+      "title": "Contratos em uso",
+      "none": "Nenhum outro sistema usa as interfaces desta versão.",
+      "list": "{{kind}} em uso",
+      "consumers_one": "Usado por {{names}}",
+      "consumers_other": "Usado por {{count}} sistemas: {{names}}",
+      "button": "E se mudar?",
+      "run": "E se {{identity}} mudar?",
+      "everyOfKind": "Todas as interfaces {{kind}}"
+    },
+    "resource": {
+      "help": "Infraestrutura à qual os sistemas se conectam. Não tem documento próprio: o que aparece vem dos sistemas que o usam.",
+      "externalHelp": "Um host fora da malha que os sistemas chamam. A queda dele também pode ser seguida.",
+      "owners": "Dono",
+      "localTo": "Local de",
+      "consumers": "Usado por",
+      "noConsumers": "Nenhum sistema o usa.",
+      "openRelation": "{{identity}} de {{system}}"
+    },
+    "declarations": {
+      "title": "Declarações",
+      "help": "O que o código não mostra, versionado com o código. As mudanças são gravadas no arquivo; faça commit para compartilhá-las.",
+      "add": "Adicionar",
+      "addTitle": "Adicionar uma declaração",
+      "addBody": "Gravada no {{file}} de {{system}}.",
+      "none": "Nada declarado ainda.",
+      "side": "Seção",
+      "sides": {
+        "provides": "Fornece",
+        "consumes": "Consome",
+        "ignore": "Ignorar",
+        "alias": "Apelido"
+      },
+      "groups": {
+        "provides": "Fornecidos",
+        "consumes": "Consumidos",
+        "ignore": "Ignorados",
+        "alias": "Apelidos"
+      },
+      "sideHelp": {
+        "provides": "Uma interface que este sistema oferece e o código não mostra.",
+        "consumes": "Algo que este sistema usa de outro; informe o fornecedor se souber.",
+        "ignore": "Um item extraído que está errado para este sistema; termine a identidade com * para casar um prefixo.",
+        "alias": "Um host ou nome de serviço que este sistema atende; chamadas a ele são resolvidas aqui."
+      },
+      "kind": "Tipo",
+      "identity": "Identidade",
+      "alias": "Host ou nome",
+      "example": "Por exemplo {{example}}",
+      "target": "Fornecedor (opcional)",
+      "targetHint": "Nome ou id de um projeto.",
+      "note": "Nota (opcional)",
+      "notePlaceholder": "Por que isto é declarado",
+      "identityRequired": "Informe uma identidade.",
+      "delete": "Excluir {{identity}}",
+      "deleteTitle": "Excluir esta declaração?",
+      "deleteImpact": "Remove {{identity}} do {{file}} de {{system}}. Faça commit do arquivo para compartilhar a mudança.",
+      "saved": "Gravado em {{file}}",
+      "deleted": "Removido de {{file}}",
+      "failed": "As declarações não foram alteradas"
+    },
+    "fix": {
+      "title": "Corrigir esta relação",
+      "help": "Grava no {{file}} de {{system}}.",
+      "choose": "Escolher fornecedor",
+      "ignore": "Não é uma dependência real",
+      "ignoreTitle": "Ignorar esta dependência?",
+      "ignoreImpact": "Adiciona uma regra para ignorar {{identity}} ({{kind}}) no {{file}} de {{system}}, e a relação sai da malha.",
+      "ignoreConfirm": "Ignorar",
+      "use": "Usar {{system}} como fornecedor",
+      "useShort": "Usar"
     }
   }
 }

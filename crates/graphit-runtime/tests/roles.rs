@@ -1,6 +1,6 @@
 use graphit_core::{brand::Brand, file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_hub::{native::ContentLimits, policy::RequestContext};
-use graphit_runtime::{ManagedRole, RoleError, compose_role};
+use graphit_runtime::{InstructionModule, ManagedRole, RoleError, compose_role};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -45,7 +45,11 @@ fn default_and_alternate_brands_compose_only_three_deterministic_roles() {
                     .contains(&brand.mcp_tool_name(&["module", "skill"]).unwrap())
             );
             for module in role.modules() {
-                assert!(first.body().contains(&brand.skill_name(module).unwrap()));
+                assert!(
+                    first
+                        .body()
+                        .contains(&brand.skill_name(module.name()).unwrap())
+                );
             }
             for forbidden in [
                 "Standing context",
@@ -57,12 +61,13 @@ fn default_and_alternate_brands_compose_only_three_deterministic_roles() {
             }
         }
     }
+    use InstructionModule::{Ast, Hub, Knowledge, Memory, Mesh, Task};
     assert_eq!(
         ManagedRole::Scout.modules(),
-        ["memory", "task", "ast", "knowledge", "hub"]
+        [Memory, Task, Ast, Mesh, Knowledge, Hub]
     );
-    assert_eq!(ManagedRole::Tracker.modules(), ["ast", "knowledge", "task"]);
-    assert_eq!(ManagedRole::Scribe.modules(), ["task", "memory"]);
+    assert_eq!(ManagedRole::Tracker.modules(), [Ast, Mesh, Knowledge, Task]);
+    assert_eq!(ManagedRole::Scribe.modules(), [Task, Memory]);
 }
 
 #[test]

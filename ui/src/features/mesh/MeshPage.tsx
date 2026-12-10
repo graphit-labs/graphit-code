@@ -2,18 +2,21 @@ import { useCallback, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Network } from 'lucide-react'
-import { EDGE_STATUSES, MESH_KINDS, useMeshGraph, useMeshImpact, type EdgeStatus, type MeshKind, type MeshVersionMode } from '@/api/mesh'
+import { EDGE_STATUSES, MESH_KINDS, OUTAGE_DEPTH, useMeshGraph, useMeshImpact, useMeshOutage, type EdgeStatus, type MeshKind, type MeshVersionMode } from '@/api/mesh'
 import { useProject } from '@/app/project'
 import { Page, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
-import { buildElements, hiddenIds, impactHighlight, matchSystems, type MeshFilters } from './elements'
+import type { ProjectOption } from './Declarations'
+import { buildElements, hiddenIds, impactHighlight, matchSystems, outageHighlight, type MeshFilters } from './elements'
 import { EdgePanel } from './EdgePanel'
 import { ImpactCard } from './Impact'
 import { Issues } from './Issues'
 import { MeshGraph, type MeshSelection } from './MeshGraph'
+import { OutageCard, type OutageTarget } from './Outage'
+import { ResourcePanel } from './ResourcePanel'
 import { NoSelection, SystemPanel, type ImpactTarget } from './SystemPanel'
 import { SystemSearch, Toolbar } from './Toolbar'
 
@@ -24,9 +27,10 @@ function list<T extends string>(value: string | null, allowed: readonly T[]): T[
 }
 
 /**
- * Mesh: how the systems (Graphit projects) depend on each other, per version. A graph of
- * systems and their relations, a panel for the selected system or relation, and the relations
- * that need attention. The URL keeps the version mode, filters and selection.
+ * Mesh: how the systems (Graphit projects) and the resources they use depend on each other, per
+ * version. A graph of systems and their relations, a panel for the selected system or relation,
+ * "what if it goes down?" and "what if this changes?" overlays, and the relations that need
+ * attention. The URL keeps the version mode, filters and selection.
  */
 export function MeshPage() {
   const { t } = useTranslation()
@@ -36,8 +40,19 @@ export function MeshPage() {
   const kinds = list<MeshKind>(params.get('kinds'), MESH_KINDS)
   const statuses = list<EdgeStatus>(params.get('statuses'), EDGE_STATUSES)
   const graph = useMeshGraph(mode)
-  const [impactTarget, setImpactTarget] = useState<ImpactTarget | null>(null)
+  // One overlay at a time: the impact of a contract change, or an outage.
+  const [impactTarget, setImpact] = useState<ImpactTarget | null>(null)
+  const [outageTarget, setOutage] = useState<OutageTarget | null>(null)
   const impact = useMeshImpact(impactTarget ?? undefined)
+  const outage = useMeshOutage(outageTarget ?? undefined)
+  const setImpactTarget = useCallback((target: ImpactTarget | null) => {
+    setOutage(null)
+    setImpact(target)
+  }, [])
+  const setOutageTarget = useCallback((target: OutageTarget | null) => {
+    setImpact(null)
+    setOutage(target)
+  }, [])
 
   const set = useCallback(
     (changes: Record<string, string | null>) => {
@@ -87,7 +102,15 @@ export function MeshPage() {
     [elements, set],
   )
 
-  const highlight = useMemo(() => (impact.data ? impactHighlight(impact.data) : null), [impact.data])
+  const highlight = useMemo(() => (impactTarget && impact.data ? impactHighlight(impact.data) : null), [impactTarget, impact.data])
+  // The previous answer stays drawn while a new depth loads; another node's never does.
+  const outageData = outageTarget && outage.data?.origin.id === outageTarget.project ? outage.data : undefined
+  const outageMarks = useMemo(() => (outageData ? outageHighlight(outageData) : null), [outageData])
+  const projects = useMemo<ProjectOption[]>(
+    () => (graph.data?.systems ?? []).filter((s) => s.node === 'project' && !s.anonymous && s.name).map((s) => ({ id: s.id, name: s.name! })),
+    [graph.data],
+  )
+  const scope = graph.data?.scope ?? 'local'
   const find = useCallback((text: string) => (graph.data && elements ? matchSystems(graph.data, elements, text) : []), [graph.data, elements])
 
   const empty = graph.data && graph.data.systems.length === 0
@@ -115,6 +138,7 @@ export function MeshPage() {
             mode={mode}
             onMode={(m) => {
               setImpactTarget(null)
+              setOutageTarget(null)
               set({ mode: m === 'all' ? m : null })
             }}
             kinds={kinds}
@@ -141,25 +165,47 @@ export function MeshPage() {
             elements && (
               <>
                 <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_26rem] 2xl:grid-cols-[minmax(0,1fr)_28rem]" aria-busy={graph.isFetching}>
-                  <MeshGraph elements={elements} hidden={hidden} selection={selection} impact={highlight} onSelect={onSelect} className={GRAPH_HEIGHT} />
+                  <MeshGraph elements={elements} hidden={hidden} selection={selection} impact={highlight} outage={outageMarks} onSelect={onSelect} className={GRAPH_HEIGHT} />
                   <aside aria-label={t('mesh.panel.label')} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:max-h-[min(68dvh,46rem)] xl:overflow-y-auto xl:scrollbar-thin">
+                    {outageTarget && (
+                      <OutageCard
+                        target={outageTarget}
+                        outage={outage}
+                        elements={elements}
+                        onDepth={(depth) => setOutageTarget({ ...outageTarget, depth })}
+                        onSelect={onSelect}
+                        onClear={() => setOutageTarget(null)}
+                      />
+                    )}
                     {impactTarget && <ImpactCard target={impactTarget} impact={impact} elements={elements} onSelect={onSelect} onClear={() => setImpactTarget(null)} />}
-                    {selectedSystem ? (
+                    {selectedSystem && selectedSystem.node !== 'project' ? (
+                      <ResourcePanel
+                        key={selectedSystem.id}
+                        system={selectedSystem}
+                        elements={elements}
+                        onSelect={onSelect}
+                        onOutage={() => setOutageTarget({ project: selectedSystem.id, depth: outageTarget?.depth ?? OUTAGE_DEPTH })}
+                        onClose={() => onSelect(null)}
+                      />
+                    ) : selectedSystem ? (
                       <SystemPanel
                         key={selectedSystem.id}
                         system={selectedSystem}
                         version={version}
                         onVersion={(v) => set({ version: v })}
                         currentProject={project?.id}
+                        scope={scope}
+                        projects={projects}
                         onImpact={setImpactTarget}
+                        onOutage={() => setOutageTarget({ project: selectedSystem.id, depth: outageTarget?.depth ?? OUTAGE_DEPTH })}
                         onClose={() => onSelect(null)}
                         elements={elements}
                         onSelect={onSelect}
                       />
                     ) : selectedEdge ? (
-                      <EdgePanel edge={selectedEdge} elements={elements} onSelect={onSelect} />
+                      <EdgePanel edge={selectedEdge} elements={elements} onSelect={onSelect} scope={scope} projects={projects} />
                     ) : (
-                      !impactTarget && <NoSelection />
+                      !impactTarget && !outageTarget && <NoSelection />
                     )}
                   </aside>
                 </div>

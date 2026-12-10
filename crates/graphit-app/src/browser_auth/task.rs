@@ -23,6 +23,7 @@ pub(super) fn router(
         .route("/api/mesh", get(mesh))
         .route("/api/mesh/system", get(mesh))
         .route("/api/mesh/impact", get(mesh))
+        .route("/api/mesh/outage", get(mesh))
         .route("/api/tasks/context", post(context))
         .route("/api/tasks/contexts", post(contexts))
         .route("/api/tasks/catalogue", post(catalogue))
@@ -240,7 +241,7 @@ async fn read_with(
     }
     result.into_response()
 }
-/// `GET /api/mesh`, `/api/mesh/system` and `/api/mesh/impact`: the Broker's mesh as the
+/// `GET /api/mesh`, `/api/mesh/system`, `/api/mesh/impact` and `/api/mesh/outage`: the Broker's mesh as the
 /// signed-in user may see it; `project` names the system.
 async fn mesh(
     State(routes): State<Routes>,
@@ -260,6 +261,9 @@ async fn mesh(
         "/api/mesh" => serde_json::json!({"operation": "graph", "versions": query.version}),
         "/api/mesh/system" => serde_json::json!({
             "operation": "system", "system": query.project, "version": query.version,
+        }),
+        "/api/mesh/outage" => serde_json::json!({
+            "operation": "outage", "system": query.project, "depth": query.depth,
         }),
         _ => serde_json::json!({
             "operation": "impact", "system": query.project, "version": query.version,

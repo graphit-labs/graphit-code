@@ -650,7 +650,7 @@
     },
     {
       "name": "graphit_mesh",
-      "description": "Service mesh: which systems this one calls, publishes to, links or reads from, and which depend on it, across projects and versions. graph (every system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively) and drift (calls nothing provides, ambiguous or unresolved). Check impact before changing an interface another system uses.",
+      "description": "Service mesh: which systems this one calls, publishes to, links, reads from or connects to (databases, caches, search, object stores, brokers: kind resource), and which depend on it, across projects and versions. graph (every system, resource, outside host and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside host becomes unavailable), drift (calls nothing provides, ambiguous or unresolved) and declarations (the checkout's mesh.yaml). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
       "inputSchema": {
         "required": [
           "operation"
@@ -664,18 +664,33 @@
               "consumers",
               "providers",
               "impact",
-              "drift"
+              "drift",
+              "outage",
+              "declarations"
             ]
           },
           "MeshKind": {
-            "type": "string",
-            "enum": [
-              "http",
-              "grpc",
-              "graphql",
-              "topic",
-              "package",
-              "database"
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "http",
+                  "grpc",
+                  "graphql",
+                  "topic",
+                  "package"
+                ]
+              },
+              {
+                "description": "A table.",
+                "type": "string",
+                "const": "database"
+              },
+              {
+                "description": "A database server, cache, search engine, object store or message broker.",
+                "type": "string",
+                "const": "resource"
+              }
             ]
           },
           "MeshVersions": {
@@ -692,7 +707,7 @@
             "$ref": "#/$defs/MeshOperation"
           },
           "system": {
-            "description": "A project id or name; omitted: the current project.",
+            "description": "A project id or name; for outage also a resource or outside host id from the graph\n(`resource:postgres://orders-db`, `external:api.stripe.com`). Omitted: the current project.",
             "type": [
               "string",
               "null"
@@ -717,14 +732,14 @@
             ]
           },
           "identity": {
-            "description": "`GET /orders/{}`, `shop.v1.OrderService/*`, `kafka:orders.created`, `npm:left-pad`,\n`sql:orders`, `query.order`. impact: omitted means every interface of `kind`.",
+            "description": "`GET /orders/{}`, `shop.v1.OrderService/*`, `kafka:orders.created`, `npm:left-pad`,\n`sql:orders`, `query.order`, `postgres://orders-db/orders`. impact: omitted means\nevery interface of `kind`.",
             "type": [
               "string",
               "null"
             ]
           },
           "depth": {
-            "description": "impact: how many hops of consumers to follow (1 to 8, default 3).",
+            "description": "impact: hops of consumers to follow (1 to 8, default 3); outage: 1 to 12, default 6.",
             "type": [
               "integer",
               "null"
@@ -787,14 +802,27 @@
             ]
           },
           "MeshKind": {
-            "type": "string",
-            "enum": [
-              "http",
-              "grpc",
-              "graphql",
-              "topic",
-              "package",
-              "database"
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "http",
+                  "grpc",
+                  "graphql",
+                  "topic",
+                  "package"
+                ]
+              },
+              {
+                "description": "A table.",
+                "type": "string",
+                "const": "database"
+              },
+              {
+                "description": "A database server, cache, search engine, object store or message broker.",
+                "type": "string",
+                "const": "resource"
+              }
             ]
           },
           "MeshRole": {
@@ -808,7 +836,8 @@
               "subscribes",
               "links",
               "reads",
-              "writes"
+              "writes",
+              "uses"
             ]
           },
           "MeshEvidence": {
@@ -862,7 +891,7 @@
             "type": "string"
           },
           "role": {
-            "description": "Omitted: serves/calls, publishes/subscribes, exports/links or owns/reads by side.",
+            "description": "Omitted: serves/calls, publishes/subscribes, exports/links, owns/reads (table) or\nowns/uses (resource) by side.",
             "anyOf": [
               {
                 "$ref": "#/$defs/MeshRole"
@@ -962,14 +991,27 @@
             ]
           },
           "MeshKind": {
-            "type": "string",
-            "enum": [
-              "http",
-              "grpc",
-              "graphql",
-              "topic",
-              "package",
-              "database"
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "http",
+                  "grpc",
+                  "graphql",
+                  "topic",
+                  "package"
+                ]
+              },
+              {
+                "description": "A table.",
+                "type": "string",
+                "const": "database"
+              },
+              {
+                "description": "A database server, cache, search engine, object store or message broker.",
+                "type": "string",
+                "const": "resource"
+              }
             ]
           }
         },
@@ -2962,7 +3004,7 @@
     },
     {
       "name": "graphit_module_skill",
-      "description": "Read a module skill (task, memory, ast, hub, knowledge) or one of its references.",
+      "description": "Read a module skill (task, memory, ast, hub, knowledge, mesh) or one of its references.",
       "inputSchema": {
         "required": [
           "module"
@@ -2975,7 +3017,8 @@
               "memory",
               "ast",
               "hub",
-              "knowledge"
+              "knowledge",
+              "mesh"
             ]
           }
         },

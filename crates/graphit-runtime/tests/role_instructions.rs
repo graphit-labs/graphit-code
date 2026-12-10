@@ -1,6 +1,6 @@
 use graphit_core::{brand::Brand, file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_runtime::{
-    ManagedRole,
+    InstructionModule, ManagedRole,
     instructions::{
         CapturedInstruction, InstructionErrorKind, InstructionLimits, InstructionOrigin,
     },
@@ -169,7 +169,7 @@ fn standalone_profiles_embed_each_admitted_module_without_hook_context() {
         let aliases: Vec<_> = role
             .modules()
             .iter()
-            .map(|name| format!("custom-{name}"))
+            .map(|module| format!("custom-{}", module.name()))
             .collect();
         let refs: Vec<_> = aliases.iter().map(String::as_str).collect();
         let profile = render_role(
@@ -185,18 +185,23 @@ fn standalone_profiles_embed_each_admitted_module_without_hook_context() {
         )
         .unwrap();
         for (module, tag) in [
-            ("task", "task_rule"),
-            ("memory", "mem_rule"),
-            ("ast", "ast_rule"),
-            ("hub", "hub_rule"),
-            ("knowledge", "doc_rule"),
+            (InstructionModule::Task, "task_rule"),
+            (InstructionModule::Memory, "mem_rule"),
+            (InstructionModule::Ast, "ast_rule"),
+            (InstructionModule::Hub, "hub_rule"),
+            (InstructionModule::Knowledge, "doc_rule"),
+            (InstructionModule::Mesh, "mesh_rule"),
         ] {
             assert_eq!(
                 profile.body().contains(&format!("<{tag}>")),
                 role.modules().contains(&module)
             );
             if role.modules().contains(&module) {
-                assert!(profile.body().contains(&format!("`custom-{module}`")));
+                assert!(
+                    profile
+                        .body()
+                        .contains(&format!("`custom-{}`", module.name()))
+                );
             }
         }
         assert!(!profile.body().contains("Mandatory PROJECT Memory JSON"));

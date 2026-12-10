@@ -49,6 +49,38 @@ pub(crate) enum ReadOperation {
     Providers,
     Impact,
     Drift,
+    /// What is affected if a system, resource or outside host becomes unavailable.
+    Outage,
+    /// The selected project's own declarations file.
+    Declarations,
+}
+
+/// Default and largest depth an outage is followed to.
+pub(crate) const OUTAGE_DEPTH: usize = 6;
+pub(crate) const MAX_OUTAGE_DEPTH: usize = 12;
+
+/// The node an outage starts from: a project (id or name) or a resource or outside host id.
+pub(crate) fn outage_node(
+    graph: &graphit_mesh::MeshGraph,
+    corpus: Option<&Corpus<'_>>,
+    reference: &str,
+) -> Option<String> {
+    if graph.systems.iter().any(|s| s.id == reference) {
+        return Some(reference.to_owned());
+    }
+    if let Some(found) = corpus.and_then(|c| c.find(reference)) {
+        return Some(found.to_owned());
+    }
+    let lower = reference.to_ascii_lowercase();
+    graph
+        .systems
+        .iter()
+        .find(|s| {
+            s.name
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_lowercase() == lower)
+        })
+        .map(|s| s.id.clone())
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +167,28 @@ pub(crate) fn read(
                 )
                 .ok_or("mesh_system_not_found")?;
             serde_json::to_value(impact)
+        }
+        ReadOperation::Outage => {
+            let graph = corpus.graph(Scope::Local, Versions::Default);
+            let node = outage_node(&graph, Some(&corpus), system).ok_or("mesh_system_not_found")?;
+            let depth = input
+                .depth
+                .unwrap_or(OUTAGE_DEPTH)
+                .clamp(1, MAX_OUTAGE_DEPTH);
+            serde_json::to_value(
+                graphit_mesh::analysis::outage(&graph, &node, depth)
+                    .ok_or("mesh_system_not_found")?,
+            )
+        }
+        ReadOperation::Declarations => {
+            let declarations =
+                Declarations::load(&current.declarations).map_err(|_| "invalid_declarations")?;
+            Ok(json!({
+                "format": "graphit.mesh.declarations/v1",
+                "system": current.project,
+                "version": current.version,
+                "declarations": declarations,
+            }))
         }
         ReadOperation::Drift => {
             let graph = corpus.graph(Scope::Local, Versions::All);
@@ -441,6 +495,57 @@ mod tests {
         assert_eq!(
             delete(&orders.declarations, missing),
             Err("declaration_not_found")
+        );
+
+        // A person declares that payments uses a database: its outage takes payments down,
+        // and orders with it.
+        let database: SaveInput = serde_json::from_value(json!({
+            "side": "consumes", "kind": "resource", "identity": "postgresql://payments-db:5432/ledger"
+        }))
+        .unwrap();
+        save(&payments.declarations, database, Origin::Declared).unwrap();
+        let documents = refresh_all();
+        let declared = read(input("declarations", json!({})), &payments, &documents).unwrap();
+        assert_eq!(
+            declared["declarations"]["consumes"][0]["identity"],
+            "postgresql://payments-db:5432/ledger"
+        );
+        let outage = read(
+            input(
+                "outage",
+                json!({"system": "resource:postgres://payments-db"}),
+            ),
+            &orders,
+            &documents,
+        )
+        .unwrap();
+        assert_eq!(outage["format"], "graphit.mesh.outage/v1");
+        let hit: Vec<_> = outage["systems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["system"]["id"].as_str().unwrap(),
+                    s["effect"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(hit, [("payments", "down"), ("orders", "down")]);
+        let by_name = read(
+            input("outage", json!({"system": "payments"})),
+            &orders,
+            &documents,
+        )
+        .unwrap();
+        assert_eq!(by_name["systems"][0]["system"]["id"], "orders");
+        assert_eq!(
+            read(
+                input("outage", json!({"system": "nowhere"})),
+                &orders,
+                &documents
+            ),
+            Err("mesh_system_not_found")
         );
     }
 }

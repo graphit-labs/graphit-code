@@ -4,13 +4,14 @@
 mod code;
 mod contracts;
 mod manifests;
+mod resources;
 
 use crate::model::Item;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Bump when any extractor changes its output, so cached results are recomputed.
-pub const EXTRACTOR_VERSION: u32 = 1;
+pub const EXTRACTOR_VERSION: u32 = 2;
 /// Larger files are generated or data, not sources worth reading for relations.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
@@ -96,6 +97,7 @@ pub fn is_candidate(path: &str) -> bool {
         || contracts::is_contract(&name)
         || Lang::of(&name).is_some()
         || name.ends_with(".sql")
+        || resources::is_config(&name)
 }
 
 /// Extracts one file. Never fails: unreadable or unexpected content contributes nothing.
@@ -111,6 +113,7 @@ pub fn extract(path: &str, text: &str) -> FileExtract {
     } else if let Some(lang) = Lang::of(&name) {
         code::extract(path, lang, text, &mut out);
     }
+    resources::extract(path, &name, text, resources::is_config(&name), &mut out);
     for item in out
         .items
         .iter_mut()

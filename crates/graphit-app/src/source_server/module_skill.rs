@@ -1,11 +1,9 @@
 //! Root skill guidance under native caller authority and current selected configuration.
 use super::*;
 use graphit_auth::{Permission, authorize};
-use graphit_core::{
-    module_settings::{Module, ModuleSettings},
-    native_path::NativePath,
-};
+use graphit_core::{module_settings::ModuleSettings, native_path::NativePath};
 use graphit_runtime::{
+    InstructionModule,
     instructions::{
         CapturedInstruction, InstructionOrigin, InstructionValue, InstructionVariable,
         render_instruction,
@@ -26,15 +24,9 @@ struct Arguments {
     project_version: Option<String>,
 }
 impl Arguments {
-    fn module(&self) -> Result<Module, &'static str> {
-        match self.module.trim().to_ascii_lowercase().as_str() {
-            "ast" => Ok(Module::Ast),
-            "hub" => Ok(Module::Hub),
-            "task" => Ok(Module::Task),
-            "memory" => Ok(Module::Memory),
-            "knowledge" => Ok(Module::Knowledge),
-            _ => Err("Module skill module unsupported"),
-        }
+    fn module(&self) -> Result<InstructionModule, &'static str> {
+        InstructionModule::from_name(&self.module.trim().to_ascii_lowercase())
+            .ok_or("Module skill module unsupported")
     }
     fn select(&self, state: &State, projects: &Projects) -> Result<Option<usize>, &'static str> {
         let max = state.policy.content.max_scalar_bytes;
@@ -206,7 +198,7 @@ pub(super) async fn call_broker(
                         scope: &scope,
                         version,
                     },
-                    Permission::Read(module),
+                    Permission::Read(module.gate()),
                     original,
                 )
                 .await
@@ -243,7 +235,8 @@ fn execute(
         ),
         Caller::Admitted(principal) => (*principal, true),
     };
-    authorize(&caller, Permission::Read(module)).map_err(|_| "Module skill permission denied")?;
+    authorize(&caller, Permission::Read(module.gate()))
+        .map_err(|_| "Module skill permission denied")?;
     let installation = state.auth.installation();
     let installation_paths = &state.policy.installation;
     if installation.owner_root() != installation_paths.root() {
@@ -262,21 +255,15 @@ fn execute(
             PublicationScope::project(paths, *id).map_err(|_| "Module skill PROJECT capture failed")
         })
         .transpose()?;
-    if let (Some((_, _, version)), Some(live)) = (selection, project.as_ref()) {
-        if !matches!(
-            module,
-            Module::Ast | Module::Hub | Module::Task | Module::Memory | Module::Knowledge
-        ) {
-            return Err("Module skill module unsupported");
-        }
-        if !admitted {
-            caller
-                .with_project(ProjectSelection {
-                    scope: live,
-                    version,
-                })
-                .map_err(|_| "Module skill PROJECT read admission denied")?;
-        }
+    if let (Some((_, _, version)), Some(live)) = (selection, project.as_ref())
+        && !admitted
+    {
+        caller
+            .with_project(ProjectSelection {
+                scope: live,
+                version,
+            })
+            .map_err(|_| "Module skill PROJECT read admission denied")?;
     }
     let policy = state
         .hook
@@ -291,8 +278,8 @@ fn execute(
         .map_err(|_| "Module skill configuration unavailable")?;
     let enabled = ModuleSettings::resolve(&config)
         .map_err(|_| "Module skill module configuration invalid")?
-        .enabled(module);
-    let docs_dir = if module == Module::Knowledge && selection.is_some() {
+        .enabled(module.gate());
+    let docs_dir = if module == InstructionModule::Knowledge && selection.is_some() {
         Some(
             crate::compiled_skills::docs_dir(&config, state.policy.content, original)
                 .map_err(|_| "Module skill docs_dir invalid")?,
@@ -300,7 +287,7 @@ fn execute(
     } else {
         None
     };
-    let set = skill_templates(module).map_err(|_| "Module skill module unsupported")?;
+    let set = skill_templates(module);
     let reference = input.reference.as_deref().filter(|value| !value.is_empty());
     let entry = match reference {
         Some(reference) => {
@@ -447,7 +434,7 @@ fn execute(
         .map_err(|_| "Module skill configuration changed")?;
     let current_enabled = ModuleSettings::resolve(&current)
         .map_err(|_| "Module skill configuration changed")?
-        .enabled(module);
+        .enabled(module.gate());
     let current_docs = if docs_dir.is_some() {
         Some(
             crate::compiled_skills::docs_dir(&current, state.policy.content, original)

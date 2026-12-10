@@ -1,15 +1,10 @@
-use graphit_core::{
-    brand::Brand, file_io::SnapshotContext, file_lock::Cancellation, module_settings::Module,
-};
+use graphit_core::{brand::Brand, file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_runtime::{
     instructions::{
         CapturedInstruction, InstructionErrorKind, InstructionLimit, InstructionLimits,
         InstructionOrigin, InstructionValue, InstructionVariable, render_instruction,
     },
-    policy_instructions::{
-        FeatureJob, FeatureTransport, MandateAudience, feature_prompt, module_mandate,
-    },
-    skill_instructions::skill_templates,
+    policy_instructions::{FeatureJob, FeatureTransport, feature_prompt},
 };
 use serde_json::{Map, Value};
 use std::{
@@ -118,8 +113,6 @@ fn full_fixtures_preserve_project_recipe_and_automatic_boundaries() {
         )
         .unwrap();
     }
-    assert!(module_mandate(Module::Dream, MandateAudience::Coordinator).is_err());
-    assert!(skill_templates(Module::Dream).is_err());
 }
 
 #[test]

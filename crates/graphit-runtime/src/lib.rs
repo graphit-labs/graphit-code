@@ -1,7 +1,9 @@
 //! Bounded native context codecs. Encoding grants no authority and does not
 //! establish that a host executed a hook or delivered its output to the model.
+mod instruction_module;
 mod output;
 mod roles;
+pub use instruction_module::InstructionModule;
 pub use output::{
     EncodedOutput, HookEvent, OutputContext, OutputError, OutputLimits, OutputMessage, encode,
 };

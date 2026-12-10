@@ -3,6 +3,7 @@ use graphit_auth::{Permission, Principal, authorize};
 use graphit_core::{config::ConfigKey, module_settings::Module, project_paths::ProjectPaths};
 use graphit_hub::{ArtifactType, ConcreteVersion, NativeBinding, policy::RequestContext};
 use graphit_runtime::{
+    InstructionModule,
     instructions::{
         CapturedInstruction, InstructionOrigin, InstructionValue, InstructionVariable,
         render_instruction,
@@ -13,26 +14,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum SkillModule {
-    Ast,
-    Hub,
-    Task,
-    Memory,
-    Knowledge,
-}
-impl SkillModule {
-    fn module(&self) -> Module {
-        match self {
-            Self::Ast => Module::Ast,
-            Self::Hub => Module::Hub,
-            Self::Task => Module::Task,
-            Self::Memory => Module::Memory,
-            Self::Knowledge => Module::Knowledge,
-        }
-    }
-}
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HubSelection {
     id: String,
@@ -41,7 +22,7 @@ struct HubSelection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    module: SkillModule,
+    module: InstructionModule,
     reference: Option<String>,
     hub: Option<HubSelection>,
 }
@@ -54,10 +35,10 @@ pub(super) fn read(
     original: &RequestContext<'_>,
 ) -> ToolResult {
     let input: Input = parse(input)?;
-    let module = input.module.module();
-    authorize(grant, Permission::Read(module))
+    let module = input.module;
+    authorize(grant, Permission::Read(module.gate()))
         .map_err(|_| error("authentication_or_permission_denied"))?;
-    let set = skill_templates(module).map_err(|_| error("unsupported_module"))?;
+    let set = skill_templates(module);
     let entry = match &input.reference {
         None => set.body_entry(),
         Some(reference) => {
@@ -169,18 +150,23 @@ pub(super) fn read(
     values.insert("skill_audience".to_owned(), "role".to_owned());
     // Names come from the maintained templates; authored overrides cannot add grants or facts.
     for candidate in set.candidates() {
-        for (offset, _) in candidate.markdown.match_indices("mcp_tool_") {
-            let name: &str = candidate.markdown[offset..]
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .next()
-                .expect("prefix");
-            let suffix = name.strip_prefix("mcp_tool_").expect("prefix");
-            values.entry(name.to_owned()).or_insert(
-                paths
-                    .brand()
-                    .mcp_tool_name(&suffix.split('_').collect::<Vec<_>>())
-                    .map_err(|_| error("invalid_template_tool_name"))?,
-            );
+        for prefix in ["mcp_tool_", "skill_name_"] {
+            for (offset, _) in candidate.markdown.match_indices(prefix) {
+                let name: &str = candidate.markdown[offset..]
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .expect("prefix");
+                let suffix = name.strip_prefix(prefix).expect("prefix");
+                let value = if prefix == "mcp_tool_" {
+                    paths
+                        .brand()
+                        .mcp_tool_name(&suffix.split('_').collect::<Vec<_>>())
+                } else {
+                    paths.brand().skill_name(suffix)
+                }
+                .map_err(|_| error("invalid_template_tool_name"))?;
+                values.entry(name.to_owned()).or_insert(value);
+            }
         }
     }
     let variables: Vec<_> = values

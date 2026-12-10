@@ -20,6 +20,7 @@ use graphit_hub::{
     registry::{HubRegistry, Installation},
 };
 use graphit_runtime::{
+    InstructionModule,
     instructions::{
         CapturedInstruction, InstructionOrigin, InstructionValue, InstructionVariable,
         render_instruction,
@@ -35,13 +36,6 @@ use std::{
 
 pub mod remote;
 
-const MODULES: [Module; 5] = [
-    Module::Task,
-    Module::Memory,
-    Module::Ast,
-    Module::Knowledge,
-    Module::Hub,
-];
 const DOMAIN: &str = "module-skill";
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -131,11 +125,11 @@ pub(crate) fn publish(
                 .skill_aliases
                 .keys()
                 .chain(input.skill_bundles.keys())
-                .any(|name| !MODULES.iter().any(|m| m.name() == name))
+                .any(|name| InstructionModule::from_name(name).is_none())
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let names = MODULES
+        let names = InstructionModule::ALL
             .iter()
             .map(|m| {
                 input
@@ -149,7 +143,7 @@ pub(crate) fn publish(
         if names.iter().collect::<BTreeSet<_>>().len() != names.len() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        for (module, name) in MODULES.into_iter().zip(names) {
+        for (module, name) in InstructionModule::ALL.into_iter().zip(names) {
             before()?;
             if input.skill_bundles.contains_key(module.name()) {
                 authorize(parent, Permission::Read(Module::Hub)).map_err(io::Error::other)?;
@@ -293,7 +287,7 @@ fn select_bundle(
     policy: &SourcePolicy,
     paths: &ProjectPaths,
     input: &InstallRequest,
-    module: Module,
+    module: InstructionModule,
 ) -> io::Result<Option<(HubRegistry, HubSelection, Installation, PublicationSlot)>> {
     let Some(selection) = input.skill_bundles.get(module.name()) else {
         return Ok(None);
@@ -336,7 +330,7 @@ fn select_bundle(
 fn compile(
     resources: &InstallResources<'_>,
     input: &InstallRequest,
-    module: Module,
+    module: InstructionModule,
     name: &str,
     original: &RequestContext<'_>,
     docs_dir: &str,
@@ -347,7 +341,7 @@ fn compile(
         crate::managed_roles::select_project(resources.projects, resources.current, input)?;
     let brand = policy.installation.brand();
     original.check()?;
-    let set = skill_templates(module).map_err(io::Error::other)?;
+    let set = skill_templates(module);
     let binding = input.binding.unwrap_or(policy.binding);
     let mut observed = Vec::new();
     for candidate in set.candidates() {

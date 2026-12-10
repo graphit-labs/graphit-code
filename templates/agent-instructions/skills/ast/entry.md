@@ -6,7 +6,7 @@ AST is the indexed graph and source of a project: files, entities (functions, me
 
 ## Workflow
 
-Known file → read it with source. Unknown location → search, then read the hits. Callers, callees or the impact of a change to one symbol → reach from its key and label. Other structure → read the schema once, then query. For another project or an installed code context, pass `project` (id, name, directory or `id@version`) instead of grepping outside the checkout. Save repository-relative paths and symbol names in tasks and docs, never machine paths. Once AST has located the code, native reads for patching are fine. For a full impact assessment, read [references/impact-assessment.md](references/impact-assessment.md).
+Known file → read it with source. Unknown location → search, then read the hits. Callers, callees or the impact of a change to one symbol → reach from its key and label. Other structure → read the schema once, then query. For another project or an installed code context, pass `project` (id, name, directory or `id@version`) instead of grepping outside the checkout. Save repository-relative paths and symbol names in tasks and docs, never machine paths. Once AST has located the code, native reads for patching are fine. For a full impact assessment, read [references/impact-assessment.md](references/impact-assessment.md). Which other systems or resources use an interface, and what a change or an outage affects across systems, is in `{{ skill_name_mesh }}`.
 
 ## Tools
 
@@ -18,8 +18,6 @@ Known file → read it with source. Unknown location → search, then read the h
 | Callers (`incoming`), callees (`outgoing`) or impact (`depth` > 1) of one entity, nearest first | `{{ mcp_tool_ast_reach }}` |
 | Definitions, metrics and other structure (readonly Cypher) | `{{ mcp_tool_ast_query }}` |
 | Page the neighbours of one node over one relationship | `{{ mcp_tool_ast_neighborhood }}` |
-| Other systems: what this one calls, publishes, links or reads, who depends on it, impact and drift | `{{ mcp_tool_mesh }}` |
-| Record a cross-system relation, alias or false positive in `.graphit/mesh.yaml` | `{{ mcp_tool_mesh_save }}`, `{{ mcp_tool_mesh_delete }}` |
 
 ## Examples
 
@@ -30,14 +28,6 @@ Known file → read it with source. Unknown location → search, then read the h
 - Callers: `{"key": "<entity_key>", "label": "Function"}`
 - Impact, two hops: `{"key": "<entity_key>", "label": "Function", "direction": "incoming", "depth": 2}`
 - Neighbours: `{"key": "<uid>", "label": "Function", "direction": "incoming", "limit": 20}`
-
-## Service mesh
-
-The mesh is read from every project's code, manifests and API contracts (HTTP routes and calls, gRPC, GraphQL, topics, packages, SQL tables) and resolved across projects and versions; the Broker keeps the complete one. Identities look like `GET /orders/{}`, `shop.v1.OrderService/*`, `query.order`, `kafka:orders.created`, `npm:left-pad`, `sql:orders`.
-
-- Before changing such an interface: `{"operation": "impact", "kind": "http", "identity": "GET /orders/{}"}`, then read the consumers that matter.
-- Who calls this system: `{"operation": "consumers"}`; what it needs: `{"operation": "providers"}`; broken or unknown links: `{"operation": "drift"}`.
-- When you add or fix a call the extractors cannot see (a URL built at runtime, a queue named in configuration): `{"side": "consumes", "kind": "http", "identity": "POST /refunds", "target": "payments", "evidence": [{"path": "src/refund.rs", "line": 42}], "note": "why"}`. An alias the system answers to: `{"side": "alias", "identity": "orders-svc"}`. A wrong extracted item: `{"side": "ignore", "kind": "database", "identity": "sql:tmp_*"}`. The file is committed with the code.
 
 ## Query recipes
 

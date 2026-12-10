@@ -7,6 +7,7 @@ use graphit_hub::{
     NativeBinding,
     policy::{HubResourcePolicy, RequestContext},
 };
+use graphit_runtime::InstructionModule;
 use std::{
     collections::BTreeMap,
     io::{self, Write},
@@ -90,7 +91,7 @@ pub fn prepare(
     let mut skill_bundles = BTreeMap::new();
     for bundle in selection.skill_bundle {
         let (module, artifact) = bundle.split_once('=').ok_or(io::ErrorKind::InvalidInput)?;
-        if !["task", "memory", "ast", "knowledge", "hub"].contains(&module) {
+        if InstructionModule::from_name(module).is_none() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (id, version) = artifact

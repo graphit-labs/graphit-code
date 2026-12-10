@@ -1,15 +1,37 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowRight, X } from 'lucide-react'
-import type { MeshEdge, MeshEndpoint } from '@/api/mesh'
+import { ArrowRight, Crosshair, EyeOff, X } from 'lucide-react'
+import type { MeshEdge, MeshEndpoint, MeshScope, MeshWriteSelection } from '@/api/mesh'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { DeclarationDialog, type ProjectOption } from './Declarations'
+import { DECLARATIONS_FILE, useDeclare } from './declare'
 import { endpointLabel, targetText, type MeshElements } from './elements'
 import type { MeshSelection } from './MeshGraph'
 import { EvidenceText, KindBadge, StatusBadge } from './parts'
 
-/** One relation: who consumes what from whom, its status and the consumer's evidence. */
-export function EdgePanel({ edge, elements, onSelect }: { edge: MeshEdge; elements: MeshElements; onSelect: (selection: MeshSelection) => void }) {
+/**
+ * One relation: who consumes what from whom, its status and the consumer's evidence. In the
+ * local scope, a relation from a project can be fixed in its `.graphit/mesh.yaml`.
+ */
+export function EdgePanel({
+  edge,
+  elements,
+  onSelect,
+  scope = 'broker',
+  projects = [],
+}: {
+  edge: MeshEdge
+  elements: MeshElements
+  onSelect: (selection: MeshSelection) => void
+  scope?: MeshScope
+  projects?: ProjectOption[]
+}) {
   const { t } = useTranslation()
+  const consumer = elements.resolve(edge.from)
+  const editable = scope === 'local' && consumer?.type === 'project' && !consumer.anonymous
+  const selection: MeshWriteSelection = { project: edge.from.system, version: edge.from.version }
   return (
     <section aria-labelledby="mesh-edge-title" className="rounded-lg border bg-surface">
       <header className="flex items-start gap-2 border-b px-4 py-3">
@@ -43,10 +65,11 @@ export function EdgePanel({ edge, elements, onSelect }: { edge: MeshEdge; elemen
         {edge.status === 'ambiguous' && edge.candidates.length > 0 && (
           <div>
             <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">{t('mesh.edge.candidates')}</h3>
-            <ul aria-label={t('mesh.edge.candidates')} className="flex flex-wrap gap-x-3">
+            <ul aria-label={t('mesh.edge.candidates')} className={editable ? 'grid gap-1' : 'flex flex-wrap gap-x-3'}>
               {edge.candidates.map((candidate) => (
-                <li key={`${candidate.system}@${candidate.version}`}>
+                <li key={`${candidate.system}@${candidate.version}`} className="flex items-center gap-2">
                   <SystemLink endpoint={candidate} elements={elements} onSelect={onSelect} />
+                  {editable && <UseProvider edge={edge} candidate={candidate} selection={selection} elements={elements} />}
                 </li>
               ))}
             </ul>
@@ -76,8 +99,73 @@ export function EdgePanel({ edge, elements, onSelect }: { edge: MeshEdge; elemen
             </ul>
           )}
         </div>
+        {editable && consumer && <FixRelation edge={edge} selection={selection} consumer={consumer.label} projects={projects} />}
       </div>
     </section>
+  )
+}
+
+/** Quick fixes written to the consumer's declarations: ignore the dependency, or name its provider. */
+function FixRelation({ edge, selection, consumer, projects }: { edge: MeshEdge; selection: MeshWriteSelection; consumer: string; projects: ProjectOption[] }) {
+  const { t } = useTranslation()
+  const declare = useDeclare()
+  const [ignoring, setIgnoring] = useState(false)
+  const [choosing, setChoosing] = useState(false)
+  const open = edge.status === 'unresolved' || edge.status === 'ambiguous'
+  return (
+    <div className="border-t pt-4">
+      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">{t('mesh.fix.title')}</h3>
+      <p className="mb-2 text-xs text-fg-muted">{t('mesh.fix.help', { system: consumer, file: DECLARATIONS_FILE })}</p>
+      <div className="flex flex-wrap gap-2">
+        {open && (
+          <Button variant="secondary" size="sm" onClick={() => setChoosing(true)}>
+            <Crosshair />
+            {t('mesh.fix.choose')}
+          </Button>
+        )}
+        <Button variant="secondary" size="sm" onClick={() => setIgnoring(true)}>
+          <EyeOff />
+          {t('mesh.fix.ignore')}
+        </Button>
+      </div>
+      <ConfirmDialog
+        open={ignoring}
+        onOpenChange={setIgnoring}
+        tone="primary"
+        title={t('mesh.fix.ignoreTitle')}
+        impact={t('mesh.fix.ignoreImpact', { identity: edge.identity, kind: t(`mesh.kinds.${edge.kind}`), system: consumer, file: DECLARATIONS_FILE })}
+        confirmLabel={t('mesh.fix.ignoreConfirm')}
+        pending={declare.pending}
+        onConfirm={() => void declare.save(selection, { side: 'ignore', kind: edge.kind, identity: edge.identity }).then(() => setIgnoring(false))}
+      />
+      <DeclarationDialog
+        open={choosing}
+        onOpenChange={setChoosing}
+        selection={selection}
+        systemName={consumer}
+        projects={projects}
+        initial={{ side: 'consumes', kind: edge.kind, identity: edge.identity, target: edge.target ?? '' }}
+      />
+    </div>
+  )
+}
+
+/** Makes one candidate of an ambiguous relation its provider. */
+function UseProvider({ edge, candidate, selection, elements }: { edge: MeshEdge; candidate: MeshEndpoint; selection: MeshWriteSelection; elements: MeshElements }) {
+  const { t } = useTranslation()
+  const declare = useDeclare()
+  const label = endpointLabel(elements, candidate, t('mesh.restricted'))
+  if (candidate.system.startsWith('anon:')) return null
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      disabled={declare.pending}
+      aria-label={t('mesh.fix.use', { system: label })}
+      onClick={() => void declare.save(selection, { side: 'consumes', kind: edge.kind, identity: edge.identity, target: candidate.system })}
+    >
+      {t('mesh.fix.useShort')}
+    </Button>
   )
 }
 

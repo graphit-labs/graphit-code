@@ -7,6 +7,7 @@ pub const DOCUMENT_FORMAT: &str = "graphit.mesh/v1";
 pub const GRAPH_FORMAT: &str = "graphit.mesh.graph/v1";
 pub const SYSTEM_FORMAT: &str = "graphit.mesh.system/v1";
 pub const IMPACT_FORMAT: &str = "graphit.mesh.impact/v1";
+pub const OUTAGE_FORMAT: &str = "graphit.mesh.outage/v1";
 /// At most this many evidence locations are kept per item or edge.
 pub const MAX_EVIDENCE: usize = 8;
 
@@ -18,17 +19,22 @@ pub enum Kind {
     Graphql,
     Topic,
     Package,
+    /// A table or view in a SQL schema.
     Database,
+    /// Infrastructure a system connects to: a database server, cache, search engine, object
+    /// store or message broker, named `engine://host[/name]`.
+    Resource,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Http,
         Kind::Grpc,
         Kind::Graphql,
         Kind::Topic,
         Kind::Package,
         Kind::Database,
+        Kind::Resource,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -39,6 +45,7 @@ impl Kind {
             Kind::Topic => "topic",
             Kind::Package => "package",
             Kind::Database => "database",
+            Kind::Resource => "resource",
         }
     }
 
@@ -61,6 +68,8 @@ pub enum Role {
     Links,
     Reads,
     Writes,
+    /// Connects to a resource.
+    Uses,
 }
 
 #[derive(
@@ -252,10 +261,28 @@ pub struct Edge {
     pub evidence: Vec<Evidence>,
 }
 
+/// What a graph node stands for.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeType {
+    /// A Graphit project.
+    #[default]
+    Project,
+    /// A resource systems connect to (`resource:<engine>://<host>`, or
+    /// `resource:<identity>@<system>` when the host is local or a placeholder).
+    Resource,
+    /// A host outside the mesh that systems call (`external:<host>`).
+    External,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SystemNode {
     pub id: String,
+    #[serde(default)]
+    pub node: NodeType,
     pub name: Option<String>,
     pub anonymous: bool,
     pub version: Option<String>,
@@ -316,4 +343,41 @@ pub struct Impact {
     pub kind: Kind,
     pub identity: String,
     pub systems: Vec<ImpactEntry>,
+    /// Every edge on a path, with the consumer's evidence: where each consumer uses it.
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+}
+
+/// How an outage reaches a system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// Reached only through synchronous dependencies (HTTP, gRPC, GraphQL, resources, tables):
+    /// its calls fail.
+    Down,
+    /// Reached through a topic somewhere on every path: messages stop or queue up.
+    Degraded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutageEntry {
+    pub system: SystemNode,
+    pub effect: Effect,
+    pub depth: usize,
+    /// Edge ids from the failed system to this one, nearest first.
+    pub path: Vec<String>,
+}
+
+/// Systems affected, directly or through others, when one system becomes unavailable.
+/// Packages are linked at build time, so they never carry an outage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outage {
+    pub format: String,
+    pub scope: Scope,
+    pub origin: SystemNode,
+    pub systems: Vec<OutageEntry>,
+    /// Every edge on a path.
+    pub edges: Vec<Edge>,
 }

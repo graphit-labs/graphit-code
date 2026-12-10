@@ -457,7 +457,14 @@ async fn actual_project_memory_states_projection_version_and_readonly_channels()
         assert!(text.contains("PROJECT Memory state: loaded."));
         assert!(text.contains("USER Memory was not loaded by this hook."));
         assert!(text.contains("Task sessions were not loaded by this hook"));
-        for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
+        for tag in [
+            "task_rule",
+            "mem_rule",
+            "ast_rule",
+            "hub_rule",
+            "doc_rule",
+            "mesh_rule",
+        ] {
             assert!(text.contains(&format!("<{tag}>")));
         }
         assert!(text.find("<task_rule>").unwrap() < text.find("<mem_rule>").unwrap());

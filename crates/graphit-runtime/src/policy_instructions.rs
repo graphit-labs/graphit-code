@@ -1,40 +1,18 @@
 //! Pure compiled policy templates. Callers capture overrides and render with
 //! their original request; selecting content grants no authority or availability.
+use crate::InstructionModule;
 use crate::instructions::{
     CapturedInstruction, InstructionError, InstructionLimit, InstructionLimits, InstructionOrigin,
     InstructionValue, InstructionVariable, render_instruction,
 };
-use graphit_core::module_settings::Module;
 use graphit_core::{brand::Brand, file_io::SnapshotContext};
 use std::collections::BTreeMap;
-use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MandateAudience {
     Coordinator,
     Delegate,
 }
-
-/// This partial catalog reports unsupported modules explicitly.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UnsupportedPolicyModule {
-    module: Module,
-}
-impl UnsupportedPolicyModule {
-    pub fn module(&self) -> Module {
-        self.module
-    }
-}
-impl fmt::Display for UnsupportedPolicyModule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "module {} has no compiled policy mandate",
-            self.module.name()
-        )
-    }
-}
-impl std::error::Error for UnsupportedPolicyModule {}
 
 /// A closed selection of generic policy; contains no live context.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,12 +86,9 @@ macro_rules! policy_set {
 }
 
 /// Audience changes only the Task mandate, never permissions or module settings.
-pub fn module_mandate(
-    module: Module,
-    audience: MandateAudience,
-) -> Result<PolicyTemplateSet, UnsupportedPolicyModule> {
-    Ok(match module {
-        Module::Task => match audience {
+pub fn module_mandate(module: InstructionModule, audience: MandateAudience) -> PolicyTemplateSet {
+    match module {
+        InstructionModule::Task => match audience {
             MandateAudience::Coordinator => {
                 policy_set!("policy/mandates/task-coordinator.md", Some("task_rule"))
             }
@@ -121,19 +96,14 @@ pub fn module_mandate(
                 policy_set!("policy/mandates/task-delegate.md", Some("task_rule"))
             }
         },
-        Module::Memory => policy_set!("policy/mandates/memory.md", Some("mem_rule")),
-        Module::Ast => policy_set!("policy/mandates/ast.md", Some("ast_rule")),
-        Module::Hub => policy_set!("policy/mandates/hub.md", Some("hub_rule")),
-        Module::Knowledge => policy_set!("policy/mandates/knowledge.md", Some("doc_rule")),
-        Module::Daemon
-        | Module::Sync
-        | Module::Embedding
-        | Module::Hooks
-        | Module::Agent
-        | Module::Dream
-        | Module::DaemonUi
-        | Module::Answer => return Err(UnsupportedPolicyModule { module }),
-    })
+        InstructionModule::Memory => policy_set!("policy/mandates/memory.md", Some("mem_rule")),
+        InstructionModule::Ast => policy_set!("policy/mandates/ast.md", Some("ast_rule")),
+        InstructionModule::Hub => policy_set!("policy/mandates/hub.md", Some("hub_rule")),
+        InstructionModule::Knowledge => {
+            policy_set!("policy/mandates/knowledge.md", Some("doc_rule"))
+        }
+        InstructionModule::Mesh => policy_set!("policy/mandates/mesh.md", Some("mesh_rule")),
+    }
 }
 
 /// Select a fragment without resolving configuration or runtime lifecycle.
@@ -224,14 +194,6 @@ pub fn git_hook_prompt() -> PolicyTemplateSet {
     policy_set!("features/git-hook.md", None)
 }
 
-pub const PROFILE_MODULES: [Module; 5] = [
-    Module::Task,
-    Module::Memory,
-    Module::Ast,
-    Module::Hub,
-    Module::Knowledge,
-];
-
 pub fn append_coordinator_mandates(
     body: String,
     brand: &Brand,
@@ -249,12 +211,12 @@ pub fn append_coordinator_mandates(
         include_str!("../../../templates/agent-instructions/policy/hooks/core-invariant.md"),
         limits,
     )?;
-    let skills = PROFILE_MODULES
+    let skills = InstructionModule::ALL
         .map(|module| brand.skill_name(module.name()))
         .into_iter()
         .collect::<Result<Vec<_>, _>>()
         .map_err(InstructionError::Request)?;
-    let modules: Vec<_> = PROFILE_MODULES
+    let modules: Vec<_> = InstructionModule::ALL
         .into_iter()
         .zip(skills.iter().map(String::as_str))
         .collect();
@@ -271,7 +233,7 @@ pub fn append_coordinator_mandates(
 pub(crate) fn append_delegate_mandates(
     mut body: String,
     brand: &Brand,
-    modules: &[(Module, &str)],
+    modules: &[(InstructionModule, &str)],
     limits: InstructionLimits,
     original: &SnapshotContext,
 ) -> Result<String, InstructionError> {
@@ -312,13 +274,13 @@ fn append_profile_mandates(
     mut body: String,
     brand: &Brand,
     audience: MandateAudience,
-    modules: &[(Module, &str)],
+    modules: &[(InstructionModule, &str)],
     limits: InstructionLimits,
     original: &SnapshotContext,
 ) -> Result<String, InstructionError> {
     for &(module, skill) in modules {
         original.check().map_err(InstructionError::Request)?;
-        let set = module_mandate(module, audience).map_err(|_| InstructionError::InvalidName)?;
+        let set = module_mandate(module, audience);
         let mut slots = BTreeMap::new();
         for candidate in set.candidates() {
             for (offset, _) in candidate.markdown.match_indices("mcp_tool_") {

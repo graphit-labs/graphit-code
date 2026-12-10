@@ -10,6 +10,7 @@ const SWATCH: Record<MeshKind, string> = {
   topic: 'bg-mesh-topic',
   package: 'bg-mesh-package',
   database: 'bg-mesh-database',
+  resource: 'bg-mesh-resource',
 }
 
 const STROKE: Record<MeshKind, string> = {
@@ -19,6 +20,7 @@ const STROKE: Record<MeshKind, string> = {
   topic: 'stroke-mesh-topic',
   package: 'stroke-mesh-package',
   database: 'stroke-mesh-database',
+  resource: 'stroke-mesh-resource',
 }
 
 const TONE: Record<EdgeStatus, NonNullable<BadgeProps['tone']>> = {

@@ -5,6 +5,7 @@
     "skill_name_knowledge": "installed-graphit-knowledge",
     "skill_name_memory": "installed-graphit-memory",
     "skill_name_task": "installed-graphit-task",
+    "skill_name_mesh": "installed-graphit-mesh",
     "brand_display": "Graphit",
     "brand_marker": "GRAPHIT_SYSTEM_MANDATE",
     "role_name_scout": "graphit-scout",
@@ -50,7 +51,8 @@
     "mcp_tool_answer_delete": "catalog_g__answer_delete",
     "mcp_tool_answer_share": "catalog_g__answer_share",
     "mcp_tool_mesh": "catalog_g__mesh",
-    "mcp_tool_mesh_save": "catalog_g__mesh_save"
+    "mcp_tool_mesh_save": "catalog_g__mesh_save",
+    "mcp_tool_mesh_delete": "catalog_g__mesh_delete"
   },
   "orbit": {
     "skill_name_ast": "installed-orbit-ast",
@@ -58,6 +60,7 @@
     "skill_name_knowledge": "installed-orbit-knowledge",
     "skill_name_memory": "installed-orbit-memory",
     "skill_name_task": "installed-orbit-task",
+    "skill_name_mesh": "installed-orbit-mesh",
     "brand_display": "Orbit",
     "brand_marker": "ORBIT_SYSTEM_MANDATE",
     "role_name_scout": "orbit-scout",
@@ -103,6 +106,7 @@
     "mcp_tool_answer_delete": "catalog_o__answer_delete",
     "mcp_tool_answer_share": "catalog_o__answer_share",
     "mcp_tool_mesh": "catalog_o__mesh",
-    "mcp_tool_mesh_save": "catalog_o__mesh_save"
+    "mcp_tool_mesh_save": "catalog_o__mesh_save",
+    "mcp_tool_mesh_delete": "catalog_o__mesh_delete"
   }
 }

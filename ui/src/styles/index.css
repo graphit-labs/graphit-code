@@ -69,6 +69,7 @@
   --mesh-topic: #0d7468;
   --mesh-package: #4f7012;
   --mesh-database: #a33f1c;
+  --mesh-resource: #8a6100;
 
   --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
   --shadow-md: 0 4px 12px -2px rgb(16 24 40 / 0.1), 0 2px 4px -2px rgb(16 24 40 / 0.06);
@@ -128,6 +129,7 @@
   --mesh-topic: #3ccfb8;
   --mesh-package: #9fcf5a;
   --mesh-database: #f3916d;
+  --mesh-resource: #e2b64e;
 
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
   --shadow-md: 0 4px 12px -2px rgb(0 0 0 / 0.5);
@@ -178,6 +180,7 @@
   --color-mesh-topic: var(--mesh-topic);
   --color-mesh-package: var(--mesh-package);
   --color-mesh-database: var(--mesh-database);
+  --color-mesh-resource: var(--mesh-resource);
 
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;

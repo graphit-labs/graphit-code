@@ -159,7 +159,166 @@ pub fn matches(kind: Kind, dependency: &str, interface: &str) -> bool {
         Kind::Grpc => grpc_matches(dependency, interface),
         Kind::Topic => topic_matches(dependency, interface),
         Kind::Graphql | Kind::Package | Kind::Database => dependency == interface,
+        // An owner names the server, or one database on it.
+        Kind::Resource => {
+            dependency == interface
+                || dependency
+                    .strip_prefix(interface)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        }
     }
+}
+
+/// The host a resource identity uses when it is local to the system that names it: a loopback
+/// address, a template placeholder or no host at all.
+pub const LOCAL_HOST: &str = "local";
+
+/// The engine names resource identities use, from a URL scheme or product name.
+pub fn resource_engine(name: &str) -> Option<&'static str> {
+    let name = name.trim().to_ascii_lowercase();
+    let name = name.strip_prefix("jdbc:").unwrap_or(&name);
+    let name = name.split(['+', ':']).next().unwrap_or(name);
+    Some(match name {
+        "postgres" | "postgresql" | "pgsql" | "pg" | "cockroachdb" | "cockroach" => "postgres",
+        "mysql" | "mysqlx" => "mysql",
+        "mariadb" => "mariadb",
+        "sqlserver" | "mssql" => "sqlserver",
+        "oracle" => "oracle",
+        "mongodb" | "mongo" => "mongodb",
+        "redis" | "rediss" | "valkey" => "redis",
+        "memcached" | "memcache" => "memcached",
+        "amqp" | "amqps" | "rabbitmq" => "rabbitmq",
+        "kafka" => "kafka",
+        "nats" => "nats",
+        "elasticsearch" | "elastic" => "elasticsearch",
+        "opensearch" => "opensearch",
+        "clickhouse" => "clickhouse",
+        "cassandra" | "scylla" | "scylladb" => "cassandra",
+        "neo4j" | "bolt" => "neo4j",
+        "influxdb" | "influx" => "influxdb",
+        "couchdb" => "couchdb",
+        "s3" | "minio" => "s3",
+        "gs" | "gcs" => "gcs",
+        "dynamodb" => "dynamodb",
+        "sqs" => "sqs",
+        "pulsar" => "pulsar",
+        _ => return None,
+    })
+}
+
+/// A resource identity: `<engine>://<host>[/<name>]`, lower case, without user, port, query or
+/// credentials. A loopback, placeholder or missing host becomes [`LOCAL_HOST`]. `name` is the
+/// database, bucket or index; numeric names (Redis database numbers) are dropped.
+pub fn resource(engine: &str, host: Option<&str>, name: Option<&str>) -> Option<String> {
+    let engine = resource_engine(engine)?;
+    let host = host
+        .map(|h| h.trim().trim_matches(['[', ']']).to_ascii_lowercase())
+        .filter(|h| !h.is_empty() && !is_local_host(h) && !is_placeholder(h))
+        .unwrap_or_else(|| LOCAL_HOST.to_owned());
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+    {
+        return None;
+    }
+    let name = name
+        .map(|n| n.trim().trim_matches('/').to_ascii_lowercase())
+        .filter(|n| {
+            !n.is_empty()
+                && !is_placeholder(n)
+                && !n.chars().all(|c| c.is_ascii_digit())
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        });
+    Some(match name {
+        Some(name) => format!("{engine}://{host}/{name}"),
+        None => format!("{engine}://{host}"),
+    })
+}
+
+/// A resource identity from a connection URL (`postgres://user:pw@db:5432/orders?ssl=1`,
+/// `jdbc:sqlserver://db:1433;databaseName=orders`, `mongodb+srv://a,b/app`, `s3://bucket/key`).
+pub fn resource_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_matches(['"', '\'', '`']);
+    let (scheme, rest) = url.split_once("://")?;
+    let engine = resource_engine(scheme)?;
+    let (rest, sqlserver_name) = match rest.split_once(';') {
+        Some((head, options)) => (
+            head,
+            options.split(';').find_map(|option| {
+                let (key, value) = option.split_once('=')?;
+                matches!(
+                    key.trim().to_ascii_lowercase().as_str(),
+                    "databasename" | "database"
+                )
+                .then_some(value)
+            }),
+        ),
+        None => (rest, None),
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let first = authority.split(',').next().unwrap_or("");
+    let host = match first.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => first.split(':').next().unwrap_or(""),
+    };
+    // Object stores name the bucket as the host; the key is not part of the identity.
+    let name = match engine {
+        "s3" | "gcs" => None,
+        _ => sqlserver_name.or_else(|| path.split('/').next()),
+    };
+    resource(engine, Some(host), name)
+}
+
+/// Splits a resource identity into its engine, host and optional name.
+pub fn resource_parts(identity: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (engine, rest) = identity.split_once("://")?;
+    Some(match rest.split_once('/') {
+        Some((host, name)) => (engine, host, Some(name)),
+        None => (engine, rest, None),
+    })
+}
+
+/// A loopback address, or a one-label host named after a product or role (`db`, `redis`,
+/// `kafka`): Compose and examples use those everywhere, so they say nothing about which server.
+fn is_local_host(host: &str) -> bool {
+    matches!(
+        host,
+        "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" | "host.docker.internal" | "local"
+    ) || host.ends_with(".localhost")
+        || (!host.contains('.')
+            && (resource_engine(host).is_some() || GENERIC_HOSTS.contains(&host)))
+}
+
+const GENERIC_HOSTS: &[&str] = &[
+    "db",
+    "database",
+    "postgresql",
+    "pg",
+    "mongo",
+    "cache",
+    "rabbit",
+    "mq",
+    "broker",
+    "queue",
+    "zookeeper",
+    "es",
+    "elastic",
+    "search",
+    "storage",
+    "localstack",
+    "sql",
+    "sqldb",
+];
+
+fn is_placeholder(text: &str) -> bool {
+    text.contains('$')
+        || text.contains('{')
+        || text.contains('%')
+        || text.contains('<')
+        || text.contains('*')
 }
 
 fn http_matches(dependency: &str, interface: &str) -> bool {

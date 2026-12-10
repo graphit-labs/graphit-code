@@ -222,7 +222,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         read_only: true,
         schema: schema::<input::Mesh>,
         parse: parse::<input::Mesh>,
-        description: "Service mesh: which systems this one calls, publishes to, links or reads from, and which depend on it, across projects and versions. graph (every system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively) and drift (calls nothing provides, ambiguous or unresolved). Check impact before changing an interface another system uses.",
+        description: "Service mesh: which systems this one calls, publishes to, links, reads from or connects to (databases, caches, search, object stores, brokers: kind resource), and which depend on it, across projects and versions. graph (every system, resource, outside host and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside host becomes unavailable), drift (calls nothing provides, ambiguous or unresolved) and declarations (the checkout's mesh.yaml). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
         surfaces: AGENTS,
     },
     Entry {
@@ -447,7 +447,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         read_only: true,
         schema: schema::<input::ModuleSkill>,
         parse: parse::<input::ModuleSkill>,
-        description: "Read a module skill (task, memory, ast, hub, knowledge) or one of its references.",
+        description: "Read a module skill (task, memory, ast, hub, knowledge, mesh) or one of its references.",
         surfaces: AGENTS,
     },
     Entry {
@@ -752,6 +752,7 @@ pub(crate) mod input {
         Ast,
         Hub,
         Knowledge,
+        Mesh,
     }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
@@ -1193,6 +1194,8 @@ pub(crate) mod input {
         Providers,
         Impact,
         Drift,
+        Outage,
+        Declarations,
     }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
@@ -1204,7 +1207,10 @@ pub(crate) mod input {
         Graphql,
         Topic,
         Package,
+        /// A table.
         Database,
+        /// A database server, cache, search engine, object store or message broker.
+        Resource,
     }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
@@ -1240,6 +1246,7 @@ pub(crate) mod input {
         Links,
         Reads,
         Writes,
+        Uses,
     }
     #[derive(Deserialize, Serialize, JsonSchema)]
     #[schemars(crate = "rmcp::schemars")]
@@ -1255,16 +1262,18 @@ pub(crate) mod input {
     #[serde(deny_unknown_fields)]
     pub(crate) struct Mesh {
         pub operation: MeshOperation,
-        /// A project id or name; omitted: the current project.
+        /// A project id or name; for outage also a resource or outside host id from the graph
+        /// (`resource:postgres://orders-db`, `external:api.stripe.com`). Omitted: the current project.
         pub system: Option<String>,
         /// The system's version (branch); omitted: the current checkout's, or the system's default.
         pub version: Option<String>,
         /// impact: required; consumers, providers, drift: a filter.
         pub kind: Option<MeshKind>,
         /// `GET /orders/{}`, `shop.v1.OrderService/*`, `kafka:orders.created`, `npm:left-pad`,
-        /// `sql:orders`, `query.order`. impact: omitted means every interface of `kind`.
+        /// `sql:orders`, `query.order`, `postgres://orders-db/orders`. impact: omitted means
+        /// every interface of `kind`.
         pub identity: Option<String>,
-        /// impact: how many hops of consumers to follow (1 to 8, default 3).
+        /// impact: hops of consumers to follow (1 to 8, default 3); outage: 1 to 12, default 6.
         pub depth: Option<usize>,
         /// graph: each system's default version (default) or all versions.
         pub versions: Option<MeshVersions>,
@@ -1279,7 +1288,8 @@ pub(crate) mod input {
         pub kind: Option<MeshKind>,
         /// The interface or dependency identity, or the alias.
         pub identity: String,
-        /// Omitted: serves/calls, publishes/subscribes, exports/links or owns/reads by side.
+        /// Omitted: serves/calls, publishes/subscribes, exports/links, owns/reads (table) or
+        /// owns/uses (resource) by side.
         pub role: Option<MeshRole>,
         /// A version, or a semver requirement for a package dependency.
         pub version: Option<String>,

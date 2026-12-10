@@ -1,27 +1,10 @@
 //! Pure compiled skills and companion-reference sources; no capture or publication.
+use crate::InstructionModule;
 use crate::instructions::{CapturedInstruction, InstructionOrigin};
 use crate::policy_instructions::{
     AGENT_REFERENCE_CONTRACT, AGENT_REFERENCE_EXAMPLE, AGENT_REFERENCE_MANDATE,
     KNOWLEDGE_REFERENCE_CONTRACT, PERSISTENCE_BOUNDARY, REFERENCE_QUERY_CONTRACT,
 };
-use graphit_core::module_settings::Module;
-use std::fmt;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UnsupportedSkillModule {
-    module: Module,
-}
-impl UnsupportedSkillModule {
-    pub fn module(&self) -> Module {
-        self.module
-    }
-}
-impl fmt::Display for UnsupportedSkillModule {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "module {} has no compiled skill", self.module.name())
-    }
-}
-impl std::error::Error for UnsupportedSkillModule {}
 
 /// Logical companion path and template identity, not a filesystem destination.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,9 +46,9 @@ macro_rules! captured {
 }
 
 /// Select known policy only. Module enablement, effective values and grants are caller inputs.
-pub fn skill_templates(module: Module) -> Result<SkillTemplateSet, UnsupportedSkillModule> {
-    Ok(match module {
-        Module::Ast => SkillTemplateSet {
+pub fn skill_templates(module: InstructionModule) -> SkillTemplateSet {
+    match module {
+        InstructionModule::Ast => SkillTemplateSet {
             body_entry: "skills/ast/entry.md",
             description: include_str!(
                 "../../../templates/agent-instructions/skills/ast/description.md"
@@ -86,7 +69,7 @@ pub fn skill_templates(module: Module) -> Result<SkillTemplateSet, UnsupportedSk
                 PERSISTENCE_BOUNDARY,
             ],
         },
-        Module::Hub => SkillTemplateSet {
+        InstructionModule::Hub => SkillTemplateSet {
             body_entry: "skills/hub/entry.md",
             description: include_str!(
                 "../../../templates/agent-instructions/skills/hub/description.md"
@@ -107,7 +90,7 @@ pub fn skill_templates(module: Module) -> Result<SkillTemplateSet, UnsupportedSk
                 PERSISTENCE_BOUNDARY,
             ],
         },
-        Module::Task => SkillTemplateSet {
+        InstructionModule::Task => SkillTemplateSet {
             body_entry: "skills/task/entry.md",
             description: include_str!(
                 "../../../templates/agent-instructions/skills/task/description.md"
@@ -152,7 +135,7 @@ pub fn skill_templates(module: Module) -> Result<SkillTemplateSet, UnsupportedSk
                 captured!("shared/agent-workflow.md"),
             ],
         },
-        Module::Memory => SkillTemplateSet {
+        InstructionModule::Memory => SkillTemplateSet {
             body_entry: "skills/memory/entry.md",
             description: include_str!(
                 "../../../templates/agent-instructions/skills/memory/description.md"
@@ -173,7 +156,7 @@ pub fn skill_templates(module: Module) -> Result<SkillTemplateSet, UnsupportedSk
                 PERSISTENCE_BOUNDARY,
             ],
         },
-        Module::Knowledge => SkillTemplateSet {
+        InstructionModule::Knowledge => SkillTemplateSet {
             body_entry: "skills/knowledge/entry.md",
             description: include_str!(
                 "../../../templates/agent-instructions/skills/knowledge/description.md"
@@ -201,13 +184,26 @@ pub fn skill_templates(module: Module) -> Result<SkillTemplateSet, UnsupportedSk
                 PERSISTENCE_BOUNDARY,
             ],
         },
-        Module::Daemon
-        | Module::Sync
-        | Module::Embedding
-        | Module::Hooks
-        | Module::Agent
-        | Module::Dream
-        | Module::DaemonUi
-        | Module::Answer => return Err(UnsupportedSkillModule { module }),
-    })
+        InstructionModule::Mesh => SkillTemplateSet {
+            body_entry: "skills/mesh/entry.md",
+            description: include_str!(
+                "../../../templates/agent-instructions/skills/mesh/description.md"
+            ),
+            references: &[SkillReferenceTemplate {
+                relative_path: "references/worked-cases.md",
+                entry: "skills/mesh/references/worked-cases.md",
+            }],
+            candidates: &[
+                captured!("skills/mesh/entry.md"),
+                captured!("skills/mesh/description.md"),
+                captured!("skills/mesh/references/worked-cases.md"),
+                AGENT_REFERENCE_CONTRACT,
+                AGENT_REFERENCE_EXAMPLE,
+                KNOWLEDGE_REFERENCE_CONTRACT,
+                AGENT_REFERENCE_MANDATE,
+                REFERENCE_QUERY_CONTRACT,
+                PERSISTENCE_BOUNDARY,
+            ],
+        },
+    }
 }

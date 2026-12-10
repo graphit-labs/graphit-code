@@ -86,7 +86,14 @@
     "search_unavailable": "Search isn't available right now.",
     "invalid_output": "The agent's reply wasn't in the expected form, so nothing changed.",
     "mesh_system_not_found": "This system is no longer in the mesh. Its project may have been removed.",
-    "mesh_unavailable": "The mesh can't be read right now. Retry in a moment."
+    "mesh_unavailable": "The mesh can't be read right now. Retry in a moment.",
+    "invalid_identity": "That identity doesn't fit its kind. Compare it with the example under the field.",
+    "kind_required": "Choose a kind.",
+    "role_does_not_fit_side": "That role doesn't fit this section.",
+    "declaration_not_found": "That declaration is no longer in the file.",
+    "declarations_unwritable": "Graphit couldn't write .graphit/mesh.yaml. Check that the file and its folder are writable.",
+    "invalid_declarations": ".graphit/mesh.yaml has an error. Fix it by hand, then retry.",
+    "mesh_declarations_local_only": "Declarations can be edited only for this machine's projects."
   },
   "nav": {
     "label": "Main",
@@ -1465,7 +1472,8 @@
       "graphql": "GraphQL",
       "topic": "Topics and queues",
       "package": "Packages",
-      "database": "Databases"
+      "database": "Databases",
+      "resource": "Resources"
     },
     "statuses": {
       "resolved": "Resolved",
@@ -1508,11 +1516,13 @@
       "nodes": "Nodes",
       "system": "System",
       "restricted": "Restricted system (your grants don't cover it)",
-      "outside": "Target outside the mesh"
+      "outside": "Target without a node (unresolved, outside package)",
+      "resource": "Resource (database server, cache, broker…)",
+      "external": "Host outside the mesh"
     },
     "search": {
       "label": "Find a system",
-      "placeholder": "Find a system by name or alias",
+      "placeholder": "Find a system, resource or host",
       "results": "Systems",
       "none": "No system matches"
     },
@@ -1574,7 +1584,8 @@
       "count_other": "{{count}} systems are affected, nearest first.",
       "depth_one": "Direct consumers",
       "depth_other": "{{count}} steps away",
-      "via": "via {{path}}"
+      "via": "via {{path}}",
+      "usedAt": "Where {{system}} uses it"
     },
     "issues": {
       "title": "Issues",
@@ -1585,6 +1596,101 @@
       "kind": "Issue kind",
       "allKinds": "All kinds",
       "filtered": "No issue matches these filters."
+    },
+    "nodes": {
+      "project": "System",
+      "resource": "Resource",
+      "external": "Outside host"
+    },
+    "outage": {
+      "button": "What if it goes down?",
+      "title": "What if it goes down?",
+      "of": "If {{system}} becomes unavailable",
+      "clear": "Clear outage",
+      "depth": "Depth",
+      "down_one": "{{count}} down",
+      "down_other": "{{count}} down",
+      "degraded_one": "{{count}} degraded",
+      "degraded_other": "{{count}} degraded",
+      "none": "Nothing depends on it at run time within this depth.",
+      "help": "Down: its calls fail (HTTP, gRPC, GraphQL, tables, resources). Degraded: messages stop or queue up (a topic on the way). Packages are linked at build time and never carry an outage.",
+      "effects": {
+        "down": "Down",
+        "degraded": "Degraded"
+      },
+      "group": "{{effect}}, {{depth}}"
+    },
+    "contracts": {
+      "title": "Contracts in use",
+      "none": "No other system uses the interfaces of this version.",
+      "list": "{{kind}} in use",
+      "consumers_one": "Used by {{names}}",
+      "consumers_other": "Used by {{count}} systems: {{names}}",
+      "button": "What if this changes?",
+      "run": "What if {{identity}} changes?",
+      "everyOfKind": "Every {{kind}} interface"
+    },
+    "resource": {
+      "help": "Infrastructure systems connect to. It has no document of its own: what is shown comes from the systems that use it.",
+      "externalHelp": "A host outside the mesh that systems call. Its outage can still be followed.",
+      "owners": "Owned by",
+      "localTo": "Local to",
+      "consumers": "Used by",
+      "noConsumers": "No system uses it.",
+      "openRelation": "{{identity}} from {{system}}"
+    },
+    "declarations": {
+      "title": "Declarations",
+      "help": "What code cannot show, committed with the code. Changes are written to the file; commit it to share them.",
+      "add": "Add",
+      "addTitle": "Add a declaration",
+      "addBody": "Written to {{file}} in {{system}}.",
+      "none": "Nothing declared yet.",
+      "side": "Section",
+      "sides": {
+        "provides": "Provides",
+        "consumes": "Consumes",
+        "ignore": "Ignore",
+        "alias": "Alias"
+      },
+      "groups": {
+        "provides": "Provided",
+        "consumes": "Consumed",
+        "ignore": "Ignored",
+        "alias": "Aliases"
+      },
+      "sideHelp": {
+        "provides": "An interface this system offers that the code doesn't show.",
+        "consumes": "Something this system uses from another; name the provider if you know it.",
+        "ignore": "An extracted item that is wrong for this system; end the identity with * to match a prefix.",
+        "alias": "A host or service name this system answers to; calls to it resolve here."
+      },
+      "kind": "Kind",
+      "identity": "Identity",
+      "alias": "Host or name",
+      "example": "For example {{example}}",
+      "target": "Provider (optional)",
+      "targetHint": "A project name or id.",
+      "note": "Note (optional)",
+      "notePlaceholder": "Why this is declared",
+      "identityRequired": "Enter an identity.",
+      "delete": "Delete {{identity}}",
+      "deleteTitle": "Delete this declaration?",
+      "deleteImpact": "Removes {{identity}} from {{file}} in {{system}}. Commit the file to share the change.",
+      "saved": "Saved to {{file}}",
+      "deleted": "Removed from {{file}}",
+      "failed": "The declarations weren't changed"
+    },
+    "fix": {
+      "title": "Fix this relation",
+      "help": "Writes to {{file}} in {{system}}.",
+      "choose": "Choose provider",
+      "ignore": "Not a real dependency",
+      "ignoreTitle": "Ignore this dependency?",
+      "ignoreImpact": "Adds an ignore rule for {{identity}} ({{kind}}) to {{file}} in {{system}}, so the relation leaves the mesh.",
+      "ignoreConfirm": "Ignore it",
+      "use": "Use {{system}} as the provider",
+      "useShort": "Use"
     }
   }
 }

@@ -1,7 +1,6 @@
-use graphit_core::{
-    brand::Brand, file_io::SnapshotContext, file_lock::Cancellation, module_settings::Module,
-};
+use graphit_core::{brand::Brand, file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_runtime::{
+    InstructionModule,
     instructions::{
         CapturedInstruction, InstructionErrorKind, InstructionLimit, InstructionLimits,
         InstructionOrigin, InstructionValue, InstructionVariable, RenderedInstruction,
@@ -17,13 +16,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MODULES: [Module; 5] = [
-    Module::Ast,
-    Module::Hub,
-    Module::Task,
-    Module::Memory,
-    Module::Knowledge,
-];
 fn request() -> SnapshotContext {
     SnapshotContext::new(
         Instant::now() + Duration::from_secs(30),
@@ -78,7 +70,7 @@ fn links(text: &str) -> BTreeSet<&str> {
 }
 
 #[test]
-fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
+fn complete_fixtures_cover_six_bodies_eleven_references_and_six_descriptions() {
     let mut expected: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/skill-instructions/catalog.json")).unwrap();
     // GRAPHIT_UPDATE_INSTRUCTION_FIXTURES=1 rewrites the fixture from the current templates.
@@ -87,11 +79,11 @@ fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
         .iter()
         .map(|e| e["entry"].as_str().unwrap())
         .collect();
-    assert_eq!(expected.len(), 20);
+    assert_eq!(expected.len(), 23);
     assert_eq!(names.len(), expected.len());
-    let required: BTreeSet<_> = MODULES
+    let required: BTreeSet<_> = InstructionModule::ALL
         .iter()
-        .flat_map(|m| skill_templates(*m).unwrap().candidates())
+        .flat_map(|m| skill_templates(*m).candidates())
         .filter(|s| s.name.starts_with("skills/"))
         .map(|s| s.name)
         .collect();
@@ -102,9 +94,9 @@ fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
         for fixture in &mut expected {
             let entry = fixture["entry"].as_str().unwrap().to_owned();
             let entry = entry.as_str();
-            let set = MODULES
+            let set = InstructionModule::ALL
                 .iter()
-                .map(|m| skill_templates(*m).unwrap())
+                .map(|m| skill_templates(*m))
                 .find(|s| s.candidates().iter().any(|c| c.name == entry))
                 .unwrap();
             assert!(
@@ -125,7 +117,7 @@ fn complete_fixtures_cover_five_bodies_ten_references_and_five_descriptions() {
             assert!(!result.body().contains("TOOL_"));
             assert!(!result.body().contains("graphit_task_"));
         }
-        let knowledge = skill_templates(Module::Knowledge).unwrap();
+        let knowledge = skill_templates(InstructionModule::Knowledge);
         let body = render(knowledge.body_entry(), knowledge, &data, &original).into_body();
         assert!(body.contains(if brand == "graphit" {
             "`docs/`"
@@ -155,8 +147,8 @@ fn logical_links_and_metadata_preserve_all_companions_and_current_role_boundarie
     let data = data("orbit");
     let original = request();
     let mut count = 0;
-    for module in MODULES {
-        let set = skill_templates(module).unwrap();
+    for module in InstructionModule::ALL {
+        let set = skill_templates(module);
         assert!(!set.description().is_empty());
         assert!(!set.description().ends_with('\n'));
         assert!(set.description().chars().count() <= 1024);
@@ -189,7 +181,7 @@ fn logical_links_and_metadata_preserve_all_companions_and_current_role_boundarie
                 format!("skills/{}/{}", module.name(), reference.relative_path)
             );
             let text = render(reference.entry, set, &data, &original).into_body();
-            if module == Module::Task {
+            if module == InstructionModule::Task {
                 for link in links(&text)
                     .into_iter()
                     .filter(|p| p.ends_with(".md") && !p.contains('/'))
@@ -205,8 +197,8 @@ fn logical_links_and_metadata_preserve_all_companions_and_current_role_boundarie
             }
         }
     }
-    assert_eq!(count, 10);
-    let task = skill_templates(Module::Task).unwrap();
+    assert_eq!(count, 11);
+    let task = skill_templates(InstructionModule::Task);
     let body = render(task.body_entry(), task, &data, &original).into_body();
     assert!(body.contains("The coordinator plans and closes work"));
     assert!(!body.contains("claim"));
@@ -223,7 +215,7 @@ fn logical_links_and_metadata_preserve_all_companions_and_current_role_boundarie
 
 #[test]
 fn hub_templates_route_lifecycle_through_one_install_tool_and_explicit_reruns() {
-    let set = skill_templates(Module::Hub).unwrap();
+    let set = skill_templates(InstructionModule::Hub);
     for brand in ["graphit", "orbit"] {
         let data = data(brand);
         let original = request();
@@ -242,7 +234,7 @@ fn hub_templates_route_lifecycle_through_one_install_tool_and_explicit_reruns() 
 
 #[test]
 fn global_knowledge_skill_renders_without_a_docs_root() {
-    let set = skill_templates(Module::Knowledge).unwrap();
+    let set = skill_templates(InstructionModule::Knowledge);
     let mut data = data("graphit");
     data.remove("docs_dir");
     data.insert("publication_scope".into(), "global".into());
@@ -256,28 +248,8 @@ fn global_knowledge_skill_renders_without_a_docs_root() {
 }
 
 #[test]
-fn seven_other_modules_are_explicit_errors_not_empty_skills() {
-    for module in [
-        Module::Daemon,
-        Module::Sync,
-        Module::Embedding,
-        Module::Hooks,
-        Module::Agent,
-        Module::Dream,
-        Module::DaemonUi,
-    ] {
-        let error = skill_templates(module).err().unwrap();
-        assert_eq!(error.module(), module);
-        assert_eq!(
-            error.to_string(),
-            format!("module {} has no compiled skill", module.name())
-        );
-    }
-}
-
-#[test]
 fn required_docs_root_duplicates_and_selected_reference_syntax_fail_closed() {
-    let set = skill_templates(Module::Knowledge).unwrap();
+    let set = skill_templates(InstructionModule::Knowledge);
     let mut data = data("graphit");
     data.remove("docs_dir");
     assert_eq!(
@@ -380,7 +352,7 @@ fn required_docs_root_duplicates_and_selected_reference_syntax_fail_closed() {
 
 #[test]
 fn original_request_and_unicode_limits_protect_real_body_and_reference_outputs() {
-    let set = skill_templates(Module::Knowledge).unwrap();
+    let set = skill_templates(InstructionModule::Knowledge);
     let mut data = data("orbit");
     data.insert("brand_display".into(), "Órbit 🌍".into());
     data.insert("docs_dir".into(), "handbüch🌍".into());
@@ -462,8 +434,8 @@ fn actual_hub_skill_rendering_encodes_only_the_entrypoint_for_the_current_kiro_p
         Instant::now() + Duration::from_secs(30),
     )
     .unwrap();
-    for module in MODULES {
-        let set = skill_templates(module).unwrap();
+    for module in InstructionModule::ALL {
+        let set = skill_templates(module);
         let body = render(set.body_entry(), set, &data, &original).into_body();
         let name = format!("installed-orbit-{}", module.name());
         let input = format!(

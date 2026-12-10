@@ -1,15 +1,30 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { meshEdge, meshGraph, meshImpact, meshSystemDetail } from '@/api/mesh'
-import { meshGraphFixture, meshImpactFixture, meshLargeGraphFixture, meshSystemFixture, SYSTEM } from '@/mocks/fixtures/mesh'
-import { buildElements, byDepth, endpointLabel, groupByKind, hiddenIds, impactHighlight, isIssue, matchSystems, targetText } from './elements'
+import { meshEdge, meshGraph, meshImpact, meshOutage, meshSystemDetail } from '@/api/mesh'
+import { meshGraphFixture, meshImpactFixture, meshLargeGraphFixture, meshOutageFixture, meshSystemFixture, SYSTEM } from '@/mocks/fixtures/mesh'
+import {
+  buildElements,
+  byDepth,
+  byEffect,
+  consumerEvidence,
+  contractsInUse,
+  endpointLabel,
+  groupByKind,
+  hiddenIds,
+  impactHighlight,
+  isIssue,
+  matchSystems,
+  outageHighlight,
+  targetText,
+  viaPath,
+} from './elements'
 
 const RESTRICTED = 'restricted system'
 const graph = (mode: 'default' | 'all' = 'default') => meshGraph.parse(meshGraphFixture(mode))
 
 describe('mesh wire shapes', () => {
   it('parse the mock fixtures (graph, system detail, impact)', () => {
-    expect(graph('all').systems).toHaveLength(10)
+    expect(graph('all').systems).toHaveLength(14)
     const detail = meshSystemDetail.parse(meshSystemFixture(SYSTEM.orders, 'release/1'))
     expect(detail.system.version).toBe('main')
     expect(detail.document.version).toBe('release/1')
@@ -18,6 +33,15 @@ describe('mesh wire shapes', () => {
     expect(impact.origin).toEqual({ system: SYSTEM.billing, version: 'main' })
     expect(impact.systems[0]).toMatchObject({ system: { name: 'orders' }, depth: 1, path: ['e04'] })
     expect(meshGraph.parse(meshLargeGraphFixture(300)).systems).toHaveLength(300)
+  })
+
+  it('default a node to a project and read resources and outside hosts', () => {
+    const { node: _node, ...legacy } = graph().systems[0]!
+    expect(meshGraph.parse({ ...meshGraphFixture('default'), systems: [legacy] }).systems[0]!.node).toBe('project')
+    const db = graph().systems.find((s) => s.id === SYSTEM.ordersDb)!
+    expect(db).toMatchObject({ node: 'resource', name: 'postgres://orders-db', labels: { engine: ['postgres'], owner: [SYSTEM.orders] } })
+    expect(graph().systems.find((s) => s.id === SYSTEM.stripe)?.node).toBe('external')
+    expect(meshImpact.parse({ ...meshImpactFixture(SYSTEM.billing, 'main', 'grpc', 'x', 1), edges: undefined }).edges).toEqual([])
   })
 
   it('give anonymous endpoints an empty version and default omitted item fields', () => {
@@ -45,18 +69,21 @@ describe('mesh wire shapes', () => {
 })
 
 describe('buildElements', () => {
-  it('makes one node per system, a restricted one without a name, and ghosts for targets outside the mesh', () => {
+  it('makes one node per system, resource and outside host, and ghosts only for edges without a provider', () => {
     const elements = buildElements(graph(), RESTRICTED)
-    expect(elements.nodes.filter((n) => !n.ghost)).toHaveLength(10)
-    expect(elements.byKey.get('anon:1')).toMatchObject({ label: RESTRICTED, anonymous: true, version: null })
-    expect(elements.nodes.filter((n) => n.ghost).map((n) => n.label).sort()).toEqual(['api.stripe.com', 'cargo:serde', 'mailer', 'rabbitmq:payments.settled'])
-    expect(elements.links).toHaveLength(20)
-    expect(elements.linkById.get('e12')?.target).toBe('ghost:http:api.stripe.com')
+    expect(elements.nodes.filter((n) => !n.ghost)).toHaveLength(14)
+    expect(elements.byKey.get('anon:1')).toMatchObject({ label: RESTRICTED, anonymous: true, version: null, type: 'project' })
+    expect(elements.byKey.get(SYSTEM.ordersDb)).toMatchObject({ label: 'postgres://orders-db', type: 'resource', engine: 'postgres', ghost: false })
+    expect(elements.byKey.get(SYSTEM.stripe)).toMatchObject({ label: 'api.stripe.com', type: 'external', ghost: false })
+    expect(elements.nodes.filter((n) => n.ghost).map((n) => n.label).sort()).toEqual(['cargo:serde', 'mailer', 'rabbitmq:payments.settled'])
+    expect(elements.links).toHaveLength(24)
+    expect(elements.linkById.get('e12')?.target).toBe(SYSTEM.stripe)
+    expect(elements.linkById.get('e24')?.target).toBe(SYSTEM.ordersDb)
   })
 
   it('keeps one node per system with every version; the edges carry the versions', () => {
     const elements = buildElements(graph('all'), RESTRICTED)
-    expect(elements.nodes.filter((n) => !n.ghost)).toHaveLength(10)
+    expect(elements.nodes.filter((n) => !n.ghost)).toHaveLength(14)
     const release = elements.linkById.get('e21')!
     expect(release.source).toBe(SYSTEM.orders)
     expect(endpointLabel(elements, release.edge.from, RESTRICTED, true)).toBe('orders@release/1')
@@ -64,23 +91,29 @@ describe('buildElements', () => {
     expect(endpointLabel(elements, { system: 'anon:1', version: '' }, RESTRICTED, true)).toBe(RESTRICTED)
   })
 
-  it('hides edges that fail the filters and ghosts left without edges', () => {
+  it('hides edges that fail the filters, and ghosts, resources and outside hosts left without edges', () => {
     const elements = buildElements(graph(), RESTRICTED)
     const hidden = hiddenIds(elements, { kinds: ['http'], statuses: [] })
     expect(hidden.has('e04')).toBe(true)
     expect(hidden.has('e01')).toBe(false)
     expect(hidden.has('ghost:package:cargo:serde')).toBe(true)
-    expect(hidden.has('ghost:http:api.stripe.com')).toBe(false)
+    expect(hidden.has(SYSTEM.stripe)).toBe(false)
+    expect(hidden.has(SYSTEM.ordersDb)).toBe(true)
+    expect(hidden.has(SYSTEM.orders)).toBe(false)
+    expect(hiddenIds(elements, { kinds: ['resource'], statuses: [] }).has(SYSTEM.ordersDb)).toBe(false)
     const drift = hiddenIds(elements, { kinds: [], statuses: ['drift'] })
     expect(elements.links.filter((l) => !drift.has(l.id)).map((l) => l.id)).toEqual(['e05', 'e07'])
   })
 
-  it('finds systems by name, alias and restricted label', () => {
+  it('finds systems by name, alias and restricted label, and resources and hosts by name or engine', () => {
     const g = graph()
     const elements = buildElements(g, RESTRICTED)
     expect(matchSystems(g, elements, 'orders-svc').map((n) => n.label)).toEqual(['orders'])
     expect(matchSystems(g, elements, 'restricted')[0]?.anonymous).toBe(true)
-    expect(matchSystems(g, elements, 'stripe')).toEqual([])
+    expect(matchSystems(g, elements, 'stripe').map((n) => n.key)).toEqual([SYSTEM.stripe])
+    expect(matchSystems(g, elements, 'redis').map((n) => n.key)).toEqual([SYSTEM.gatewayCache])
+    expect(matchSystems(g, elements, 'elasticsearch').map((n) => n.label)).toEqual(['elasticsearch://search-1'])
+    expect(matchSystems(g, elements, 'mailer')).toEqual([])
   })
 })
 
@@ -100,6 +133,64 @@ describe('impact', () => {
       [1, 1],
       [2, 4],
     ])
+  })
+
+  it('gives each direct consumer the evidence of where it uses the interface', () => {
+    const impact = meshImpact.parse(meshImpactFixture(SYSTEM.orders, 'main', 'http', 'GET /orders/{}', 3))
+    expect(impact.edges.map((e) => e.id).sort()).toEqual(['e01', 'e14', 'e15'])
+    expect(consumerEvidence(impact, SYSTEM.gateway).map((ev) => `${ev.path}:${ev.start_line}`)).toEqual(['src/proxy/orders.ts:12', 'src/proxy/orders.ts:40'])
+    expect(consumerEvidence(impact, SYSTEM.analytics)).toEqual([])
+    // No identity: every interface of the kind.
+    const every = meshImpact.parse(meshImpactFixture(SYSTEM.orders, 'main', 'http', '', 1))
+    expect(every.systems.map((s) => s.system.id).sort()).toEqual([SYSTEM.gateway, SYSTEM.anon].sort())
+  })
+
+  it('lists the contracts others use, most used first', () => {
+    const detail = meshSystemDetail.parse(meshSystemFixture(SYSTEM.orders))
+    const contracts = contractsInUse(detail.inbound)
+    expect(contracts.map((c) => [c.kind, c.identity, c.consumers.length])).toEqual([
+      ['http', 'GET /orders/{}', 2],
+      ['topic', 'kafka:orders.created', 2],
+      ['database', 'postgres:orders.orders', 1],
+      ['graphql', 'query.order', 1],
+      ['http', 'GET /health', 1],
+    ])
+  })
+})
+
+describe('outage', () => {
+  it('takes synchronous consumers down and degrades those behind a topic', () => {
+    const outage = meshOutage.parse(meshOutageFixture(SYSTEM.ordersDb, 6))
+    expect(outage.origin).toMatchObject({ id: SYSTEM.ordersDb, node: 'resource' })
+    expect(outage.systems.map((s) => [s.system.name, s.effect, s.depth])).toEqual([
+      // By effect, depth, then id.
+      ['orders', 'down', 1],
+      ['billing', 'down', 1],
+      ['edge-gateway', 'down', 2],
+      [null, 'down', 2],
+      ['analytics', 'down', 3],
+      ['notifications', 'degraded', 2],
+    ])
+    const highlight = outageHighlight(outage)
+    expect(highlight.origin).toBe(SYSTEM.ordersDb)
+    expect(highlight.effects.get(SYSTEM.notifications)).toBe('degraded')
+    expect(highlight.links.get('e24')).toBe('down')
+    expect(highlight.links.get('e08')).toBe('degraded')
+    expect(byEffect(outage.systems).map(([effect, groups]) => [effect, groups.map(([depth, hits]) => [depth, hits.length])])).toEqual([
+      ['down', [[1, 2], [2, 2], [3, 1]]],
+      ['degraded', [[2, 1]]],
+    ])
+    const elements = buildElements(graph(), RESTRICTED)
+    const analytics = outage.systems.find((s) => s.system.name === 'analytics')!
+    expect(viaPath(elements, analytics.path, RESTRICTED)).toBe(`orders → ${RESTRICTED}`)
+  })
+
+  it('follows an outside host, stops at the depth and never follows packages', () => {
+    const stripe = meshOutage.parse(meshOutageFixture(SYSTEM.stripe, 1))
+    expect(stripe.systems.map((s) => s.system.name)).toEqual(['billing'])
+    const money = meshOutage.parse(meshOutageFixture(SYSTEM.money, 6))
+    expect(money.systems).toEqual([])
+    expect(meshOutageFixture('nope', 3)).toBeUndefined()
   })
 })
 

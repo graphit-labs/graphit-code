@@ -1,11 +1,13 @@
-import type { MeshEdge, MeshEvidence, MeshItem, MeshKind, MeshSystem } from '@/api/mesh'
+import type { MeshDeclared, MeshEdge, MeshEvidence, MeshIgnore, MeshItem, MeshKind, MeshSystem } from '@/api/mesh'
 import { PROJECT, at } from './ids'
 
 /*
- * A small service mesh: eight systems the caller can see, one it cannot (`anon:1`), every
- * relation kind and every edge status. `orders` has two versions (main and release/1); with
- * `version=all` the graph adds the edges of release/1 (still one node per system). Shapes follow
- * crates/graphit-mesh/src/model.rs: empty optional fields are omitted, as serde skips them.
+ * A small service mesh: nine systems the caller can see, one it cannot (`anon:1`), three
+ * resources (the orders Postgres server, a Redis local to the gateway, a search cluster), one
+ * host outside the mesh (api.stripe.com), every relation kind and every edge status. `orders`
+ * has two versions (main and release/1); with `version=all` the graph adds the edges of
+ * release/1 (still one node per system). Shapes follow crates/graphit-mesh/src/model.rs: empty
+ * optional fields are omitted, as serde skips them.
  */
 
 export const SYSTEM = {
@@ -19,6 +21,10 @@ export const SYSTEM = {
   analytics: '01JM6A1N2L3Y4T5C6S7D8E9F0G',
   money: '01JM7M1N2Y3L4B5C6D7E8F9G0H',
   anon: 'anon:1',
+  ordersDb: 'resource:postgres://orders-db',
+  gatewayCache: 'resource:redis://local@01JM1G4T3W4Y5Z6A7B8C9D0EFG',
+  search: 'resource:elasticsearch://search-1',
+  stripe: 'external:api.stripe.com',
 } as const
 
 type Sys = { id: string; name: string; versions: string[]; aliases?: string[]; labels?: Record<string, string[]>; commit: string }
@@ -51,6 +57,7 @@ const INTERFACES: Record<string, MeshItem[]> = {
     item('graphql', 'query.order', 'serves', 'schema/orders.graphql', 3, { attributes: { operation: 'query', field: 'order' } }),
     item('topic', 'kafka:orders.created', 'publishes', 'src/events/publish.rs', 19, { attributes: { broker: 'kafka', topic: 'orders.created' } }),
     item('database', 'postgres:orders.orders', 'owns', 'migrations/0001_orders.sql', 1, { attributes: { engine: 'postgres', table: 'orders.orders' }, confidence: 'medium' }),
+    item('resource', 'postgres://orders-db', 'owns', 'deploy/postgres.yaml', 3, { attributes: { engine: 'postgres', host: 'orders-db' } }),
   ],
   [`${SYSTEM.orders}@release/1`]: [
     item('http', 'GET /orders/{}', 'serves', 'src/http/orders.rs', 38, { version: '1.9.4', attributes: { method: 'GET', path: '/orders/{id}' } }),
@@ -115,7 +122,7 @@ const DEFAULT_EDGES = [
   edge({ id: 'e09', kind: 'topic', identity: 'kafka:orders.created', from: end(SYSTEM.analytics), to: end(SYSTEM.orders), status: 'resolved', role: 'subscribes', evidence: [ev('pipelines/orders.py', 11)] }),
   edge({ id: 'e10', kind: 'topic', identity: 'rabbitmq:payments.settled', from: end(SYSTEM.analytics), to: null, status: 'unresolved', role: 'subscribes', evidence: [ev('pipelines/payments.py', 9)], confidence: 'medium' }),
   edge({ id: 'e11', kind: 'database', identity: 'postgres:inventory.stock', from: end(SYSTEM.analytics), to: end(SYSTEM.inventory), status: 'resolved', role: 'reads', evidence: [ev('pipelines/stock.sql', 1, 6)] }),
-  edge({ id: 'e12', kind: 'http', identity: 'POST /v1/charges', from: end(SYSTEM.billing), to: null, status: 'external', target: 'api.stripe.com', evidence: [ev('app/payments/stripe.py', 44)] }),
+  edge({ id: 'e12', kind: 'http', identity: 'POST /v1/charges', from: end(SYSTEM.billing), to: end(SYSTEM.stripe, ''), status: 'external', target: 'api.stripe.com', evidence: [ev('app/payments/stripe.py', 44)] }),
   edge({ id: 'e13', kind: 'http', identity: 'POST /send', from: end(SYSTEM.notifications), to: null, status: 'unresolved', target: 'mailer', origins: ['declared'], evidence: [ev('.graphit/mesh.yaml', 6, 3)], confidence: 'medium' }),
   edge({ id: 'e14', kind: 'graphql', identity: 'query.customer', from: end(SYSTEM.analytics), to: end(SYSTEM.anon), status: 'resolved' }),
   edge({ id: 'e15', kind: 'http', identity: 'GET /orders/{}', from: end(SYSTEM.anon), to: end(SYSTEM.orders), status: 'resolved' }),
@@ -124,6 +131,10 @@ const DEFAULT_EDGES = [
   edge({ id: 'e18', kind: 'http', identity: 'PUT /v1/mesh/projects/{}', from: end(SYSTEM.code, 'simplify'), to: end(SYSTEM.broker), status: 'resolved', evidence: [ev('crates/graphit-app/src/broker_client/mesh.rs', 88)] }),
   edge({ id: 'e19', kind: 'package', identity: 'cargo:serde', from: end(SYSTEM.code, 'simplify'), to: null, status: 'external', role: 'links', version: '1.0.219', evidence: [ev('Cargo.toml', 61, 0)] }),
   edge({ id: 'e20', kind: 'database', identity: 'postgres:orders.orders', from: end(SYSTEM.billing), to: end(SYSTEM.orders), status: 'resolved', role: 'reads', evidence: [ev('app/reports/orders.sql', 3, 4)], confidence: 'medium' }),
+  edge({ id: 'e24', kind: 'resource', identity: 'postgres://orders-db/orders', from: end(SYSTEM.orders), to: end(SYSTEM.ordersDb, ''), status: 'resolved', role: 'uses', evidence: [ev('src/db.rs', 12), ev('config/default.toml', 4, 0)] }),
+  edge({ id: 'e25', kind: 'resource', identity: 'postgres://orders-db/orders', from: end(SYSTEM.billing), to: end(SYSTEM.ordersDb, ''), status: 'resolved', role: 'uses', evidence: [ev('app/settings.py', 31, 0)] }),
+  edge({ id: 'e26', kind: 'resource', identity: 'redis://local', from: end(SYSTEM.gateway), to: end(SYSTEM.gatewayCache, ''), status: 'resolved', role: 'uses', evidence: [ev('src/cache.ts', 6)] }),
+  edge({ id: 'e27', kind: 'resource', identity: 'elasticsearch://search-1/orders', from: end(SYSTEM.analytics), to: end(SYSTEM.search, ''), status: 'resolved', role: 'uses', evidence: [ev('pipelines/search.py', 18)] }),
 ]
 
 /** Edges that exist only when every version is shown (`orders@release/1` as a consumer and provider). */
@@ -141,6 +152,7 @@ function node(sys: Sys): MeshSystem {
   const v = sys.versions[0]!
   return {
     id: sys.id,
+    node: 'project',
     name: sys.name,
     anonymous: false,
     version: v,
@@ -153,17 +165,40 @@ function node(sys: Sys): MeshSystem {
   }
 }
 
-const ANON: MeshSystem = { id: SYSTEM.anon, name: null, anonymous: true, version: null, versions: [], aliases: [], labels: {}, interfaces: 0, dependencies: 0 }
+const ANON: MeshSystem = { id: SYSTEM.anon, node: 'project', name: null, anonymous: true, version: null, versions: [], aliases: [], labels: {}, interfaces: 0, dependencies: 0 }
+
+/** Resources and outside hosts: named after their identity, without versions or a document. */
+const synthetic = (id: string, node: 'resource' | 'external', name: string, labels: Record<string, string[]> = {}): MeshSystem => ({
+  id,
+  node,
+  name,
+  anonymous: false,
+  version: null,
+  versions: [],
+  aliases: [],
+  labels,
+  interfaces: 0,
+  dependencies: 0,
+})
+
+const PROVIDED: MeshSystem[] = [
+  synthetic(SYSTEM.ordersDb, 'resource', 'postgres://orders-db', { engine: ['postgres'], owner: [SYSTEM.orders] }),
+  synthetic(SYSTEM.gatewayCache, 'resource', 'redis://local', { engine: ['redis'], local_to: [SYSTEM.gateway] }),
+  synthetic(SYSTEM.search, 'resource', 'elasticsearch://search-1', { engine: ['elasticsearch'] }),
+  synthetic(SYSTEM.stripe, 'external', 'api.stripe.com'),
+]
 
 const nodeOf = (id: string): MeshSystem => {
   const sys = SYSTEMS.find((s) => s.id === id)
-  return sys ? node(sys) : ANON
+  return sys ? node(sys) : (PROVIDED.find((p) => p.id === id) ?? ANON)
 }
 
+export type MeshScopeName = 'local' | 'broker'
+
 /** One node per system in both modes; `all` adds the edges of non-default versions. */
-export function meshGraphFixture(version: 'default' | 'all', kind?: string) {
+export function meshGraphFixture(version: 'default' | 'all', kind?: string, scope: MeshScopeName = 'local') {
   const edges = (version === 'all' ? allEdges() : DEFAULT_EDGES).filter((e) => !kind || e.kind === kind).map(strip)
-  return { format: 'graphit.mesh.graph/v1', scope: 'local', systems: [...SYSTEMS.map(node), ANON], edges }
+  return { format: 'graphit.mesh.graph/v1', scope, systems: [...SYSTEMS.map(node), ANON, ...PROVIDED], edges }
 }
 
 /** One system at a version (its default when omitted), or undefined. */
@@ -208,8 +243,8 @@ export function meshSystemFixture(project: string, version?: string | null) {
   }
 }
 
-type ImpactSource = { edges: MeshEdge[]; node: (system: string) => MeshSystem }
-const smallMesh: ImpactSource = { edges: allEdges().map(strip), node: nodeOf }
+type ImpactSource = { edges: MeshEdge[]; node: (system: string) => MeshSystem; has: (system: string) => boolean }
+const smallMesh: ImpactSource = { edges: allEdges().map(strip), node: nodeOf, has: (id) => id === SYSTEM.anon || SYSTEMS.some((s) => s.id === id) || PROVIDED.some((p) => p.id === id) }
 
 /**
  * Systems reached from an interface through consumer edges, nearest first, one entry per system.
@@ -224,7 +259,7 @@ export function meshImpactFixture(project: string, version: string, kind: MeshKi
     for (const at of frontier) {
       // The first step follows the interface at its version; later steps any consumer edge.
       const consumers = mesh.edges.filter(
-        (e) => e.to?.system === at.system && e.status !== 'drift' && (d > 1 || (e.to.version === at.version && e.kind === kind && e.identity === identity)),
+        (e) => e.to?.system === at.system && e.status !== 'drift' && e.status !== 'external' && (d > 1 || (e.to.version === at.version && e.kind === kind && (!identity || e.identity === identity))),
       )
       for (const e of consumers) {
         if (seen.has(e.from.system)) continue
@@ -236,7 +271,58 @@ export function meshImpactFixture(project: string, version: string, kind: MeshKi
     }
     frontier = next
   }
-  return { format: 'graphit.mesh.impact/v1', scope: 'local', origin: { system: project, version }, kind, identity, systems: hits }
+  const onPath = new Set(hits.flatMap((hit) => hit.path))
+  const edges = mesh.edges.filter((e) => onPath.has(e.id))
+  return { format: 'graphit.mesh.impact/v1', scope: 'local', origin: { system: project, version }, kind, identity, systems: hits, edges }
+}
+
+/** Kinds an outage travels along, and how: synchronous ones take the consumer down, topics degrade it. */
+const CARRIES: Record<MeshKind, 'down' | 'degraded' | null> = {
+  http: 'down',
+  grpc: 'down',
+  graphql: 'down',
+  database: 'down',
+  resource: 'down',
+  topic: 'degraded',
+  package: null,
+}
+
+/**
+ * Systems affected if `system` goes down, as crates/graphit-mesh/src/analysis.rs computes them:
+ * a breadth-first walk against the edges, once through synchronous edges only (`down`) and once
+ * through any carrying edge (else `degraded`). Unresolved edges and packages carry nothing.
+ */
+export function meshOutageFixture(system: string, depth: number, mesh: ImpactSource = smallMesh) {
+  if (!mesh.has(system)) return undefined
+  const live = mesh.edges.filter((e) => e.status !== 'unresolved')
+  const pointsTo = (e: MeshEdge, id: string) => e.to?.system === id || e.candidates.some((c) => c.system === id)
+  const walk = (follow: (e: MeshEdge) => boolean) => {
+    const reached = new Map<string, { depth: number; path: string[] }>()
+    let frontier: Array<{ id: string; path: string[] }> = [{ id: system, path: [] }]
+    for (let d = 1; d <= depth && frontier.length; d++) {
+      const next: typeof frontier = []
+      for (const at of frontier) {
+        for (const e of live) {
+          if (!pointsTo(e, at.id) || !follow(e) || e.from.system === system || reached.has(e.from.system)) continue
+          const path = [...at.path, e.id]
+          reached.set(e.from.system, { depth: d, path })
+          next.push({ id: e.from.system, path })
+        }
+      }
+      frontier = next
+    }
+    return reached
+  }
+  const down = walk((e) => CARRIES[e.kind] === 'down')
+  const any = walk((e) => CARRIES[e.kind] !== null)
+  const systems = [...any.entries()]
+    .map(([id, reach]) => {
+      const hard = down.get(id)
+      return { system: mesh.node(id), effect: hard ? ('down' as const) : ('degraded' as const), ...(hard ?? reach) }
+    })
+    .sort((a, b) => (a.effect === b.effect ? 0 : a.effect === 'down' ? -1 : 1) || a.depth - b.depth || a.system.id.localeCompare(b.system.id))
+  const onPath = new Set(systems.flatMap((hit) => hit.path))
+  return { format: 'graphit.mesh.outage/v1', scope: 'local', origin: mesh.node(system), systems, edges: mesh.edges.filter((e) => onPath.has(e.id)) }
 }
 
 /**
@@ -251,6 +337,7 @@ export function meshLargeGraphFixture(size = 2500) {
   const id = (i: number) => (i % 97 === 13 ? `anon:${i}` : plain(i))
   const systems: MeshSystem[] = Array.from({ length: size }, (_, i) => ({
     id: i % 97 === 13 ? `anon:${i}` : id(i),
+    node: 'project' as const,
     name: i % 97 === 13 ? null : `svc-${i}`,
     anonymous: i % 97 === 13,
     version: i % 97 === 13 ? null : 'main',
@@ -290,7 +377,7 @@ const MESH_KIND_ORDER: MeshKind[] = ['http', 'grpc', 'graphql', 'topic', 'packag
 export function meshLargeImpactSource(): ImpactSource {
   const graph = meshLargeGraphFixture()
   const nodes = new Map(graph.systems.map((s) => [s.id, s]))
-  return { edges: graph.edges, node: (system) => nodes.get(system) ?? ANON }
+  return { edges: graph.edges, node: (system) => nodes.get(system) ?? ANON, has: (system) => nodes.has(system) }
 }
 
 /** A system document derived from the large graph's edges. */
@@ -318,5 +405,35 @@ export function meshLargeSystemFixture(project: string) {
     },
     inbound,
     outbound,
+  }
+}
+
+/** A project version's `.graphit/mesh.yaml`, keyed by `<id>@<version>`. */
+export type MeshDeclarationsSeed = Record<string, { name: string; aliases: string[]; provides: MeshDeclared[]; consumes: MeshDeclared[]; ignore: MeshIgnore[] }>
+
+/** The declarations the mock daemon starts with; save and delete change a copy. */
+export function meshDeclarationsSeed(): MeshDeclarationsSeed {
+  return {
+    [`${SYSTEM.orders}@main`]: {
+      name: 'orders',
+      aliases: ['orders-svc', 'orders.internal'],
+      provides: [{ kind: 'topic', identity: 'kafka:orders.created', origin: 'declared', evidence: [], note: 'published by the outbox relay, not by this code' }],
+      consumes: [],
+      ignore: [{ kind: 'database', identity: 'sql:tmp_*' }],
+    },
+    [`${SYSTEM.notifications}@main`]: {
+      name: 'notifications',
+      aliases: [],
+      provides: [],
+      consumes: [{ kind: 'http', identity: 'POST /send', target: { project: 'mailer' }, origin: 'declared', evidence: [{ path: 'src/mail/client.kt', line: 22 }], note: 'mailer base URL comes from MAILER_URL' }],
+      ignore: [],
+    },
+    [`${SYSTEM.code}@simplify`]: {
+      name: 'graphit-code',
+      aliases: [],
+      provides: [{ kind: 'http', identity: 'GET /api/mesh', origin: 'declared', evidence: [], note: 'Declared in .graphit/mesh.yaml' }],
+      consumes: [{ kind: 'http', identity: 'GET /v1/mesh', target: { project: 'graphit-broker' }, origin: 'agent', evidence: [{ path: 'crates/graphit-app/src/broker_client/mesh.rs', line: 54 }] }],
+      ignore: [],
+    },
   }
 }

@@ -13,7 +13,8 @@ use graphit_records::{
     },
 };
 use graphit_runtime::{
-    EncodedOutput, HookEvent, OutputContext, OutputError, OutputLimits, OutputMessage, encode,
+    EncodedOutput, HookEvent, InstructionModule, OutputContext, OutputError, OutputLimits,
+    OutputMessage, encode,
     instructions::{
         InstructionError, InstructionLimit, InstructionLimits, InstructionValue,
         InstructionVariable, render_instruction,
@@ -429,16 +430,9 @@ pub(crate) async fn render_captured_hook(
     let corpus = encode_memories(original.snapshot(), &memories, &input)?;
     let user_corpus = encode_memories(original.snapshot(), user_memories, &input)?;
     let mut mandates = Vec::new();
-    for module in [
-        Module::Task,
-        Module::Memory,
-        Module::Ast,
-        Module::Hub,
-        Module::Knowledge,
-    ] {
-        if input.modules.enabled(module) {
-            // The closed list above consists solely of supported compiled mandates.
-            let set = module_mandate(module, input.audience).expect("supported policy module");
+    for module in InstructionModule::ALL {
+        if input.modules.enabled(module.gate()) {
+            let set = module_mandate(module, input.audience);
             let body = render(set, input.variables, &input, original, sources)?;
             let tag = set.module_tag().expect("module mandate tag");
             mandates.push(format!("<{tag}>{body}</{tag}>"));

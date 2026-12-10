@@ -5,7 +5,7 @@ use crate::{
         CapturedInstruction, InstructionError, InstructionLimits, InstructionOrigin,
         InstructionValue, InstructionVariable, render_instruction,
     },
-    policy_instructions::{PROFILE_MODULES, append_delegate_mandates},
+    policy_instructions::append_delegate_mandates,
 };
 use graphit_core::{brand::Brand, file_io::SnapshotContext};
 use std::{
@@ -164,14 +164,12 @@ pub fn render_role(
         render_instruction(templates.entry(), candidates, &variables, limits, original)?;
     let origin = instruction.origin();
     let mut selected = Vec::new();
-    for (index, name) in role.modules().iter().enumerate() {
-        let module = PROFILE_MODULES
-            .into_iter()
-            .find(|module| module.name() == *name)
-            .expect("managed role module");
+    for (index, &module) in role.modules().iter().enumerate() {
         let skill = match aliases.skills.get(index) {
             Some(alias) => (*alias).to_owned(),
-            None => brand.skill_name(name).map_err(InstructionError::Request)?,
+            None => brand
+                .skill_name(module.name())
+                .map_err(InstructionError::Request)?,
         };
         selected.push((module, skill));
     }

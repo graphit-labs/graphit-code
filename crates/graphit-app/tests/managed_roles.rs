@@ -254,7 +254,7 @@ async fn compiled_install_sync_three_roles_and_captured_raw_precedence() {
     let skills = outcome(&f.executable(&["skills", "sync"]).await);
     assert!(skills.failure.is_none());
     assert!(skills.roles.is_empty());
-    assert_eq!(skills.skills.len(), 5);
+    assert_eq!(skills.skills.len(), 6);
     assert_eq!(fs::read_to_string(f.agent("scout")).unwrap(), bytes);
     fs::write(&project, "{{ missing_effective_name }}").unwrap();
     let rejected = f.executable(&["roles", "install", "--role", "scout"]).await;

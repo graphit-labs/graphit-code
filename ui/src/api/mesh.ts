@@ -1,16 +1,18 @@
-import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
-import { get } from './client'
+import { get, post } from './client'
 
 /*
  * Service mesh: how the systems (Graphit projects) depend on each other, per version.
  * Shapes follow the wire contract in docs/architecture/service_mesh.md ("Wire contract"):
  * `graphit.mesh/v1` documents, the `graphit.mesh.graph/v1` graph, the `graphit.mesh.system/v1`
- * system detail and `graphit.mesh.impact/v1`. As elsewhere in the UI, objects are loose: extra
+ * system detail, `graphit.mesh.impact/v1`, `graphit.mesh.outage/v1` and the local-only
+ * `graphit.mesh.declarations/v1` (the `.graphit/mesh.yaml` of a project). As elsewhere in the UI, objects are loose: extra
  * fields are tolerated, missing required ones fail.
  */
 
-export const MESH_KINDS = ['http', 'grpc', 'graphql', 'topic', 'package', 'database'] as const
+/** `resource`: infrastructure a system connects to (database server, cache, broker…), `engine://host[/name]`. */
+export const MESH_KINDS = ['http', 'grpc', 'graphql', 'topic', 'package', 'database', 'resource'] as const
 export const meshKind = z.enum(MESH_KINDS)
 export type MeshKind = z.infer<typeof meshKind>
 
@@ -35,7 +37,8 @@ export type MeshEvidence = z.infer<typeof meshEvidence>
 const origin = z.enum(['extracted', 'declared', 'agent'])
 export type MeshOrigin = z.infer<typeof origin>
 
-export const MESH_ROLES = ['serves', 'publishes', 'owns', 'exports', 'calls', 'subscribes', 'links', 'reads', 'writes'] as const
+export const MESH_ROLES = ['serves', 'publishes', 'owns', 'exports', 'calls', 'subscribes', 'links', 'reads', 'writes', 'uses'] as const
+export type MeshRole = (typeof MESH_ROLES)[number]
 
 /** An interface (provided) or a dependency (consumed) of one project version. Empty fields are omitted. */
 export const meshItem = z.object({
@@ -58,11 +61,23 @@ export const meshEndpoint = z.object({ system: z.string(), version: z.string() }
 export type MeshEndpoint = z.infer<typeof meshEndpoint>
 
 /**
+ * What a graph node stands for: a Graphit project, a resource systems connect to
+ * (`resource:<engine>://<host>`, or `resource:<identity>@<project>` when local to one system) or a
+ * host outside the mesh (`external:<host>`). Only projects have a document.
+ */
+export const MESH_NODE_TYPES = ['project', 'resource', 'external'] as const
+export const meshNodeType = z.enum(MESH_NODE_TYPES)
+export type MeshNodeType = z.infer<typeof meshNodeType>
+
+/**
  * One node per system, also with `version=all`: `version` is its default version and
  * `versions` every stored one. An anonymous system (`anon:<n>`) has no name, version or aliases.
+ * Resource and external nodes are named after their identity or host; their `labels` may hold
+ * `engine`, `owner` (project ids) and `local_to` (a project id).
  */
 export const meshSystem = z.object({
   id: z.string(),
+  node: meshNodeType.default('project'),
   name: z.string().nullable(),
   anonymous: z.boolean(),
   version: z.string().nullable(),
@@ -80,7 +95,7 @@ export const meshEdge = z.object({
   kind: meshKind,
   identity: z.string(),
   from: meshEndpoint,
-  /** Null for `unresolved` and `external` edges. */
+  /** Null for `unresolved` edges and external packages; an external host is an `external:` node. */
   to: meshEndpoint.nullable(),
   status: edgeStatus,
   origins: z.array(origin).default([]),
@@ -144,13 +159,79 @@ export const meshImpact = z.object({
   kind: meshKind,
   identity: z.string(),
   systems: z.array(meshImpactHit),
+  /** Every edge on a path, with the consumer's evidence: where each consumer uses the contract. */
+  edges: z.array(meshEdge).default([]),
 })
 export type MeshImpact = z.infer<typeof meshImpact>
+
+export const OUTAGE_EFFECTS = ['down', 'degraded'] as const
+export type OutageEffect = (typeof OUTAGE_EFFECTS)[number]
+
+export const meshOutageHit = z.object({
+  system: meshSystem,
+  /** `down`: reached only through synchronous dependencies; `degraded`: a topic on every path. */
+  effect: z.enum(OUTAGE_EFFECTS),
+  depth: z.number().int().min(1),
+  /** Edge ids from the failed node to this system, nearest first. */
+  path: z.array(z.string()),
+})
+export type MeshOutageHit = z.infer<typeof meshOutageHit>
+
+/** Systems affected, directly or through others, when one node becomes unavailable. Packages never carry it. */
+export const meshOutage = z.object({
+  format: z.literal('graphit.mesh.outage/v1'),
+  scope: meshScope,
+  origin: meshSystem,
+  systems: z.array(meshOutageHit),
+  edges: z.array(meshEdge).default([]),
+})
+export type MeshOutage = z.infer<typeof meshOutage>
+
+/** Where a declaration says a dependency is used; `line` and `end_line` are optional. */
+export const meshDeclaredEvidence = z.object({ path: z.string(), line: z.number().int().optional(), end_line: z.number().int().optional() })
+
+/** One `provides` or `consumes` entry of `.graphit/mesh.yaml`. An absent origin means `declared`. */
+export const meshDeclared = z.object({
+  kind: meshKind,
+  identity: z.string(),
+  role: z.enum(MESH_ROLES).optional(),
+  version: z.string().optional(),
+  attributes: z.record(z.string(), z.string()).optional(),
+  target: z.object({ project: z.string(), version: z.string().optional() }).optional(),
+  origin: z.enum(['declared', 'agent']).default('declared'),
+  evidence: z.array(meshDeclaredEvidence).default([]),
+  note: z.string().optional(),
+})
+export type MeshDeclared = z.infer<typeof meshDeclared>
+
+export const meshIgnore = z.object({ kind: meshKind, identity: z.string() })
+export type MeshIgnore = z.infer<typeof meshIgnore>
+
+/** A project's `.graphit/mesh.yaml` at a version (local scope only). */
+export const meshDeclarations = z.object({
+  format: z.literal('graphit.mesh.declarations/v1'),
+  system: z.object({ id: z.string(), name: z.string() }),
+  version: z.string(),
+  file: z.string(),
+  declarations: z.object({
+    aliases: z.array(z.string()).default([]),
+    provides: z.array(meshDeclared).default([]),
+    consumes: z.array(meshDeclared).default([]),
+    ignore: z.array(meshIgnore).default([]),
+  }),
+})
+export type MeshDeclarations = z.infer<typeof meshDeclarations>
+
+export const DECLARATION_SIDES = ['provides', 'consumes', 'ignore', 'alias'] as const
+export type DeclarationSide = (typeof DECLARATION_SIDES)[number]
 
 // ── Queries ──────────────────────────────────────────────────────────────────
 
 /** How far the impact of an interface is followed through consumer edges. */
 export const IMPACT_DEPTH = 3
+/** How far an outage is followed by default, and the deepest the page offers. */
+export const OUTAGE_DEPTH = 6
+export const OUTAGE_MAX_DEPTH = 8
 
 function search(params: Record<string, string | number | undefined | null>): string {
   const query = new URLSearchParams()
@@ -192,4 +273,72 @@ export function useMeshImpact(request: ImpactRequest | undefined) {
     enabled: !!request,
     staleTime: 30_000,
   })
+}
+
+export type OutageRequest = { project: string; depth?: number }
+
+/** What is affected if a node (project, resource or outside host) goes down. */
+export function useMeshOutage(request: OutageRequest | undefined) {
+  const depth = request?.depth ?? OUTAGE_DEPTH
+  return useQuery({
+    queryKey: ['mesh', 'outage', request ? { project: request.project, depth } : null],
+    queryFn: ({ signal }) => get(`/api/mesh/outage${search({ project: request!.project, depth })}`, meshOutage, signal),
+    enabled: !!request,
+    staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** A project's declarations at a version. Local scope only: pass no project otherwise. */
+export function useMeshDeclarations(project: string | undefined, version: string | undefined) {
+  return useQuery({
+    queryKey: ['mesh', 'declarations', { project, version: version ?? null }],
+    queryFn: ({ signal }) => get(`/api/mesh/declarations${search({ project, version })}`, meshDeclarations, signal),
+    enabled: !!project,
+    staleTime: 30_000,
+  })
+}
+
+export type MeshEvidenceInput = { path: string; line?: number; end_line?: number }
+
+/** What `POST /api/mesh/save` writes into `.graphit/mesh.yaml`; `kind` is required except for an alias. */
+export type MeshSaveInput = {
+  side: DeclarationSide
+  kind?: MeshKind
+  identity: string
+  role?: MeshRole
+  version?: string
+  attributes?: Record<string, string>
+  /** A project id or name. */
+  target?: string
+  target_version?: string
+  evidence?: MeshEvidenceInput[]
+  note?: string
+}
+
+export type MeshDeleteInput = { side: DeclarationSide; kind?: MeshKind; identity: string; target?: string }
+
+/** The project version whose `.graphit/mesh.yaml` changes. */
+export type MeshWriteSelection = { project: string; version: string }
+
+const meshWritten = z.object({ file: z.string().optional(), system: z.unknown().optional(), version: z.string().optional(), digest: z.string().optional() })
+
+function writeBody(selection: MeshWriteSelection, input: object) {
+  return { selection: { project_id: selection.project, project_version: selection.version }, input }
+}
+
+/** Saves or deletes a declaration; every mesh read is refreshed afterwards. */
+export function useMeshWrite() {
+  const client = useQueryClient()
+  const invalidate = () => client.invalidateQueries({ queryKey: ['mesh'] })
+  return {
+    save: useMutation({
+      mutationFn: ({ selection, input }: { selection: MeshWriteSelection; input: MeshSaveInput }) => post('/api/mesh/save', writeBody(selection, input), meshWritten),
+      onSuccess: invalidate,
+    }),
+    remove: useMutation({
+      mutationFn: ({ selection, input }: { selection: MeshWriteSelection; input: MeshDeleteInput }) => post('/api/mesh/delete', writeBody(selection, input), meshWritten),
+      onSuccess: invalidate,
+    }),
+  }
 }

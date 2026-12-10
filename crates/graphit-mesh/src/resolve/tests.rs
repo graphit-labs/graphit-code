@@ -91,7 +91,7 @@ fn resolution_statuses() {
     );
     assert_eq!(
         status_of(&graph, "GET /v1/charges"),
-        (EdgeStatus::External, None)
+        (EdgeStatus::External, Some("external:api.stripe.com".into()))
     );
     assert_eq!(
         status_of(&graph, "npm:left-pad"),
@@ -101,7 +101,17 @@ fn resolution_statuses() {
         status_of(&graph, "kafka:nobody"),
         (EdgeStatus::Unresolved, None)
     );
-    assert_eq!(status_of(&graph, "GET /x"), (EdgeStatus::External, None));
+    assert_eq!(
+        status_of(&graph, "GET /x"),
+        (EdgeStatus::External, Some("external:nowhere".into()))
+    );
+    let stripe = graph
+        .systems
+        .iter()
+        .find(|s| s.id == "external:api.stripe.com")
+        .unwrap();
+    assert_eq!(stripe.node, NodeType::External);
+    assert_eq!(stripe.name.as_deref(), Some("api.stripe.com"));
     assert!(
         !graph.edges.iter().any(|e| e.identity == "sql:audit"),
         "unknown table"
@@ -110,7 +120,8 @@ fn resolution_statuses() {
         !graph.edges.iter().any(|e| e.identity == "GET /orders/{}"),
         "self call"
     );
-    assert_eq!(graph.systems.len(), 4);
+    // Four projects and the two outside hosts.
+    assert_eq!(graph.systems.len(), 6);
 }
 
 #[test]
@@ -256,5 +267,135 @@ fn anonymise_hides_unreadable_systems() {
             .iter()
             .filter(|e| e.from.system.starts_with("anon:"))
             .all(|e| e.evidence.is_empty())
+    );
+}
+
+#[test]
+fn resources_are_shared_nodes_unless_local_and_record_their_owners() {
+    let uses = |identity: &str| Item::new(Kind::Resource, identity, Role::Uses);
+    let orders = doc(
+        "id-orders",
+        "main",
+        vec![Item::new(
+            Kind::Resource,
+            "postgres://orders-db",
+            Role::Owns,
+        )],
+        vec![uses("postgres://orders-db/orders"), uses("redis://local")],
+    );
+    let reports = doc(
+        "id-reports",
+        "main",
+        vec![],
+        vec![uses("postgres://orders-db/orders"), uses("redis://local")],
+    );
+    let docs = [orders, reports];
+    let graph = Corpus::new(&docs).graph(Scope::Local, Versions::Default);
+    let to = |from: &str, identity: &str| {
+        graph
+            .edges
+            .iter()
+            .find(|e| e.from.system == from && e.identity == identity)
+            .and_then(|e| e.to.clone())
+            .map(|t| t.system)
+    };
+    // The owner uses its own database too: resources are never provided to oneself.
+    assert_eq!(
+        to("id-orders", "postgres://orders-db/orders").as_deref(),
+        Some("resource:postgres://orders-db")
+    );
+    assert_eq!(
+        to("id-reports", "postgres://orders-db/orders"),
+        to("id-orders", "postgres://orders-db/orders")
+    );
+    assert_eq!(
+        to("id-reports", "redis://local").as_deref(),
+        Some("resource:redis://local@id-reports")
+    );
+    let db = graph
+        .systems
+        .iter()
+        .find(|s| s.id == "resource:postgres://orders-db")
+        .unwrap();
+    assert_eq!(db.node, NodeType::Resource);
+    assert_eq!(db.labels["engine"], ["postgres"]);
+    assert_eq!(db.labels["owner"], ["id-orders"]);
+    let cache = graph
+        .systems
+        .iter()
+        .find(|s| s.id == "resource:redis://local@id-orders")
+        .unwrap();
+    assert_eq!(cache.labels["local_to"], ["id-orders"]);
+
+    // Hiding the owner keeps the database (reports reaches it) without naming its owner.
+    let mut ownerless = graph.clone();
+    anonymise(&mut ownerless, |id| id != "id-orders");
+    let db = ownerless
+        .systems
+        .iter()
+        .find(|s| s.id == "resource:postgres://orders-db")
+        .unwrap();
+    assert!(!db.labels.contains_key("owner"));
+
+    // Hiding reports keeps the shared database (orders reaches it) but drops reports' cache.
+    let mut hidden = graph.clone();
+    anonymise(&mut hidden, |id| id != "id-reports");
+    assert!(
+        hidden
+            .systems
+            .iter()
+            .any(|s| s.id == "resource:postgres://orders-db")
+    );
+    assert!(
+        !hidden
+            .systems
+            .iter()
+            .any(|s| s.id == "resource:redis://local@id-reports")
+    );
+    assert!(hidden.edges.iter().all(|e| {
+        e.to.as_ref()
+            .is_none_or(|t| t.system != "resource:redis://local@id-reports")
+    }));
+}
+
+#[test]
+fn resource_urls_normalise() {
+    use crate::identity::resource_url as url;
+    assert_eq!(
+        url("postgresql://u:p@Orders-DB:5432/orders?ssl=1").as_deref(),
+        Some("postgres://orders-db/orders")
+    );
+    assert_eq!(
+        url("jdbc:postgresql://db.internal/app").as_deref(),
+        Some("postgres://db.internal/app")
+    );
+    assert_eq!(
+        url("jdbc:sqlserver://sql1:1433;databaseName=Sales").as_deref(),
+        Some("sqlserver://sql1/sales")
+    );
+    assert_eq!(
+        url("mongodb+srv://u:p@a.mongo.net,b.mongo.net/app").as_deref(),
+        Some("mongodb://a.mongo.net/app")
+    );
+    assert_eq!(
+        url("redis://localhost:6379/0").as_deref(),
+        Some("redis://local")
+    );
+    assert_eq!(
+        url("postgres://${DB_HOST}:5432/orders").as_deref(),
+        Some("postgres://local/orders")
+    );
+    assert_eq!(
+        url("s3://my-bucket/some/key.json").as_deref(),
+        Some("s3://my-bucket")
+    );
+    assert_eq!(
+        url("amqps://mq.example.com").as_deref(),
+        Some("rabbitmq://mq.example.com")
+    );
+    assert_eq!(url("https://example.com"), None);
+    assert_eq!(
+        crate::declaration::normalise_identity(Kind::Resource, "postgres orders-db/orders"),
+        "postgres://orders-db/orders"
     );
 }

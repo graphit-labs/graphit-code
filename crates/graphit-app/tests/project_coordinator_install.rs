@@ -632,7 +632,14 @@ async fn coordinator_compiled_cli_publishes_root_mcp_and_delivers_current_projec
             assert!(published.profile.is_none());
             let agents = fs::read_to_string(selected_root.join("AGENTS.md"))?;
             assert!(agents.contains("Use the connected MCP tools for every Graphit operation"));
-            for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
+            for tag in [
+                "task_rule",
+                "mem_rule",
+                "ast_rule",
+                "hub_rule",
+                "doc_rule",
+                "mesh_rule",
+            ] {
                 assert!(
                     agents.contains(&format!("<{tag}>")),
                     "{engine:?}: missing {tag}"

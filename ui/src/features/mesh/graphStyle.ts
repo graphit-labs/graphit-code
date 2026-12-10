@@ -6,7 +6,7 @@ import { MESH_KINDS } from '@/api/mesh'
  * (src/styles/index.css) whenever the light or dark theme is applied.
  */
 
-const TOKENS = ['surface', 'surface-2', 'bg', 'border-strong', 'fg', 'fg-muted', 'fg-subtle', 'accent', 'warning', 'warning-soft', 'accent-soft', 'font-sans'] as const
+const TOKENS = ['surface', 'surface-2', 'bg', 'border-strong', 'fg', 'fg-muted', 'fg-subtle', 'accent', 'warning', 'warning-soft', 'danger', 'danger-soft', 'accent-soft', 'font-sans'] as const
 type Token = (typeof TOKENS)[number] | `mesh-${(typeof MESH_KINDS)[number]}`
 export type Palette = Record<Token, string>
 
@@ -22,6 +22,8 @@ export function readPalette(root: Element = document.documentElement): Palette {
 }
 
 export const NODE_HEIGHT = 34
+/** Resources are drawn as a drum, a little taller than a system. */
+export const nodeHeight = (type: string) => (type === 'resource' ? NODE_HEIGHT + 6 : NODE_HEIGHT)
 /** A node's width follows its label (Cytoscape cannot size a node to text by itself). */
 export const nodeWidth = (label: string) => Math.min(240, Math.max(72, 20 + label.length * 7.2))
 
@@ -67,6 +69,30 @@ export function graphStyle(p: Palette, large: boolean): StylesheetJson {
       },
     },
     {
+      // A resource (database server, cache, broker…): a drum, outlined in the resource colour.
+      selector: 'node[type = "resource"]',
+      style: {
+        shape: 'barrel',
+        height: nodeHeight('resource'),
+        'border-width': 2,
+        'border-color': p['mesh-resource'],
+        'font-family': 'monospace',
+        'font-size': 11,
+      },
+    },
+    {
+      // A host outside the mesh: muted, with a dashed outline.
+      selector: 'node[type = "external"]',
+      style: {
+        'background-color': p['surface-2'],
+        'border-style': 'dashed',
+        'border-color': p['fg-subtle'],
+        color: p['fg-muted'],
+        'font-family': 'monospace',
+        'font-size': 11,
+      },
+    },
+    {
       selector: 'edge',
       style: {
         width: 1.6,
@@ -90,6 +116,11 @@ export function graphStyle(p: Palette, large: boolean): StylesheetJson {
     { selector: 'edge[status = "drift"]', style: { 'line-color': p.warning, 'target-arrow-color': p.warning, width: 2.6 } },
     { selector: '.hidden', style: { display: 'none' } },
     { selector: '.faded', style: { opacity: 0.18 } },
+    { selector: 'node.outage-origin', style: { 'border-color': p.danger, 'border-width': 4, 'background-color': p['danger-soft'], 'font-weight': 700 } },
+    { selector: 'node.outage-down', style: { 'border-color': p.danger, 'border-width': 3, 'background-color': p['danger-soft'] } },
+    { selector: 'node.outage-degraded', style: { 'border-color': p.warning, 'border-width': 3, 'border-style': 'dashed', 'background-color': p['warning-soft'] } },
+    { selector: 'edge.outage-down', style: { 'line-color': p.danger, 'target-arrow-color': p.danger, width: 3.2, opacity: 1, 'z-index': 9 } },
+    { selector: 'edge.outage-degraded', style: { 'line-color': p.warning, 'target-arrow-color': p.warning, width: 3, opacity: 1, 'line-style': 'dashed', 'z-index': 8 } },
     { selector: 'node.selected', style: { 'border-color': p.accent, 'border-width': 3, 'background-color': p['accent-soft'] } },
     {
       selector: 'edge.selected',

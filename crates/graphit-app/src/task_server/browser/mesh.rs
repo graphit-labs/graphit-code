@@ -91,14 +91,7 @@ impl TaskServer {
                 }
                 .map_err(fail)?;
                 let document = refresh(paths, &current)?.document;
-                value["file"] = json!(
-                    current
-                        .declarations
-                        .strip_prefix(paths.root())
-                        .unwrap_or(&current.declarations)
-                        .to_string_lossy()
-                        .replace('\\', "/")
-                );
+                value["file"] = json!(relative_file(paths, &current));
                 value["system"] = json!(document.project);
                 value["version"] = json!(document.version);
                 value["digest"] = json!(document.digest);
@@ -150,11 +143,25 @@ impl TaskServer {
                         documents.extend(stored);
                     }
                 }
-                mesh_local::read(input, &current, &documents).map_err(fail)
+                let mut value = mesh_local::read(input, &current, &documents).map_err(fail)?;
+                if value["format"] == json!("graphit.mesh.declarations/v1") {
+                    value["file"] = json!(relative_file(paths, &current));
+                }
+                Ok(value)
             }
             _ => Err(fail("unknown_operation")),
         }
     }
+}
+
+/// The declarations file, relative to the checkout and written with `/`.
+fn relative_file(paths: &ProjectPaths, system: &LocalSystem) -> String {
+    system
+        .declarations
+        .strip_prefix(paths.root())
+        .unwrap_or(&system.declarations)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 impl TaskServer {
@@ -210,11 +217,12 @@ impl TaskServer {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             let system = || input.system.clone().ok_or_else(|| fail("system_required"));
             let path = match input.operation {
-                Op::Graph | Op::Drift => {
-                    let versions = if input.operation == Op::Drift {
-                        Some("all")
-                    } else {
-                        input.versions.as_deref()
+                Op::Declarations => return Err(fail("mesh_declarations_local_only")),
+                Op::Graph | Op::Drift | Op::Outage => {
+                    let versions = match input.operation {
+                        Op::Drift => Some("all"),
+                        Op::Outage => None,
+                        _ => input.versions.as_deref(),
                     };
                     if let Some(versions) = versions {
                         query.append_pair("version", versions);
@@ -288,6 +296,23 @@ impl TaskServer {
             )
         };
         Ok(match input.operation {
+            Op::Outage => {
+                let graph: graphit_mesh::MeshGraph =
+                    serde_json::from_value(value).map_err(|_| fail("mesh_unavailable"))?;
+                let reference = input
+                    .system
+                    .as_deref()
+                    .ok_or_else(|| fail("system_required"))?;
+                let node = mesh_local::outage_node(&graph, None, reference)
+                    .ok_or_else(|| fail("mesh_system_not_found"))?;
+                let depth = input
+                    .depth
+                    .unwrap_or(mesh_local::OUTAGE_DEPTH)
+                    .clamp(1, mesh_local::MAX_OUTAGE_DEPTH);
+                let outage = graphit_mesh::analysis::outage(&graph, &node, depth)
+                    .ok_or_else(|| fail("mesh_system_not_found"))?;
+                serde_json::to_value(outage).map_err(|_| fail("mesh_unavailable"))?
+            }
             Op::Consumers | Op::Providers => {
                 let side = if input.operation == Op::Consumers {
                     "inbound"

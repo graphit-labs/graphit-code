@@ -1,6 +1,6 @@
-use graphit_core::module_settings::Module;
 use graphit_core::{brand::Brand, file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_runtime::{
+    InstructionModule,
     instructions::{
         CapturedInstruction, InstructionErrorKind, InstructionLimit, InstructionLimits,
         InstructionOrigin, InstructionValue, InstructionVariable, RenderedInstruction,
@@ -83,15 +83,12 @@ fn render_with_request(
     .unwrap()
 }
 fn catalog() -> Vec<PolicyTemplateSet> {
-    let mut sets = vec![module_mandate(Module::Task, MandateAudience::Coordinator).unwrap()];
-    for module in [
-        Module::Task,
-        Module::Memory,
-        Module::Ast,
-        Module::Hub,
-        Module::Knowledge,
-    ] {
-        sets.push(module_mandate(module, MandateAudience::Delegate).unwrap());
+    let mut sets = vec![module_mandate(
+        InstructionModule::Task,
+        MandateAudience::Coordinator,
+    )];
+    for module in InstructionModule::ALL {
+        sets.push(module_mandate(module, MandateAudience::Delegate));
     }
     for prompt in [
         PolicyPrompt::DocumentationConsistencyReminder,
@@ -108,9 +105,9 @@ fn complete_normative_fixtures_cover_both_brands_and_effective_catalog_aliases()
         serde_json::from_str(include_str!("fixtures/policy-instructions/catalog.json")).unwrap();
     // GRAPHIT_UPDATE_INSTRUCTION_FIXTURES=1 rewrites the fixture from the current templates.
     let update = std::env::var_os("GRAPHIT_UPDATE_INSTRUCTION_FIXTURES").is_some();
-    assert_eq!(expected.len(), 14);
+    assert_eq!(expected.len(), 15);
     let sets = catalog();
-    assert_eq!(sets.len(), 8);
+    assert_eq!(sets.len(), 9);
     let names: BTreeSet<_> = expected
         .iter()
         .map(|f| f["entry"].as_str().unwrap())
@@ -226,43 +223,22 @@ fn project_hook_prompt_is_compiled_unique_and_scope_honest_for_each_state() {
 }
 
 #[test]
-fn audiences_select_only_task_policy_and_all_seven_missing_modules_are_errors() {
+fn audiences_select_only_task_policy_and_every_module_has_its_tag() {
     assert_ne!(
-        module_mandate(Module::Task, MandateAudience::Delegate)
-            .unwrap()
-            .entry(),
-        module_mandate(Module::Task, MandateAudience::Coordinator)
-            .unwrap()
-            .entry()
+        module_mandate(InstructionModule::Task, MandateAudience::Delegate).entry(),
+        module_mandate(InstructionModule::Task, MandateAudience::Coordinator).entry()
     );
     for (module, tag) in [
-        (Module::Memory, "mem_rule"),
-        (Module::Ast, "ast_rule"),
-        (Module::Hub, "hub_rule"),
-        (Module::Knowledge, "doc_rule"),
+        (InstructionModule::Memory, "mem_rule"),
+        (InstructionModule::Ast, "ast_rule"),
+        (InstructionModule::Hub, "hub_rule"),
+        (InstructionModule::Knowledge, "doc_rule"),
+        (InstructionModule::Mesh, "mesh_rule"),
     ] {
-        let coordinator = module_mandate(module, MandateAudience::Coordinator).unwrap();
-        let delegate = module_mandate(module, MandateAudience::Delegate).unwrap();
+        let coordinator = module_mandate(module, MandateAudience::Coordinator);
+        let delegate = module_mandate(module, MandateAudience::Delegate);
         assert_eq!(coordinator.entry(), delegate.entry());
         assert_eq!(delegate.module_tag(), Some(tag));
-    }
-    for module in [
-        Module::Daemon,
-        Module::Sync,
-        Module::Embedding,
-        Module::Hooks,
-        Module::Agent,
-        Module::Dream,
-        Module::DaemonUi,
-    ] {
-        for audience in [MandateAudience::Coordinator, MandateAudience::Delegate] {
-            let error = module_mandate(module, audience).err().unwrap();
-            assert_eq!(error.module(), module);
-            assert_eq!(
-                error.to_string(),
-                format!("module {} has no compiled policy mandate", module.name())
-            );
-        }
     }
 }
 
@@ -270,7 +246,7 @@ fn audiences_select_only_task_policy_and_all_seven_missing_modules_are_errors() 
 fn delegate_policy_is_lean_and_live_memory_never_leaks() {
     let data = data("graphit");
     let delegate = render(
-        module_mandate(Module::Task, MandateAudience::Delegate).unwrap(),
+        module_mandate(InstructionModule::Task, MandateAudience::Delegate),
         &data,
     )
     .into_body();
@@ -318,7 +294,7 @@ fn delegate_policy_is_lean_and_live_memory_never_leaks() {
 
 #[test]
 fn overrides_wrap_defaults_and_selected_invalid_inputs_fail_without_fallback() {
-    let set = module_mandate(Module::Knowledge, MandateAudience::Coordinator).unwrap();
+    let set = module_mandate(InstructionModule::Knowledge, MandateAudience::Coordinator);
     let data = data("graphit");
     let modules = fixture_modules(&data);
     let vars = variables(&data, &modules);
@@ -416,7 +392,7 @@ fn knowledge_catalog_supplies_its_page_tool_and_missing_alias_is_undefined() {
         ("graphit", "catalog_g__knowledge_get"),
         ("orbit", "catalog_o__knowledge_get"),
     ] {
-        let set = module_mandate(Module::Knowledge, MandateAudience::Coordinator).unwrap();
+        let set = module_mandate(InstructionModule::Knowledge, MandateAudience::Coordinator);
         let data = data(brand);
         let rendered = render(set, &data);
         assert!(
@@ -509,7 +485,7 @@ fn actual_kiro_bindings_encode_policy_body_and_explicit_native_grants() {
         ToolGrants, render_agent,
     };
     let body = render(
-        module_mandate(Module::Task, MandateAudience::Delegate).unwrap(),
+        module_mandate(InstructionModule::Task, MandateAudience::Delegate),
         &data("orbit"),
     )
     .into_body();

@@ -1,6 +1,6 @@
 # Service mesh
 
-Status: implemented in v0.5.0 (graphit-code and graphit-broker); the user guide is
+Status: implemented in v0.5.0, resources, outage and first-class agent instructions in v0.6.0 (graphit-code and graphit-broker); the user guide is
 [Service mesh](../guides/mesh.md). It describes how Graphit keeps a map of how the systems it
 manages depend on each other, per version, locally for each project and complete in the Broker.
 
@@ -61,11 +61,14 @@ carries the Hub release it came from (`producer`, artifact id, version, commit).
 | `topic` | broker kind + topic/queue/exchange name | producers' and consumers' declarations, AsyncAPI |
 | `package` | ecosystem + package name (+ published version) | `Cargo.toml`, `package.json`, `go.mod`, `pom.xml`, `pyproject.toml`… |
 | `database` | engine + schema/table | DDL, migrations (existing `Table`, `Column` labels) |
+| `resource` | `engine://host[/name]` (`postgres://orders-db/orders`, `redis://local`, `s3://bucket`) | an `owns` declaration: the system responsible for the server |
 
 **Dependency** (consumed): the same kinds, seen from the caller: HTTP client calls with a
 literal or configured URL, generated gRPC/GraphQL clients, topic subscriptions and publishes,
-manifest and lockfile dependencies (with constraint and resolved version), database
-connections and queries against another system's schema.
+manifest and lockfile dependencies (with constraint and resolved version), queries against
+another system's schema, and `resource` connections (role `uses`): connection URLs, settings
+keys naming a broker, search or cache host, and Compose service images. A loopback,
+placeholder or generic one-word host (`db`, `redis`, `kafka`) becomes `local`.
 
 Each interface or dependency row carries: kind, normalised identity, version (contract version,
 package version or constraint), evidence (path, line span, entity key), origin (`extracted`,
@@ -161,7 +164,11 @@ unknown, `package.Service/*` for a whole service); `graphql` is `query.order`, `
 `topic` is `<broker>:<name>` (`kafka:orders.created`, `rabbitmq:payments`, `sqs:…`, `nats:…`,
 `pubsub:…`, `redis:…`, `amqp:…` when unknown); `package` is `<ecosystem>:<name>` (`cargo:`,
 `npm:`, `go:`, `maven:group:artifact`, `pypi:`, `nuget:`, `gem:`, `composer:`); `database` is
-`<engine>:<schema.table>` or `sql:<table>` when the engine is unknown.
+`<engine>:<schema.table>` or `sql:<table>` when the engine is unknown; `resource` is
+`<engine>://<host>[/<name>]` with the engine normalised (`postgres`, `mysql`, `mariadb`,
+`sqlserver`, `oracle`, `mongodb`, `redis`, `memcached`, `rabbitmq`, `kafka`, `nats`,
+`elasticsearch`, `opensearch`, `clickhouse`, `cassandra`, `neo4j`, `influxdb`, `couchdb`, `s3`,
+`gcs`, `dynamodb`, `sqs`, `pulsar`) and the host lower case without user, port or options.
 
 ### Graph (`graphit.mesh.graph/v1`)
 
@@ -170,7 +177,7 @@ unknown, `package.Service/*` for a whole service); `graphql` is `query.order`, `
   "format": "graphit.mesh.graph/v1",
   "scope": "local",
   "systems": [{
-    "id": "01J…", "name": "orders", "anonymous": false,
+    "id": "01J…", "node": "project", "name": "orders", "anonymous": false,
     "version": "main", "versions": ["main", "release/1"],
     "aliases": ["orders-svc"], "labels": { "role": ["api"] },
     "interfaces": 12, "dependencies": 7, "updated_at": "…"
@@ -187,7 +194,12 @@ unknown, `package.Service/*` for a whole service); `graphql` is `query.order`, `
 
 `systems` holds one node per system, also with `version=all`: `version` is the default version
 the graph starts from and `versions` every stored one; edges carry the versions on both ends.
-`to` is null for `unresolved` and `external` edges. `target` is the project a declaration named,
+`node` is `project`, `resource` or `external`. Resource nodes (`resource:<engine>://<host>`, or
+`resource:<identity>@<project>` for a local one) and outside hosts (`external:<host>`) follow
+the projects; their `name` is the identity or host, their version is null and their `labels`
+hold `engine`, `owner` (projects with an `owns` interface on it) and `local_to`. `to` is null
+for `unresolved` edges and for `external` packages; an `external` call with a host points at its
+`external:` node. `target` is the project a declaration named,
 else the host the code called. Statuses: `resolved`, `ambiguous` (several providers; `to` is the
 first by name and `candidates` lists all as `{system, version}`), `external` (no system in scope
 provides it), `drift` (the targeted or host-named system does not provide the interface),
@@ -217,9 +229,33 @@ Impact, nearest first; `path` lists the edge ids from the changed interface to t
   "origin": { "system": "01K…", "version": "main" },
   "kind": "http",
   "identity": "POST /pay",
-  "systems": [{ "system": SystemNode, "depth": 1, "path": ["edge id"] }]
+  "systems": [{ "system": SystemNode, "depth": 1, "path": ["edge id"] }],
+  "edges": [Edge]
 }
 ```
+
+`edges` holds every edge on a path, with the consumer's evidence. The first hop is an edge of
+the kind whose identity matches the interface in either direction; later hops any edge. Statuses
+`resolved`, `ambiguous` (through its candidates) and `drift` carry an impact.
+
+Outage of a node (project, resource or outside host), computed by the client from the graph the
+caller may read, so the local mesh and the Broker's answer the same way:
+
+```json
+{
+  "format": "graphit.mesh.outage/v1",
+  "scope": "broker",
+  "origin": SystemNode,
+  "systems": [{ "system": SystemNode, "effect": "down", "depth": 1, "path": ["edge id"] }],
+  "edges": [Edge]
+}
+```
+
+An outage travels from provider to consumer along `resolved`, `ambiguous`, `drift` and
+`external` edges. `http`, `grpc`, `graphql`, `database` and `resource` edges make the consumer
+`down`; a `topic` edge makes it `degraded` (its messages stop or queue up), and a system is
+`down` only when a path of synchronous edges reaches it; `package` edges carry nothing. Entries
+are sorted by effect, depth and id; depth 1 to 12, default 6.
 
 Errors are `{"error": {"code": …}}`; `mesh_system_not_found` names an unknown system.
 
@@ -239,10 +275,13 @@ version (`main`, else `master`, else the most recently updated), or from every v
 4. Otherwise every other system whose provider version satisfies the dependency is a candidate.
    The provider version of a package dependency with a semver requirement is the highest
    version whose exported package matches it; every other dependency binds the default version.
-5. No candidate: a package, or an `http`/`grpc` call with a host, is `external`; a `database`
+5. A `resource` dependency always resolves to its resource node: the server for a named host,
+   or the identity scoped to the system for a `local` one. It never satisfies itself.
+6. No candidate: a package, or an `http`/`grpc`/`graphql` call with a host (pointing at
+   `external:<host>`), is `external`; a `database`
    dependency produces no edge (tables nobody owns are private); anything else is `unresolved`.
    One candidate is `resolved`; several are `ambiguous`.
-6. The edge id is the hex of the first 16 bytes of SHA-256 over `from.system`, `from.version`,
+7. The edge id is the hex of the first 16 bytes of SHA-256 over `from.system`, `from.version`,
    `kind`, `identity` and `to.system` (empty when none), each followed by a zero byte. Edges with
    the same id merge their origins and evidence (at most 8).
 
@@ -253,20 +292,26 @@ version (`main`, else `master`, else the most recently updated), or from every v
 | Broker, worker push | `PUT /v1/mesh/projects/{project_id}?version=<v>` (document) |
 | Broker, reads | `GET /v1/mesh` (graph; `version=default\|all`, `kind=`), `GET /v1/mesh/projects/{project_id}?version=` (system), `GET /v1/mesh/impact?project=&version=&kind=&identity=&depth=` |
 | Broker admin | `GET /admin/api/v1/mesh`, `/admin/api/v1/mesh/projects/{project_id}` |
-| Graphit Code UI | `GET /api/mesh`, `/api/mesh/system?project=&version=`, `/api/mesh/impact?…` (local resolution, or the Broker's graph when a Broker is configured) |
+| Graphit Code UI | `GET /api/mesh`, `/api/mesh/system?project=&version=`, `/api/mesh/impact?…`, `/api/mesh/outage?project=<node id>&depth=` (local resolution, or the Broker's graph when a Broker is configured); local only: `GET /api/mesh/declarations?project=&version=`, `POST /api/mesh/save` and `/api/mesh/delete` (`{selection: {project_id, project_version}, input}`, saved with the `declared` origin) |
 
 ## Reads
 
 - MCP and CLI: `graphit_mesh` with operations `graph`, `system` (what one system provides and
   consumes), `consumers` and `providers` of an interface, `impact` (systems affected by
-  changing an interface, transitively) and `drift`; `graphit_mesh_save` and
+  changing an interface, transitively, with where each consumer uses it), `outage` (systems
+  down or degraded when a system, resource or outside host is unavailable), `drift` and
+  `declarations`; agents learn them from the mesh mandate and the `graphit-mesh` skill, present
+  wherever the other modules' are and enabled with the AST module; `graphit_mesh_save` and
   `graphit_mesh_delete` edit `.graphit/mesh.yaml` (Root agents only; Scout and Tracker read the
   mesh of the project they run in). A Broker user over web MCP reads the Broker's mesh.
 - HTTP: `/api/mesh/*` in the local UI (local partial mesh, or the Broker's when signed in) and
   `/v1/mesh/*` plus `/admin/api/v1/mesh` on the Broker.
-- UI: a Mesh page in both UIs with a graph view (systems as nodes, edges coloured by kind and
-  status), filters by kind, team/cluster label and version, a system panel (interfaces,
-  dependencies, evidence links into the code view), a version switcher, and a drift list. The
+- UI: a Mesh page in both UIs with a graph view (systems, resources and outside hosts as nodes,
+  edges coloured by kind and status), filters by kind, team/cluster label and version, a system
+  panel (interfaces, dependencies, contracts in use, evidence links into the code view), a
+  version switcher, and a drift list. The code UI also answers *what if this changes* (impact
+  with consumer evidence) and *what if it goes down* (outage) as overlays on the graph, and
+  edits a local project's declarations. The
   graph uses a mature library (Cytoscape.js with an ELK layout, which handles a few thousand
   nodes) and the usual i18n in English and Portuguese.
 

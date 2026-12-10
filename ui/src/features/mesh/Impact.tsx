@@ -5,12 +5,15 @@ import { Button } from '@/components/ui/button'
 import { SkeletonList } from '@/components/ui/skeleton'
 import { ErrorState } from '@/components/ui/states'
 import { errorMessage } from '@/lib/errors'
-import { byDepth, endpointLabel, systemLabel, type MeshElements } from './elements'
+import { byDepth, consumerEvidence, endpointLabel, systemLabel, viaPath, type MeshElements } from './elements'
 import type { MeshSelection } from './MeshGraph'
-import { KindSwatch } from './parts'
+import { EvidenceText, KindSwatch } from './parts'
 import type { ImpactTarget } from './SystemPanel'
 
-/** Systems reached from an interface through consumer edges, grouped by depth. */
+/**
+ * "What if this changes?": systems reached from an interface through consumer edges, grouped by
+ * depth; each direct consumer shows where it uses the interface.
+ */
 export function ImpactCard({
   target,
   impact,
@@ -37,7 +40,7 @@ export function ImpactCard({
           </h2>
           <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-fg-muted">
             <KindSwatch kind={target.kind} className="size-2" />
-            <span className="break-all font-mono text-fg">{target.identity}</span>
+            {target.identity ? <span className="break-all font-mono text-fg">{target.identity}</span> : <span className="text-fg">{t('mesh.contracts.everyOfKind', { kind: t(`mesh.kinds.${target.kind}`) })}</span>}
           </p>
           <p className="text-xs text-fg-subtle">{t('mesh.impact.of', { system: provider })}</p>
         </div>
@@ -63,13 +66,8 @@ export function ImpactCard({
                     {hits.map((hit) => {
                       const node = elements.resolve({ system: hit.system.id })
                       const label = systemLabel(hit.system, restricted)
-                      // Each path edge is a consumer reading from the step before; the last one's consumer is this system.
-                      const via = hit.path
-                        .slice(0, -1)
-                        .map((id) => elements.linkById.get(id)?.edge.from)
-                        .filter((from) => from !== undefined)
-                        .map((from) => endpointLabel(elements, from, restricted))
-                        .join(' → ')
+                      const via = viaPath(elements, hit.path, restricted)
+                      const evidence = depth === 1 ? consumerEvidence(impact.data, hit.system.id) : []
                       return (
                         <li key={hit.system.id}>
                           <button
@@ -81,6 +79,15 @@ export function ImpactCard({
                             <span className={hit.system.anonymous ? 'italic text-fg-muted' : 'font-medium'}>{label}</span>
                             {via && <span className="text-xs text-fg-subtle">{t('mesh.impact.via', { path: via })}</span>}
                           </button>
+                          {evidence.length > 0 && (
+                            <ul aria-label={t('mesh.impact.usedAt', { system: label })} className="grid gap-0.5 px-3 pb-2">
+                              {evidence.map((ev) => (
+                                <li key={`${ev.path}:${ev.start_line}`} className="flex min-w-0">
+                                  <EvidenceText evidence={ev} />
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </li>
                       )
                     })}

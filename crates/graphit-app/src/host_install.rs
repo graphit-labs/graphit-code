@@ -142,7 +142,7 @@ fn limits() -> InstructionLimits {
 pub(crate) fn mandates(brand: &Brand, original: &SnapshotContext) -> io::Result<String> {
     let name = brand.key();
     let header = format!(
-        "# {name}\n\nThis project uses {name} through the `{name}` MCP server and the `{name}-*` skills. `{name} sync` manages this block; edit outside it.\n\nWhen this session received no {name} context at start (hosts without context hooks), begin each task by recalling project memory and the current task session with the {name} tools before other work.\n"
+        "# {name}\n\nThis project uses {name} (code graph, service mesh, docs, memory, tasks and Hub) through the `{name}` MCP server and the `{name}-*` skills. `{name} sync` manages this block; edit outside it.\n\nWhen this session received no {name} context at start (hosts without context hooks), begin each task by recalling project memory and the current task session with the {name} tools before other work.\n"
     );
     append_coordinator_mandates(header, brand, limits(), original).map_err(io::Error::other)
 }
@@ -153,7 +153,7 @@ pub(crate) fn mcp_instructions(brand: &Brand) -> io::Result<String> {
     let name = brand.key();
     let tool = |parts: &[&str]| brand.mcp_tool_name(parts);
     let header = format!(
-        "# {name}\n\n{name} gives you the project's code graph (AST), documentation (Knowledge), durable memory, task sessions and Hub artifacts through these tools. No hooks, skills or instruction files are needed.\n\nFirst, in every session and before other work: call `{projects}` to see the selected project, then `{search}` with the request's subject to recall tasks, sessions, memory, Answers, docs and code in one ranked list, and `{task}` to find the open task session. Call `{skill}` to read a module's full guide when a task needs it.\n",
+        "# {name}\n\n{name} gives you the project's code graph (AST), service mesh, documentation (Knowledge), durable memory, task sessions and Hub artifacts through these tools. No hooks, skills or instruction files are needed.\n\nFirst, in every session and before other work: call `{projects}` to see the selected project, then `{search}` with the request's subject to recall tasks, sessions, memory, Answers, docs and code in one ranked list, and `{task}` to find the open task session. Call `{skill}` to read a module's full guide when a task needs it.\n",
         projects = tool(&["projects"])?,
         search = tool(&["search"])?,
         task = tool(&["task", "find"])?,
@@ -181,7 +181,7 @@ pub(crate) fn roles(brand: &Brand, original: &SnapshotContext) -> io::Result<Vec
         let skills = role
             .modules()
             .iter()
-            .map(|module| brand.skill_name(module))
+            .map(|module| brand.skill_name(module.name()))
             .collect::<io::Result<Vec<_>>>()?;
         let skills: Vec<&str> = skills.iter().map(String::as_str).collect();
         let rendered = render_role(
@@ -219,7 +219,14 @@ mod tests {
         assert!(head.contains("First, in every session"), "{head}");
         assert!(head.contains(&brand.mcp_tool_name(&["search"]).unwrap()));
         assert!(text.contains("Use the connected MCP tools for every Graphit operation"));
-        for tag in ["task_rule", "mem_rule", "ast_rule", "hub_rule", "doc_rule"] {
+        for tag in [
+            "task_rule",
+            "mem_rule",
+            "ast_rule",
+            "hub_rule",
+            "doc_rule",
+            "mesh_rule",
+        ] {
             assert!(text.contains(&format!("<{tag}>")), "{tag}");
         }
         let original = SnapshotContext::new(

@@ -1,3 +1,4 @@
+use crate::InstructionModule;
 use crate::instructions::{InstructionError, InstructionErrorKind};
 use graphit_core::{brand::Brand, file_io::SnapshotContext};
 use std::{fmt, io};
@@ -31,11 +32,12 @@ impl ManagedRole {
         };
         markdown.trim_end_matches('\n')
     }
-    pub fn modules(self) -> &'static [&'static str] {
+    pub fn modules(self) -> &'static [InstructionModule] {
+        use InstructionModule::{Ast, Hub, Knowledge, Memory, Mesh, Task};
         match self {
-            Self::Scout => &["memory", "task", "ast", "knowledge", "hub"],
-            Self::Tracker => &["ast", "knowledge", "task"],
-            Self::Scribe => &["task", "memory"],
+            Self::Scout => &[Memory, Task, Ast, Mesh, Knowledge, Hub],
+            Self::Tracker => &[Ast, Mesh, Knowledge, Task],
+            Self::Scribe => &[Task, Memory],
         }
     }
     /// Native descriptor intent only; it grants no tool or authentication authority.
@@ -90,7 +92,7 @@ impl StaticRole {
     pub fn summary(&self) -> &'static str {
         self.role.summary()
     }
-    pub fn modules(&self) -> &'static [&'static str] {
+    pub fn modules(&self) -> &'static [InstructionModule] {
         self.role.modules()
     }
     pub fn read_only(&self) -> bool {
@@ -125,7 +127,7 @@ pub fn compose_role(
     for module in role.modules() {
         skill_names.push(
             brand_value
-                .skill_name(module)
+                .skill_name(module.name())
                 .map_err(|e| RoleError::Request(e.kind()))?,
         );
     }

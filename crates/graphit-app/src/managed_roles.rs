@@ -19,7 +19,7 @@ use graphit_hub::{
     policy::RequestContext,
 };
 use graphit_runtime::{
-    ManagedRole,
+    InstructionModule, ManagedRole,
     instructions::{CapturedInstruction, InstructionLimits, InstructionOrigin},
     role_instructions::{RoleAliases, render_role, role_templates},
 };
@@ -398,16 +398,16 @@ pub(crate) fn compile_definition(
         .map(|module| {
             input
                 .skill_aliases
-                .get(*module)
+                .get(module.name())
                 .cloned()
                 .map(Ok)
-                .unwrap_or_else(|| brand.skill_name(module))
+                .unwrap_or_else(|| brand.skill_name(module.name()))
         })
         .collect::<io::Result<_>>()?;
     if input
         .skill_aliases
         .keys()
-        .any(|module| !["memory", "task", "ast", "knowledge", "hub"].contains(&module.as_str()))
+        .any(|module| InstructionModule::from_name(module).is_none())
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }

@@ -5,8 +5,8 @@ import { LoaderCircle, Maximize, Minus, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import type { ImpactHighlight, MeshElements } from './elements'
-import { graphStyle, NODE_HEIGHT, nodeWidth, readPalette } from './graphStyle'
+import type { ImpactHighlight, MeshElements, OutageHighlight } from './elements'
+import { graphStyle, nodeHeight, nodeWidth, readPalette } from './graphStyle'
 import { cancelLayout, elkLayout } from './layout'
 
 export type MeshSelection = { type: 'system'; key: string } | { type: 'edge'; id: string } | null
@@ -29,7 +29,7 @@ function definitions(elements: MeshElements): ElementDefinition[] {
   return [
     ...elements.nodes.map((node) => ({
       group: 'nodes' as const,
-      data: { id: node.key, label: node.label, anonymous: node.anonymous, ghost: node.ghost, width: nodeWidth(node.label) },
+      data: { id: node.key, label: node.label, anonymous: node.anonymous, ghost: node.ghost, type: node.type, width: nodeWidth(node.label) },
     })),
     ...elements.links.map((link) => ({
       group: 'edges' as const,
@@ -39,15 +39,17 @@ function definitions(elements: MeshElements): ElementDefinition[] {
 }
 
 /**
- * The mesh as a graph: systems are nodes, relations are edges coloured by kind and styled by
- * status. Layout is ELK's layered algorithm (in a worker); zoom, pan, fit and selection are
- * Cytoscape's. Filters hide elements without moving the others.
+ * The mesh as a graph: systems, resources and outside hosts are nodes, relations are edges
+ * coloured by kind and styled by status. Layout is ELK's layered algorithm (in a worker); zoom,
+ * pan, fit and selection are Cytoscape's. Filters hide elements without moving the others. An
+ * impact or an outage fades everything it does not reach.
  */
 export function MeshGraph({
   elements,
   hidden,
   selection,
   impact,
+  outage = null,
   onSelect,
   className,
 }: {
@@ -55,6 +57,7 @@ export function MeshGraph({
   hidden: Set<string>
   selection: MeshSelection
   impact: ImpactHighlight | null
+  outage?: OutageHighlight | null
   onSelect: (selection: MeshSelection) => void
   className?: string
 }) {
@@ -135,7 +138,7 @@ export function MeshGraph({
       cy.add(definitions(elements))
     })
     setLaying(true)
-    const nodes = elements.nodes.map((node) => ({ id: node.key, width: nodeWidth(node.label), height: NODE_HEIGHT }))
+    const nodes = elements.nodes.map((node) => ({ id: node.key, width: nodeWidth(node.label), height: nodeHeight(node.type) }))
     const edges = elements.links.map((link) => ({ id: link.id, source: link.source, target: link.target }))
     elkLayout(nodes, edges)
       .catch((error: unknown) => {
@@ -157,16 +160,22 @@ export function MeshGraph({
     }
   }, [elements, large])
 
-  // Filters, selection and impact as classes.
+  // Filters, selection, impact and outage as classes.
   useEffect(() => {
     const cy = cyRef.current
     if (!cy) return
+    const overlay = !!impact || !!outage
     cy.batch(() => {
-      cy.elements().removeClass('hidden faded selected impact impact-origin')
+      cy.elements().removeClass('hidden faded selected impact impact-origin outage-origin outage-down outage-degraded')
       cy.elements().forEach((element) => {
         if (hidden.has(element.id())) element.addClass('hidden')
       })
-      if (impact) {
+      if (outage) {
+        cy.elements().addClass('faded')
+        cy.getElementById(outage.origin).removeClass('faded hidden').addClass('outage-origin')
+        for (const [key, effect] of outage.effects) cy.getElementById(key).removeClass('faded hidden').addClass(`outage-${effect}`)
+        for (const [id, effect] of outage.links) cy.getElementById(id).removeClass('faded hidden').addClass(`outage-${effect}`)
+      } else if (impact) {
         cy.elements().addClass('faded')
         cy.getElementById(impact.origin).removeClass('faded').addClass('impact-origin')
         for (const key of impact.reached.keys()) cy.getElementById(key).removeClass('faded').addClass('impact')
@@ -175,7 +184,7 @@ export function MeshGraph({
       if (selection?.type === 'system') {
         const node = cy.getElementById(selection.key)
         node.addClass('selected')
-        if (!impact) {
+        if (!overlay) {
           cy.elements().addClass('faded')
           node.closedNeighborhood().removeClass('faded')
         }
@@ -185,9 +194,9 @@ export function MeshGraph({
         edge.connectedNodes().removeClass('faded hidden')
       }
     })
-  }, [hidden, selection, impact, ready])
+  }, [hidden, selection, impact, outage, ready])
 
-  // Bring an element chosen outside the graph (search, issues, impact) into view.
+  // Bring an element chosen outside the graph (search, issues, impact, outage) into view.
   useEffect(() => {
     const cy = cyRef.current
     if (!cy || !drawn.current) return
@@ -196,14 +205,15 @@ export function MeshGraph({
       return
     }
     let target
-    if (impact) target = cy.$('.impact, .impact-origin')
+    if (outage) target = cy.$('.outage-origin, .outage-down, .outage-degraded')
+    else if (impact) target = cy.$('.impact, .impact-origin')
     else if (selection?.type === 'system') target = cy.getElementById(selection.key)
     else if (selection?.type === 'edge') target = cy.getElementById(selection.id).union(cy.getElementById(selection.id).connectedNodes())
     if (!target || target.empty()) return
     // Fitting one node or edge would zoom far in; keep it at a readable size.
     cy.maxZoom(FOCUS_ZOOM)
     cy.animate({ fit: { eles: target, padding: 72 } }, { duration: 260, complete: () => cy.maxZoom(MAX_ZOOM) })
-  }, [selection, impact, ready])
+  }, [selection, impact, outage, ready])
 
   const zoom = (factor: number) => {
     const cy = cyRef.current

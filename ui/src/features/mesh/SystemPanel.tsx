@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import { Activity, Lock, X } from 'lucide-react'
-import { MESH_KINDS, useMeshSystem, type MeshEdge, type MeshItem, type MeshSystem, type MeshSystemDetail } from '@/api/mesh'
+import { MESH_KINDS, useMeshSystem, type MeshEdge, type MeshItem, type MeshScope, type MeshSystem, type MeshSystemDetail } from '@/api/mesh'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -8,8 +8,11 @@ import { SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { errorMessage } from '@/lib/errors'
+import { ContractsInUse } from './Contracts'
+import { Declarations, type ProjectOption } from './Declarations'
 import { endpointLabel, groupByKind, targetText, type MeshElements } from './elements'
 import type { MeshSelection } from './MeshGraph'
+import { OutageButton } from './Outage'
 import { EvidenceText, KindSwatch, StatusBadge } from './parts'
 
 export type ImpactTarget = { project: string; version: string; kind: MeshItem['kind']; identity: string }
@@ -19,13 +22,19 @@ type Shared = {
   onSelect: (selection: MeshSelection) => void
 }
 
-/** The selected system: what it provides and consumes, its edges and the evidence for them. */
+/**
+ * The selected system: what it provides and consumes, the contracts others use, its edges and
+ * the evidence for them; in the local scope, its declarations too.
+ */
 export function SystemPanel({
   system,
   version,
   onVersion,
   currentProject,
+  scope,
+  projects,
   onImpact,
+  onOutage,
   onClose,
   elements,
   onSelect,
@@ -34,7 +43,11 @@ export function SystemPanel({
   version: string | undefined
   onVersion: (version: string) => void
   currentProject: string | undefined
+  scope: MeshScope
+  /** Projects a declaration can name as a provider. */
+  projects: ProjectOption[]
   onImpact: (target: ImpactTarget) => void
+  onOutage: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -62,6 +75,9 @@ export function SystemPanel({
               )}
             </div>
           )}
+          <div className="mt-2">
+            <OutageButton onClick={onOutage} />
+          </div>
         </div>
         <Button variant="ghost" size="icon-sm" aria-label={t('mesh.system.close')} onClick={onClose}>
           <X />
@@ -104,7 +120,10 @@ export function SystemPanel({
           ) : detail.isError ? (
             <ErrorState compact message={errorMessage(detail.error, t)} onRetry={() => void detail.refetch()} retrying={detail.isFetching} />
           ) : (
-            <Detail detail={detail.data} elements={elements} onSelect={onSelect} onImpact={onImpact} />
+            <>
+              <Detail detail={detail.data} elements={elements} onSelect={onSelect} onImpact={onImpact} />
+              {scope === 'local' && <Declarations selection={{ project: system.id, version: detail.data.document.version }} systemName={title} projects={projects} />}
+            </>
           )}
         </div>
       )}
@@ -124,115 +143,118 @@ function Detail({ detail, elements, onSelect, onImpact }: Shared & { detail: Mes
   const { document } = detail
   const evidence = [...document.interfaces, ...document.dependencies].flatMap((item) => item.evidence.map((ev) => ({ item, ev })))
   return (
-    <Tabs defaultValue="provides">
-      <TabsList aria-label={t('mesh.system.sections')} className="mb-3">
-        <TabsTrigger value="provides" className="px-2">
-          {t('mesh.system.provides')} <Count n={document.interfaces.length} />
-        </TabsTrigger>
-        <TabsTrigger value="consumes" className="px-2">
-          {t('mesh.system.consumes')} <Count n={document.dependencies.length} />
-        </TabsTrigger>
-        <TabsTrigger value="edges" className="px-2">
-          {t('mesh.system.edges')} <Count n={detail.inbound.length + detail.outbound.length} />
-        </TabsTrigger>
-        <TabsTrigger value="evidence" className="px-2">
-          {t('mesh.system.evidence')} <Count n={evidence.length} />
-        </TabsTrigger>
-      </TabsList>
+    <>
+      <ContractsInUse inbound={detail.inbound} elements={elements} onChange={(kind, identity) => onImpact({ project: document.project.id, version: document.version, kind, identity })} />
+      <Tabs defaultValue="provides">
+        <TabsList aria-label={t('mesh.system.sections')} className="mb-3">
+          <TabsTrigger value="provides" className="px-2">
+            {t('mesh.system.provides')} <Count n={document.interfaces.length} />
+          </TabsTrigger>
+          <TabsTrigger value="consumes" className="px-2">
+            {t('mesh.system.consumes')} <Count n={document.dependencies.length} />
+          </TabsTrigger>
+          <TabsTrigger value="edges" className="px-2">
+            {t('mesh.system.edges')} <Count n={detail.inbound.length + detail.outbound.length} />
+          </TabsTrigger>
+          <TabsTrigger value="evidence" className="px-2">
+            {t('mesh.system.evidence')} <Count n={evidence.length} />
+          </TabsTrigger>
+        </TabsList>
 
-      <TabsContent value="provides">
-        {document.interfaces.length === 0 ? (
-          <p className="text-sm text-fg-muted">{t('mesh.system.noInterfaces')}</p>
-        ) : (
-          groupByKind(document.interfaces, MESH_KINDS).map(([kind, items]) => (
-            <div key={kind} className="mb-3">
-              <h3 className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-fg-muted">
-                <KindSwatch kind={kind} />
-                {t(`mesh.kinds.${kind}`)}
-              </h3>
-              <ul aria-label={t(`mesh.kinds.${kind}`)} className="divide-y rounded-md border">
-                {items.map((item) => (
-                  <li key={`${item.identity}:${item.role}`} className="flex items-start gap-2 px-3 py-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="break-all font-mono text-sm">{item.identity}</p>
-                      <ItemMeta item={item} />
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={t('mesh.impact.run', { identity: item.identity })}
-                      onClick={() => onImpact({ project: document.project.id, version: document.version, kind: item.kind, identity: item.identity })}
+        <TabsContent value="provides">
+          {document.interfaces.length === 0 ? (
+            <p className="text-sm text-fg-muted">{t('mesh.system.noInterfaces')}</p>
+          ) : (
+            groupByKind(document.interfaces, MESH_KINDS).map(([kind, items]) => (
+              <div key={kind} className="mb-3">
+                <h3 className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                  <KindSwatch kind={kind} />
+                  {t(`mesh.kinds.${kind}`)}
+                </h3>
+                <ul aria-label={t(`mesh.kinds.${kind}`)} className="divide-y rounded-md border">
+                  {items.map((item) => (
+                    <li key={`${item.identity}:${item.role}`} className="flex items-start gap-2 px-3 py-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="break-all font-mono text-sm">{item.identity}</p>
+                        <ItemMeta item={item} />
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={t('mesh.impact.run', { identity: item.identity })}
+                        onClick={() => onImpact({ project: document.project.id, version: document.version, kind: item.kind, identity: item.identity })}
+                      >
+                        <Activity />
+                        {t('mesh.impact.button')}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
+          )}
+        </TabsContent>
+
+        <TabsContent value="consumes">
+          {document.dependencies.length === 0 ? (
+            <p className="text-sm text-fg-muted">{t('mesh.system.noDependencies')}</p>
+          ) : (
+            <ul aria-label={t('mesh.system.consumes')} className="divide-y rounded-md border">
+              {document.dependencies.map((item) => {
+                const edge = detail.outbound.find((e) => e.kind === item.kind && e.identity === item.identity)
+                const target = edge ? (edge.to ? endpointLabel(elements, edge.to, t('mesh.restricted'), true) : targetText(edge)) : item.target?.project
+                return (
+                  <li key={`${item.kind}:${item.identity}`}>
+                    <button
+                      type="button"
+                      disabled={!edge}
+                      onClick={() => edge && onSelect({ type: 'edge', id: edge.id })}
+                      className="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-surface-2 disabled:hover:bg-transparent"
                     >
-                      <Activity />
-                      {t('mesh.impact.button')}
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))
-        )}
-      </TabsContent>
-
-      <TabsContent value="consumes">
-        {document.dependencies.length === 0 ? (
-          <p className="text-sm text-fg-muted">{t('mesh.system.noDependencies')}</p>
-        ) : (
-          <ul aria-label={t('mesh.system.consumes')} className="divide-y rounded-md border">
-            {document.dependencies.map((item) => {
-              const edge = detail.outbound.find((e) => e.kind === item.kind && e.identity === item.identity)
-              const target = edge ? (edge.to ? endpointLabel(elements, edge.to, t('mesh.restricted'), true) : targetText(edge)) : item.target?.project
-              return (
-                <li key={`${item.kind}:${item.identity}`}>
-                  <button
-                    type="button"
-                    disabled={!edge}
-                    onClick={() => edge && onSelect({ type: 'edge', id: edge.id })}
-                    className="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-surface-2 disabled:hover:bg-transparent"
-                  >
-                    <KindSwatch kind={item.kind} className="mt-1.5" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block break-all font-mono text-sm">{item.identity}</span>
-                      <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
-                        {edge ? <StatusBadge status={edge.status} /> : <Badge tone="outline">{t('mesh.system.notResolved')}</Badge>}
-                        {target && (
-                          <span>
-                            {t('mesh.edge.to')} <span className="font-medium text-fg">{target}</span>
-                          </span>
-                        )}
-                        {item.version && <span className="font-mono">{item.version}</span>}
+                      <KindSwatch kind={item.kind} className="mt-1.5" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block break-all font-mono text-sm">{item.identity}</span>
+                        <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
+                          {edge ? <StatusBadge status={edge.status} /> : <Badge tone="outline">{t('mesh.system.notResolved')}</Badge>}
+                          {target && (
+                            <span>
+                              {t('mesh.edge.to')} <span className="font-medium text-fg">{target}</span>
+                            </span>
+                          )}
+                          {item.version && <span className="font-mono">{item.version}</span>}
+                        </span>
                       </span>
-                    </span>
-                  </button>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </TabsContent>
+
+        <TabsContent value="edges">
+          <EdgeLists inbound={detail.inbound} outbound={detail.outbound} elements={elements} onSelect={onSelect} />
+        </TabsContent>
+
+        <TabsContent value="evidence">
+          {evidence.length === 0 ? (
+            <p className="text-sm text-fg-muted">{t('mesh.system.noEvidence')}</p>
+          ) : (
+            <ul aria-label={t('mesh.system.evidence')} className="divide-y rounded-md border">
+              {evidence.map(({ item, ev }, index) => (
+                <li key={index} className="grid gap-0.5 px-3 py-2">
+                  <EvidenceText evidence={ev} />
+                  <span className="flex items-center gap-1.5 text-xs text-fg-subtle">
+                    <KindSwatch kind={item.kind} className="size-2" />
+                    <span className="truncate font-mono">{item.identity}</span>
+                  </span>
                 </li>
-              )
-            })}
-          </ul>
-        )}
-      </TabsContent>
-
-      <TabsContent value="edges">
-        <EdgeLists inbound={detail.inbound} outbound={detail.outbound} elements={elements} onSelect={onSelect} />
-      </TabsContent>
-
-      <TabsContent value="evidence">
-        {evidence.length === 0 ? (
-          <p className="text-sm text-fg-muted">{t('mesh.system.noEvidence')}</p>
-        ) : (
-          <ul aria-label={t('mesh.system.evidence')} className="divide-y rounded-md border">
-            {evidence.map(({ item, ev }, index) => (
-              <li key={index} className="grid gap-0.5 px-3 py-2">
-                <EvidenceText evidence={ev} />
-                <span className="flex items-center gap-1.5 text-xs text-fg-subtle">
-                  <KindSwatch kind={item.kind} className="size-2" />
-                  <span className="truncate font-mono">{item.identity}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </TabsContent>
-    </Tabs>
+              ))}
+            </ul>
+          )}
+        </TabsContent>
+      </Tabs>
+    </>
   )
 }
 

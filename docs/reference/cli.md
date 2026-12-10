@@ -89,6 +89,8 @@ The [service mesh](../guides/mesh.md) of this checkout, resolved against the oth
 | `mesh providers [SYSTEM] [--version V] [--kind K] [--identity I]` | systems it depends on |
 | `mesh impact --kind K [--identity I] [SYSTEM] [--version V] [--depth N]` | systems affected by changing an interface, transitively (depth 1–8, default 3) |
 | `mesh drift [SYSTEM]` | drift, unresolved and ambiguous edges |
+| `mesh outage [SYSTEM] [--depth N]` | systems down or degraded if a system, resource (`resource:postgres://orders-db`) or outside host (`external:api.stripe.com`) is unavailable (depth 1–12, default 6) |
+| `mesh declarations` | this checkout's `.graphit/mesh.yaml` |
 | `mesh save provides\|consumes\|alias\|ignore <identity> [--kind K] [--role R] [--version V] [--target P] [--target-version V] [--evidence PATH[:LINE]]... [--note N]` | declare it in `.graphit/mesh.yaml` |
 | `mesh delete provides\|consumes\|alias\|ignore <identity> [--kind K] [--target P]` | remove a declaration |
 

@@ -86,11 +86,12 @@ impl Side {
             (Side::Provides, Kind::Http | Kind::Grpc | Kind::Graphql) => Role::Serves,
             (Side::Provides, Kind::Topic) => Role::Publishes,
             (Side::Provides, Kind::Package) => Role::Exports,
-            (Side::Provides, Kind::Database) => Role::Owns,
+            (Side::Provides, Kind::Database | Kind::Resource) => Role::Owns,
             (Side::Consumes, Kind::Http | Kind::Grpc | Kind::Graphql) => Role::Calls,
             (Side::Consumes, Kind::Topic) => Role::Subscribes,
             (Side::Consumes, Kind::Package) => Role::Links,
             (Side::Consumes, Kind::Database) => Role::Reads,
+            (Side::Consumes, Kind::Resource) => Role::Uses,
         }
     }
 
@@ -119,6 +120,17 @@ pub fn normalise_identity(kind: Kind, identity: &str) -> String {
             .and_then(|(engine, table)| identity::table(Some(engine), table))
             .or_else(|| identity::table(None, identity))
             .unwrap_or_else(|| identity.to_owned()),
+        // A URL, or `engine host[/name]`.
+        Kind::Resource => identity::resource_url(identity)
+            .or_else(|| {
+                let (engine, rest) = identity.split_once(char::is_whitespace)?;
+                let rest = rest.trim();
+                let (host, name) = rest
+                    .split_once('/')
+                    .map_or((rest, None), |(h, n)| (h, Some(n)));
+                identity::resource(engine, Some(host), name)
+            })
+            .unwrap_or_else(|| identity.to_ascii_lowercase()),
         _ => identity.to_owned(),
     }
 }
