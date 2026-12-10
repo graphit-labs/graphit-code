@@ -402,3 +402,69 @@ fn child_directory_symlinks_are_not_followed() {
     std::os::unix::fs::symlink(&root, &alias).unwrap();
     assert_eq!(load(&alias, "", &[]).root(), scope.root());
 }
+
+#[test]
+fn repository_exclude_applies_after_gitignore_files_and_custom_rules() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    write(root, ".git/info/exclude", "local/\n*.scratch\n/sub/anchored.rs\n");
+    write(root, ".gitignore", "!kept.scratch\n");
+    write(root, ".astignore", "!local/\n");
+    for (path, directory, expected) in [
+        ("notes.scratch", false, true),
+        ("deep/notes.scratch", false, true),
+        // A .gitignore negation outranks info/exclude, as in Git.
+        ("kept.scratch", false, false),
+        // The module's custom file outranks both Git sources.
+        ("local", true, false),
+        ("sub/anchored.rs", false, true),
+        ("other.rs", false, false),
+    ] {
+        assert_eq!(
+            load(root, "", &[]).is_ignored(path, directory).unwrap(),
+            expected,
+            "{path}"
+        );
+    }
+    // A project rooted below the work tree reads the same exclude, anchored at the work tree.
+    write(root, "sub/anchored.rs", "");
+    let nested = load(&root.join("sub"), "", &[]);
+    assert!(nested.is_ignored("anchored.rs", false).unwrap());
+    assert!(nested.is_ignored("x.scratch", false).unwrap());
+}
+
+#[test]
+fn linked_worktrees_are_not_descended_and_read_the_common_exclude() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    write(root, ".git/info/exclude", "*.scratch\n");
+    let worktree = root.join(".claude/worktrees/wt");
+    write(&worktree, "src/lib.rs", "");
+    write(&worktree, "notes.scratch", "");
+    write(root, ".git/worktrees/wt/commondir", "../..\n");
+    write(
+        &worktree,
+        ".git",
+        &format!("gitdir: {}\n", root.join(".git/worktrees/wt").display()),
+    );
+    write(root, "vendor/sub/.git", "gitdir: ../../.git/modules/sub\n");
+    write(root, "vendor/sub/lib.rs", "");
+    let scope = load(root, "", &[]);
+    assert!(!scope.should_descend(".claude/worktrees/wt").unwrap());
+    // Submodules and nested repositories stay part of the checkout.
+    assert!(scope.should_descend("vendor/sub").unwrap());
+    let mut accepted = Vec::new();
+    walk(&scope, &mut accepted);
+    accepted.sort();
+    assert!(
+        accepted
+            .iter()
+            .all(|path| !path.starts_with(".claude/worktrees")),
+        "{accepted:?}"
+    );
+    assert!(accepted.contains(&PathBuf::from("vendor/sub/lib.rs")));
+    // The worktree indexed as its own project shares the repository's info/exclude.
+    let own = load(&worktree, "", &[]);
+    assert!(own.is_ignored("notes.scratch", false).unwrap());
+    assert!(!own.is_ignored("src/lib.rs", false).unwrap());
+}

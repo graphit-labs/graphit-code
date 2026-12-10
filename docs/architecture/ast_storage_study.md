@@ -23,10 +23,12 @@ count is what matters. The harnesses are part of the repository (see [Reproducin
 
 Where the bytes go:
 
-- **Ignored directories are indexed.** 274,912 of the 410,079 nodes (67%) come from
-  `.claude/worktrees/`, three full copies of the repository that `.git/info/exclude` ignores:
-  the indexer's ignore scope (`graphit-core` `ignore_rules.rs`) reads `.gitignore` files but not
-  `.git/info/exclude` or `core.excludesFile`, and does not skip nested checkouts. Much of the
+- **Ignored directories were indexed.** 274,912 of the 410,079 nodes (67%) come from
+  `.claude/worktrees/`, three full copies of the repository that `.git/info/exclude` ignores.
+  The measured graph was built by v0.4.0; v0.4.1 stopped the full pass from walking linked
+  worktrees, and the ignore scope (`graphit-core` `ignore_rules.rs`) now also reads
+  `.git/info/exclude` and `core.excludesFile` and skips linked worktrees in every walk,
+  the daemon's watcher included. Much of the
   rest are data files: one JSON fixture and `package-lock.json` alone produce about 6,000
   `Value` nodes each per copy. This inflates every number below about threefold.
 - **JSON payload columns dominate the node tables.** In memory, `resolution_outcomes_json` is
@@ -128,8 +130,8 @@ merge and version cleanup run as maintenance.
 ## Recommendation
 
 1. **Index only what the checkout tracks** (independent of the engine, largest win here):
-   honour `.git/info/exclude` and `core.excludesFile` and skip nested checkouts, and cap or skip
-   data-only files (lockfiles, large JSON fixtures) as structural graph content. On this
+   Git's exclude files and linked worktrees are now honoured (see above); still to do is to cap
+   or skip data-only files (lockfiles, large JSON fixtures) as structural graph content. On this
    repository that removes about two thirds of the nodes.
 2. **Keep payloads out of the hot tables.** Nodes and edges carry only identity, names,
    location and the fields filters use; JSON payloads move to a details table read by key on
@@ -149,8 +151,8 @@ merge and version cleanup run as maintenance.
 
 ## Migration outline
 
-1. Ignore rules (`.git/info/exclude`, `core.excludesFile`, nested checkouts) and a data-file
-   policy; reindex. Measure again: every later step gets about three times smaller.
+1. Ignore rules (done: `.git/info/exclude`, `core.excludesFile`, linked worktrees) and a
+   data-file policy; reindex. Measure again: every later step gets about three times smaller.
 2. Split payload columns out of the node schema into a details table; drop the SCIP document
    from `AstFileObservation`.
 3. Add the Lance graph writer beside the Icebug writer behind the format hash (graphs in the

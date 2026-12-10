@@ -1,4 +1,7 @@
-//! Immutable ignore scopes: project defaults, custom files, then Git files.
+//! Immutable ignore scopes: project defaults, custom files, then Git files (each
+//! directory's `.gitignore`, then the repository's `info/exclude` and the user's
+//! `core.excludesFile`, as Git applies them). Linked worktrees inside the checkout
+//! (such as an agent's `.claude/worktrees/*`) are never descended into.
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -14,6 +17,8 @@ struct Policy {
     root: PathBuf,
     custom: Option<String>,
     defaults: Gitignore,
+    /// Git's own exclude files, after every `.gitignore`: `info/exclude`, then the global one.
+    excludes: Vec<Gitignore>,
 }
 
 #[derive(Debug)]
@@ -51,10 +56,12 @@ impl IgnoreScope {
         for pattern in defaults {
             builder.add_line(None, pattern).map_err(invalid_rules)?;
         }
+        let excludes = repository_excludes(&root, &mut || Ok(()))?;
         let policy = Arc::new(Policy {
             root,
             custom,
             defaults: builder.build().map_err(invalid_rules)?,
+            excludes,
         });
         let mut scope = Self {
             layer: load_layer(&policy, PathBuf::new(), None)?,
@@ -79,10 +86,16 @@ impl IgnoreScope {
             builder.add_line(None, pattern).map_err(invalid_rules)?;
         }
         before()?;
+        let excludes = if rules.git_name.is_some() {
+            repository_excludes(root, before)?
+        } else {
+            Vec::new()
+        };
         let policy = Arc::new(Policy {
             root: root.to_owned(),
             custom: custom.map(str::to_owned),
             defaults: builder.build().map_err(invalid_rules)?,
+            excludes,
         });
         let layer = captured_layer(&policy, PathBuf::new(), None, rules, before)?;
         before()?;
@@ -173,13 +186,19 @@ impl IgnoreScope {
                 layer = current.parent.as_deref();
             }
         }
-        false
+        self.policy
+            .excludes
+            .iter()
+            .find_map(|rules| matched(rules, path, is_dir))
+            .unwrap_or(false)
     }
 
-    /// Only permitted parents are traversed; FILE negations do not reopen them.
+    /// Only permitted parents are traversed; FILE negations do not reopen them. A linked
+    /// worktree is another checkout of the repository, selected as its own project, so it is
+    /// never traversed; submodules and nested repositories stay part of this one.
     pub fn should_descend(&self, path: impl AsRef<Path>) -> io::Result<bool> {
         let absolute = self.checked_path(path.as_ref())?;
-        Ok(!self.ignored_absolute(&absolute, true))
+        Ok(!self.ignored_absolute(&absolute, true) && !linked_worktree(&absolute))
     }
 
     fn checked_path(&self, path: &Path) -> io::Result<PathBuf> {
@@ -267,18 +286,106 @@ fn parse_rules(
     bytes: &[u8],
     before: &mut impl FnMut() -> io::Result<()>,
 ) -> io::Result<Gitignore> {
+    parse_rules_at(directory, &directory.join(name), bytes, before)
+}
+fn parse_rules_at(
+    directory: &Path,
+    path: &Path,
+    bytes: &[u8],
+    before: &mut impl FnMut() -> io::Result<()>,
+) -> io::Result<Gitignore> {
     before()?;
-    let path = directory.join(name);
     let text = std::str::from_utf8(bytes).map_err(invalid_rules)?;
     let mut builder = GitignoreBuilder::new(directory);
     for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines() {
         before()?;
         builder
-            .add_line(Some(path.clone()), line)
+            .add_line(Some(path.to_owned()), line)
             .map_err(invalid_rules)?;
     }
     before()?;
     builder.build().map_err(invalid_rules)
+}
+
+/// Git's exclude files for the work tree that contains `root`, rooted at that work tree:
+/// the repository's `info/exclude` (shared by its linked worktrees), then the user's
+/// `core.excludesFile` (or Git's XDG default). Outside a repository Git reads neither.
+fn repository_excludes(
+    root: &Path,
+    before: &mut impl FnMut() -> io::Result<()>,
+) -> io::Result<Vec<Gitignore>> {
+    let Some(work_tree) = root
+        .ancestors()
+        .find(|directory| fs::symlink_metadata(directory.join(".git")).is_ok())
+    else {
+        return Ok(Vec::new());
+    };
+    let mut excludes = Vec::new();
+    if let Some(common) = common_git_directory(work_tree)? {
+        let path = common.join("info").join("exclude");
+        if let Some(bytes) = read_exclude(&path)? {
+            excludes.push(parse_rules_at(work_tree, &path, &bytes, before)?);
+        }
+    }
+    if let Some(path) = ignore::gitignore::gitconfig_excludes_path()
+        && let Some(bytes) = read_exclude(&path)?
+    {
+        excludes.push(parse_rules_at(work_tree, &path, &bytes, before)?);
+    }
+    Ok(excludes)
+}
+
+/// The repository directory holding `info/exclude`: `.git` itself, or for a linked worktree
+/// (a `.git` file naming `gitdir: …/worktrees/<name>`) the common directory it points to.
+fn common_git_directory(work_tree: &Path) -> io::Result<Option<PathBuf>> {
+    let dot_git = work_tree.join(".git");
+    let metadata = fs::metadata(&dot_git)?;
+    if metadata.is_dir() {
+        return Ok(Some(dot_git));
+    }
+    let text = fs::read_to_string(&dot_git)?;
+    let Some(gitdir) = text.strip_prefix("gitdir:").map(str::trim) else {
+        return Ok(None);
+    };
+    let gitdir = work_tree.join(gitdir);
+    match fs::read_to_string(gitdir.join("commondir")) {
+        Ok(common) => Ok(Some(gitdir.join(common.trim()))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(gitdir)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Exclude files live outside the checkout and are often symlinked by dotfile managers, so
+/// unlike the checkout's own ignore files they are followed; size is still bounded.
+fn read_exclude(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    file.take(FILE_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err(invalid_rules("ignore file exceeds 256 KiB"));
+    }
+    Ok(Some(bytes))
+}
+
+/// Whether `directory` is a linked Git worktree: its `.git` is a file naming a gitdir under
+/// another repository's `worktrees/`.
+fn linked_worktree(directory: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(directory.join(".git")) else {
+        return false;
+    };
+    text.strip_prefix("gitdir:").is_some_and(|gitdir| {
+        Path::new(gitdir.trim())
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "worktrees")
+    })
 }
 
 fn matched(rules: &Gitignore, path: &Path, is_dir: bool) -> Option<bool> {

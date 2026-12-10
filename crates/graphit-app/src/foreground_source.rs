@@ -196,6 +196,18 @@ pub(super) fn project_watch_config(
     let ast = AstIgnorePolicy::from_config(config, original.snapshot()).map_err(io_error)?;
     let wiki = KnowledgeIgnorePolicy::resolve(original.snapshot(), config).map_err(io_error)?;
     original.check()?;
+    let mut control_files = vec![
+        project
+            .identity_file()
+            .strip_prefix(project.root())
+            .map_err(io_error)?
+            .to_owned(),
+    ];
+    // Git's info/exclude joins every .gitignore in the AST and Knowledge scopes; an edit
+    // reloads them like a .gitignore edit. A linked worktree's lives in the main checkout.
+    if project.root().join(".git").is_dir() {
+        control_files.push(std::path::PathBuf::from(".git/info/exclude"));
+    }
     Ok(WatchConfig {
         root: project.root().to_owned(),
         ast: IgnoreConfig {
@@ -206,13 +218,7 @@ pub(super) fn project_watch_config(
             filename: Some(wiki.custom_filename().into()),
             defaults: wiki.patterns().to_vec(),
         },
-        control_files: vec![
-            project
-                .identity_file()
-                .strip_prefix(project.root())
-                .map_err(io_error)?
-                .to_owned(),
-        ],
+        control_files,
         control_directories: vec![crate::ast_profile_loader::queries_directory(
             project, config,
         )?],

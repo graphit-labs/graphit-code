@@ -78,9 +78,12 @@ Disabled modules are also left out of agent instructions and the MCP tool list.
 | `ast.grammars_whitelist` / `ast.grammars_blacklist` | empty | restrict or exclude languages |
 
 Exclude paths with ignore files in `.gitignore` syntax: `.gitignore` (everything), `.astignore`
-(code) and `.wikiignore` (Knowledge). They can be nested. As in Git, a negation cannot re-include a
-file whose parent folder is excluded; exclude the folder's contents instead (`generated/*` then
-`!generated/driver.rs`).
+(code) and `.wikiignore` (Knowledge). They can be nested; each module joins its own file with Git's
+rules, and its own file wins. Git's rules are every `.gitignore`, then the repository's
+`.git/info/exclude` and your `core.excludesFile`, in Git's order. As in Git, a negation cannot
+re-include a file whose parent folder is excluded; exclude the folder's contents instead
+(`generated/*` then `!generated/driver.rs`). Linked worktrees inside the checkout (such as
+`.claude/worktrees/`) are never indexed as part of it; submodules and nested repositories are.
 
 ## Git hooks
 

@@ -2226,6 +2226,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn git_exclude_reloads_scopes_and_linked_worktrees_stay_unwatched() {
+        let dir = canonical_tempdir();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        std::fs::create_dir_all(root.join(".git/worktrees/wt")).unwrap();
+        std::fs::create_dir_all(root.join(".claude/worktrees/wt")).unwrap();
+        std::fs::create_dir_all(root.join("local")).unwrap();
+        std::fs::write(
+            root.join(".claude/worktrees/wt/.git"),
+            format!("gitdir: {}\n", root.join(".git/worktrees/wt").display()),
+        )
+        .unwrap();
+        let mut cfg = config(root);
+        cfg.ast.defaults = vec![".git/".into()];
+        cfg.wiki.defaults = cfg.ast.defaults.clone();
+        cfg.control_files = vec![PathBuf::from(".git/info/exclude")];
+        let mut watcher = ProjectWatcher::start(cfg).unwrap();
+
+        let copy = root.join(".claude/worktrees/wt/copy.rs");
+        let visible = root.join("visible.rs");
+        std::fs::write(&copy, "fn copy() {}").unwrap();
+        std::fs::write(&visible, "fn visible() {}").unwrap();
+        let batch = timeout(Duration::from_secs(8), async {
+            loop {
+                let batch = watcher.next().await.expect("watcher open");
+                assert!(!batch.paths.contains(&copy), "{:?}", batch.paths);
+                if batch.paths.contains(&visible) {
+                    return batch;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(batch.error.is_none());
+
+        std::fs::write(root.join(".git/info/exclude"), "local/\n").unwrap();
+        let batch = changed(&mut watcher, &root.join(".git/info/exclude")).await;
+        assert!(batch.rescan && batch.controls_changed && batch.error.is_none());
+        let hidden = root.join("local/hidden.rs");
+        let shown = root.join("shown.rs");
+        std::fs::write(&hidden, "fn hidden() {}").unwrap();
+        std::fs::write(&shown, "fn shown() {}").unwrap();
+        timeout(Duration::from_secs(8), async {
+            loop {
+                let batch = watcher.next().await.expect("watcher open");
+                assert!(!batch.paths.contains(&hidden), "{:?}", batch.paths);
+                if batch.paths.contains(&shown) {
+                    return;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        watcher.stop();
+    }
+
+    #[tokio::test]
     async fn explicit_project_controls_cross_protected_ignore_and_trigger_rescan() {
         let dir = canonical_tempdir();
         std::fs::create_dir_all(dir.path().join(".graphit/ast/queries")).unwrap();

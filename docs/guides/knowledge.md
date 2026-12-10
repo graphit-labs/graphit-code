@@ -17,7 +17,8 @@ and updates pages as you edit files. Your files are never rewritten.
 | `knowledge.include_readme` | `true` |
 | `knowledge.extensions` | `md,markdown,mdx,txt,adoc,rst,puml,plantuml,yaml,yml,json,proto,graphql,gql,wsdl,xml` |
 
-Exclude files with `.wikiignore` (`.gitignore` syntax). Optional front matter sets a page's title,
+Exclude files with `.wikiignore` (`.gitignore` syntax); Git's ignore rules apply too
+([configuration](configuration.md)). Optional front matter sets a page's title,
 summary and a stable slug (`id`):
 
 ```markdown

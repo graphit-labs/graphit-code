@@ -285,21 +285,6 @@ fn ignore_scope(
         ),
     }
 }
-/// Whether `directory` is a linked Git worktree (such as an agent's `.claude/worktrees/*`
-/// copy): another checkout of the repository, selected as its own project instead.
-/// Submodules and nested repositories stay part of this one.
-fn linked_worktree(directory: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(directory.join(".git")) else {
-        return false;
-    };
-    text.strip_prefix("gitdir:").is_some_and(|gitdir| {
-        let gitdir = Path::new(gitdir.trim());
-        gitdir
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == "worktrees")
-    })
-}
 fn discover(
     scope: &PublicationScope,
     input: &ProjectSelectionCriteria<'_>,
@@ -369,10 +354,7 @@ fn discover(
         let parent = relative.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let policy = scopes.get(parent).ok_or(io::ErrorKind::InvalidData)?;
         if directory {
-            if !coverage.descends(relative)
-                || !policy.should_descend(relative)?
-                || linked_worktree(entry.path())
-            {
+            if !coverage.descends(relative) || !policy.should_descend(relative)? {
                 walk.skip_current_dir();
                 continue;
             }
