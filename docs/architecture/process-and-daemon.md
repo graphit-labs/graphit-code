@@ -15,8 +15,26 @@ the `*_entry.rs` CLI client modules.
 user service (systemd user unit, launchd agent or Task Scheduler task; on Linux without a user
 manager, a detached process). The service runs `graphit daemon --managed`, which takes
 `daemon.pid`, creates the runtime key, binds the listener (`mcp.host`, default `127.0.0.1`;
-`mcp.port`, default ephemeral) and publishes `<global>/daemon/mcp.json`. `graphit daemon
+`mcp.port`, default ephemeral) and, when `ui.port` is set, a second listener for the web UI
+(`ui.host`, default `mcp.host`), then publishes `<global>/daemon/mcp.json` with the MCP
+listener's address. `graphit daemon
 foreground` runs the same thing in a terminal. Shutdown removes the discovery file and key.
+
+## Listeners and probes
+
+One router serves both listeners (`source_server::serve_composed`). Without `ui.port` one
+listener serves everything. With it, `source_server/surface.rs` splits the routes: the MCP
+listener serves the machine surface (`/mcp`, `/admin/*` including `/admin/mcp` and the CLI's
+daemon, project, package and role routes, `/roles/*`, `/.well-known/*`, the native
+`/api/graphs/*`, `/api/tasks/native/*` and `/api/now/subscribe`) and the UI listener everything
+else (pages, `/auth/*`, the browser `/api/*`, including a Live run's per-turn MCP bridge, which the
+run reaches on the UI listener); a route outside a listener's surface answers 404. The local UI's
+origin checks and the URL `graphit ui` opens use the UI listener's address.
+
+`/healthz` and `/readyz` (`source_server/probes.rs`) are merged after the UI origin and MCP OAuth
+layers, so they answer any `Host` without credentials and on both listeners. Readiness is 503
+`stopping` once the daemon's stop token is cancelled and `projects_unavailable` when the live
+project selection cannot be read.
 
 ## Project supervision and indexing
 

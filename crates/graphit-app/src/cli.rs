@@ -1977,6 +1977,8 @@ fn environment_keys() -> io::Result<Vec<ConfigKey>> {
                 "ai.cli",
                 "mcp.host",
                 "mcp.port",
+                "ui.host",
+                "ui.port",
                 graphit_data::LocalGraphPolicy::CONFIG_KEY,
                 "task.browser",
                 "ast.scip.enabled",

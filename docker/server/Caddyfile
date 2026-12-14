@@ -8,7 +8,15 @@
 }
 
 {$CODE_HOST} {
-	reverse_proxy graphit:8081
+	# MCP and its OAuth discovery on the MCP port, people on the web UI's port. The CLI's
+	# /admin routes stay inside the container.
+	@mcp path /mcp /mcp/* /.well-known/*
+	handle @mcp {
+		reverse_proxy graphit:8081
+	}
+	handle {
+		reverse_proxy graphit:8080
+	}
 }
 
 {$S3_HOST} {

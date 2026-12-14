@@ -17,8 +17,10 @@ Credentials and model-service endpoints are not keys; they belong to providers a
 |---|---|---|
 | `agent` | `opencode` | Your default agent: `init`/`sync` without `--agent` and the headless runs (Live search, Dream, roles) use it; `init` sets it globally when it is not set; global only (`config set`/`unset` write it to the installation even without `--global`); `config set`/`unset` restarts a running daemon, and a daemon started with another agent restarts on the next `init`, `mcp` or `ui` |
 | `ai.cli` | the default agent's executable | Another executable for the default agent, used by Live search, Dream and agent hooks (global only, written to the installation even without `--global`; `config set`/`unset` restarts a running daemon) |
-| `mcp.host` | `127.0.0.1` | Daemon listener address (MCP and web UI) |
+| `mcp.host` | `127.0.0.1` | Daemon listener address: MCP, the CLI's control routes and, without `ui.port`, the web UI |
 | `mcp.port` | `0` (random free port) | Daemon listener port |
+| `ui.port` | unset (the UI shares `mcp.port`) | Gives the web UI its own listener on this port (`0`: a random free port); the MCP port then serves only MCP, the CLI and agents. Must differ from `mcp.port`. The container image sets `8080` |
+| `ui.host` | `mcp.host` | Address of the web UI's own listener (with `ui.port`) |
 | `search.rerank` | `false` | Rerank AST and Knowledge search results |
 | `models.idle_timeout_seconds` | `300` | Unload idle local models after this many seconds (global) |
 | `models.auto_download` | `true` (`false` in development builds) | While the local provider is active, the daemon downloads its models in the background (global; restart the daemon) |

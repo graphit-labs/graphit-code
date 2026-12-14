@@ -48,6 +48,7 @@ ENV HOME=/home/graphit \
     GRAPHIT_AGENT=codex \
     GRAPHIT_MCP__HOST=0.0.0.0 \
     GRAPHIT_MCP__PORT=8081 \
+    GRAPHIT_UI__PORT=8080 \
     GRAPHIT_MODULES__AGENT=false \
     GRAPHIT_MODULES__DREAM=false \
     GRAPHIT_MODULES__DAEMON_UI=true
@@ -55,7 +56,8 @@ ENV HOME=/home/graphit \
 USER graphit
 WORKDIR /workspace
 VOLUME ["/home/graphit/.graphit"]
-EXPOSE 8081
+# 8080: web UI; 8081: MCP and the CLI. Both answer /healthz and /readyz.
+EXPOSE 8080 8081
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD graphit --non-interactive daemon status >/dev/null

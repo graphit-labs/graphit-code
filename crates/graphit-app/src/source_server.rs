@@ -73,12 +73,14 @@ mod memory_index;
 mod module_skill;
 mod native_installation;
 mod native_publication;
+mod probes;
 pub(crate) mod project_hook;
 mod projects;
 mod record_tools;
 mod remote_hub_catalog;
 pub(crate) mod remote_native;
 mod semantic;
+mod surface;
 mod sync;
 mod unified_search;
 pub(crate) mod web_authored_resources;
@@ -872,30 +874,42 @@ impl SourceServer {
 
     /// Serves the listener already reserved by Core. No bind probe or credential discovery.
     pub async fn serve(&self, listener: BoundListener) -> io::Result<()> {
-        self.serve_composed(listener, crate::foreground_ui::router(), None)
+        self.serve_composed(listener, None, crate::foreground_ui::router(), None)
             .await
     }
 
     pub(crate) async fn serve_composed(
         &self,
         listener: BoundListener,
+        ui_listener: Option<BoundListener>,
         additional: Router,
         ui_url: Option<String>,
     ) -> io::Result<()> {
-        if !listener.address().ip().is_loopback() && !listener.address().ip().is_unspecified() {
+        let accepted = |listener: &BoundListener| {
+            let ip = listener.address().ip();
+            ip.is_loopback() || ip.is_unspecified()
+        };
+        if !accepted(&listener) || ui_listener.as_ref().is_some_and(|ui| !accepted(ui)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Source listener requires loopback or an explicit wildcard address",
             ));
         }
-        let local_address = listener.address();
+        // The browser reaches the UI on its own listener when there is one.
+        let local_address = ui_listener
+            .as_ref()
+            .map_or_else(|| listener.address(), BoundListener::address);
         let local_url = local_address
             .ip()
             .is_loopback()
             .then(|| format!("http://{local_address}{}", crate::foreground_ui::ENTRY));
-        let listener = listener.into_listener();
-        listener.set_nonblocking(true)?;
-        let mut listener = tokio::net::TcpListener::from_std(listener)?;
+        let open = |listener: BoundListener| -> io::Result<tokio::net::TcpListener> {
+            let listener = listener.into_listener();
+            listener.set_nonblocking(true)?;
+            tokio::net::TcpListener::from_std(listener)
+        };
+        let mut listener = open(listener)?;
+        let mut ui_listener = ui_listener.map(open).transpose()?;
         // Loopback hosts plus the public UI origin and MCP resource, which reach the
         // listener through a reverse proxy with their own Host header.
         let mut allowed_hosts = StreamableHttpServerConfig::default().allowed_hosts;
@@ -958,7 +972,18 @@ impl SourceServer {
             .layer(axum::middleware::from_fn_with_state(
                 self.0.web.clone(),
                 mcp_oauth::guard,
-            ));
+            ))
+            // After the layers: probes answer any Host without the UI or OAuth guards.
+            .merge(probes::router(self.clone()));
+        // With a UI listener, each listener serves only its own surface.
+        let (router, ui_router) = if ui_listener.is_some() {
+            (
+                surface::restrict(router.clone(), surface::Surface::Machine),
+                surface::restrict(router, surface::Surface::Browser),
+            )
+        } else {
+            (router.clone(), router)
+        };
         let mut connections = JoinSet::new();
         let mut result = Ok(());
         loop {
@@ -974,9 +999,15 @@ impl SourceServer {
                 (stream, _) = axum::serve::Listener::accept(&mut listener) => {
                     connections.spawn(serve_http_connection(stream, router.clone(), stop.clone()));
                 }
+                (stream, _) = async {
+                    axum::serve::Listener::accept(ui_listener.as_mut().expect("UI listener")).await
+                }, if ui_listener.is_some() => {
+                    connections.spawn(serve_http_connection(stream, ui_router.clone(), stop.clone()));
+                }
             }
         }
         drop(listener);
+        drop(ui_listener);
         stop.cancel();
         // HTTP cancellation stops ingress; accepted native jobs retain their owners until joined.
         let joined = self.shutdown().await;
@@ -1922,6 +1953,7 @@ impl Handlers {
         server
             .serve_composed(
                 listener,
+                None,
                 crate::foreground_ui::router().merge(Self::router(server)),
                 None,
             )

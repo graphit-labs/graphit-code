@@ -157,6 +157,8 @@ pub struct ForegroundSource {
     memory_job_resources: std::sync::Weak<crate::foreground_memory_jobs::MemoryJobResources>,
     supervisors: graphit_daemon::supervisor::ProjectSupervisors,
     listener: Option<BoundListener>,
+    /// The web UI's own listener when `ui.port` is set; otherwise the UI shares `listener`.
+    ui_listener: Option<BoundListener>,
     record: Option<DiscoveryRecord>,
     policy: HubResourcePolicy,
 }
@@ -1669,11 +1671,34 @@ impl ForegroundSource {
         let port = config
             .get::<u16>(&ConfigKey::new("mcp.port")?)?
             .unwrap_or(0);
-        let ports =
+        let selection = |port: u16| {
             NonZeroU16::new(port).map_or(PortSelection::Ephemeral, |port| PortSelection::Range {
                 first: port,
                 last: port,
-            });
+            })
+        };
+        let ports = selection(port);
+        // `ui.port` gives the web UI its own listener (on `ui.host`, else `mcp.host`).
+        let ui = match config.get::<u16>(&ConfigKey::new("ui.port")?)? {
+            None => None,
+            Some(ui_port) => {
+                let ui_address = match config.get::<String>(&ConfigKey::new("ui.host")?)? {
+                    Some(host) => host.parse::<IpAddr>().map_err(io_error)?,
+                    None => address,
+                };
+                if !ui_address.is_loopback() && !ui_address.is_unspecified() {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+                }
+                if ui_port != 0 && ui_port == port {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "ui.port must differ from mcp.port",
+                    )
+                    .into());
+                }
+                Some((ui_address, selection(ui_port)))
+            }
+        };
         let mut identities = Vec::with_capacity(inputs.len());
         for input in inputs {
             if input.project.brand() != installation.brand() {
@@ -1885,6 +1910,7 @@ impl ForegroundSource {
             memory_job_resources: std::sync::Weak::new(),
             supervisors: graphit_daemon::supervisor::ProjectSupervisors::default(),
             listener: None,
+            ui_listener: None,
             record: None,
             policy,
         };
@@ -2059,14 +2085,32 @@ impl ForegroundSource {
                 original.cancellation(),
             )
             .map_err(io_error)?;
-            let address = source_discovery::local_address(&listener)?;
+            let mut browser_address = source_discovery::local_address(&listener)?;
             owner.listener = Some(listener);
+            if let Some((ui_address, ui_ports)) = ui {
+                let ui_listener = tcp_listener::reserve(
+                    Options {
+                        address: ui_address,
+                        ports: ui_ports,
+                        timeout: {
+                            original.check()?;
+                            startup_deadline
+                                .checked_duration_since(Instant::now())
+                                .ok_or(io::ErrorKind::TimedOut)?
+                        },
+                    },
+                    original.cancellation(),
+                )
+                .map_err(io_error)?;
+                browser_address = source_discovery::local_address(&ui_listener)?;
+                owner.ui_listener = Some(ui_listener);
+            }
             let server = owner.server.as_ref().expect("captured Source server");
             owner.tasks = Some(ForegroundTasks::new(
                 Arc::clone(&owner.auth),
                 server.task_server()?,
                 task_config,
-                address,
+                browser_address,
                 stop,
                 server.web_access(),
                 original.snapshot(),
@@ -2765,7 +2809,11 @@ impl ForegroundSource {
         // server task here so other startup/refresh awaits cannot stop polling it.
         let mut serving = tokio::task::JoinSet::new();
         let http = server.clone();
-        serving.spawn(async move { http.serve_composed(listener, additional, ui_url).await });
+        let ui_listener = self.ui_listener.take();
+        serving.spawn(async move {
+            http.serve_composed(listener, ui_listener, additional, ui_url)
+                .await
+        });
         let served = async {
             serving
                 .join_next()
@@ -3061,6 +3109,7 @@ impl ForegroundSource {
             watcher.stop();
         }
         self.listener.take();
+        self.ui_listener.take();
         let mut first_error = None;
         if let Some(user) = self.user_dream.as_mut()
             && let Err(error) = user.shutdown().await
@@ -3208,6 +3257,55 @@ mod query_config_tests {
                     &brand,
                     ConfigSource::Command,
                     [(ConfigKey::new("mcp.host").unwrap(), serde_json::json!(host))],
+                )
+                .unwrap()],
+            )
+            .unwrap();
+            let policy = HubResourcePolicy::resolve(&config).unwrap();
+            let cancel = Cancellation::default();
+            let original = policy.request_context(Instant::now(), &cancel).unwrap();
+            let error = ForegroundSource::start(
+                &installation,
+                &[],
+                0,
+                &config,
+                NativeBinding::Codex,
+                &original,
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.error.kind(), io::ErrorKind::InvalidInput);
+            assert!(!root.exists());
+        }
+    }
+
+    #[test]
+    fn ui_listener_config_is_rejected_before_installation_effects() {
+        let cases = [
+            vec![
+                ("mcp.port", serde_json::json!(8123)),
+                ("ui.port", serde_json::json!(8123)),
+            ],
+            vec![
+                ("ui.port", serde_json::json!(8080)),
+                ("ui.host", serde_json::json!("192.0.2.1")),
+            ],
+        ];
+        for settings in cases {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("absent-installation");
+            let brand = graphit_core::brand::Brand::default();
+            let installation =
+                InstallationPaths::resolve(brand.clone(), directory.path(), None, Some(&root))
+                    .unwrap();
+            let config = ConfigSnapshot::new(
+                &brand,
+                [ConfigDocument::new(
+                    &brand,
+                    ConfigSource::Command,
+                    settings
+                        .into_iter()
+                        .map(|(key, value)| (ConfigKey::new(key).unwrap(), value)),
                 )
                 .unwrap()],
             )

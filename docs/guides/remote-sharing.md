@@ -136,8 +136,8 @@ answers that it requires native credentials. Per-user project access for those c
 
 ## Run a shared server in a container
 
-The image `ghcr.io/graphit-labs/graphit-code` runs the daemon with the web UI and HTTP MCP on port
-8081. It holds a release package on Debian 13 with Git 2.56 (native Git hooks need 2.54 or newer)
+The image `ghcr.io/graphit-labs/graphit-code` runs the daemon with the web UI on port 8080 and
+HTTP MCP on port 8081. It holds a release package on Debian 13 with Git 2.56 (native Git hooks need 2.54 or newer)
 and runs as UID/GID 10001.
 
 | Path or variable | In the image |
@@ -145,7 +145,8 @@ and runs as UID/GID 10001.
 | `/home/graphit/.graphit` (volume) | installation state: config, `auth.json`, indexes, records |
 | `/workspace` | working directory; mount repositories below it, writable by UID 10001 |
 | `GRAPHIT_AGENT` | `codex`: the agent whose instructions the daemon serves (required) |
-| `GRAPHIT_MCP__HOST` / `GRAPHIT_MCP__PORT` | `0.0.0.0` / `8081` |
+| `GRAPHIT_MCP__HOST` / `GRAPHIT_MCP__PORT` | `0.0.0.0` / `8081`: MCP, its OAuth metadata and the CLI |
+| `GRAPHIT_UI__PORT` | `8080`: the web UI, `/auth` and the browser API (`GRAPHIT_UI__HOST` defaults to the MCP host) |
 | `GRAPHIT_MODULES__AGENT` | `false` (no agent CLI in the image) |
 | `GRAPHIT_MODULES__DREAM` | `false` |
 | `GRAPHIT_TASK__BROWSER` | unset; web sign-in settings such as `public_origin` |
@@ -180,7 +181,7 @@ docker run --rm -v graphit-data:/home/graphit/.graphit -v /srv/graphit/credentia
   ghcr.io/graphit-labs/graphit-code:latest graphit --non-interactive login --provider company \
   --profile company --service-credential-file /run/secrets/credential
 # 2. The daemon, with Broker sign-in for the web UI
-docker run -d --name graphit --restart unless-stopped -p 127.0.0.1:8081:8081 \
+docker run -d --name graphit --restart unless-stopped -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 \
   -v graphit-data:/home/graphit/.graphit -v /srv/repos:/workspace \
   -e GRAPHIT_TASK__BROWSER='{"public_origin":"https://graphit.example.com"}' \
   ghcr.io/graphit-labs/graphit-code:latest
@@ -193,14 +194,27 @@ The Broker must accept `https://broker.example.com/v1` (web UI sign-in) and the 
 the projects (the console's **Access**). With Broker storage, their Task and Memory records
 live in the Broker's bucket under `v1/projects/<id>/corpora/`.
 
-- **TLS**: publish the port on loopback and put a reverse proxy with a certificate in front
-  (Caddy, nginx, a cloud load balancer). Keep the `Host` header and do not buffer responses
-  (`/mcp` and `/api/live` stream). Web MCP clients and Broker sign-in need the public HTTPS URL.
+- **TLS**: publish the ports on loopback and put a reverse proxy with a certificate in front
+  (Caddy, nginx, a cloud load balancer). Send `/mcp`, `/mcp/*` and `/.well-known/*` to 8081 and
+  everything else to 8080; the CLI's `/admin/*` routes need not be public. Keep the `Host` header
+  and do not buffer responses (`/mcp` and `/api/live` stream). Web MCP clients and Broker sign-in
+  need the public HTTPS URL. Each port can also get its own host name, firewall rule or load
+  balancer.
 - **Startup scripts**: executables in `/docker-entrypoint.d` run in name order before the
   daemon; a failing script stops startup.
-- **Health and shutdown**: the image's health check runs `graphit daemon status`;
-  `docker stop --time 15 graphit` stops it cleanly. State stays in the volume, project data in
-  each repository's `.graphit/`; web sign-ins end with the process.
+- **Health and shutdown**: both ports answer `/healthz` (liveness: 200 while the process
+  answers) and `/readyz` (readiness: 200 while the daemon admits work, 503 once it stops), without
+  credentials and whatever the `Host`. The image's own health check runs `graphit daemon status`;
+  `docker stop --time 15 graphit` stops it cleanly. In Kubernetes:
+
+  ```yaml
+  ports: [{name: ui, containerPort: 8080}, {name: mcp, containerPort: 8081}]
+  livenessProbe: {httpGet: {path: /healthz, port: mcp}, periodSeconds: 10}
+  readinessProbe: {httpGet: {path: /readyz, port: mcp}, periodSeconds: 5}
+  ```
+
+  State stays in the volume, project data in each repository's `.graphit/`; web sign-ins end
+  with the process.
 - **GPU**: the image has the Vulkan loader; pass the GPU with its Vulkan driver (NVIDIA:
   `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=compute,graphics`; Mesa drivers: `--device /dev/dri`
   in a derived image with `mesa-vulkan-drivers`) and set `vulkan` on the provider
@@ -258,7 +272,9 @@ To rotate the token, replace `server/credential` and run the `login` line again
 (`docker compose exec -T graphit graphit …` while the service runs).
 
 The web UI is at `https://$CODE_HOST/`, the Broker console at `https://$BROKER_HOST/admin/` and
-the MCP URL for web clients is `https://$CODE_HOST/mcp`.
+the MCP URL for web clients is `https://$CODE_HOST/mcp`. Caddy sends `/mcp` and `/.well-known/*`
+to the MCP port (8081) and everything else to the web UI's port (8080); the CLI's `/admin/*`
+routes are not published.
 
 The stack also has a `graphit-worker` service that indexes the repositories registered in the
 Broker console and publishes every branch to the Hub; the `graphit` service never runs those

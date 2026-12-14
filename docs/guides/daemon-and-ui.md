@@ -31,7 +31,15 @@ graphit daemon uninstall
 
 It listens on `127.0.0.1` and a random free port (`mcp.host`, `mcp.port`). `graphit ui --no-open`
 prints the current URL; set a fixed port with `graphit config --global set mcp.port 8081` and
-restart. Logs go to your service manager (for example `journalctl --user`); set `RUST_LOG=debug`
+restart. To give the web UI its own port, set `ui.port` (for example `8080`, and `ui.host` for
+another address): the UI and its `/api` and `/auth` routes move there, and `mcp.port` keeps MCP,
+the CLI and the agents.
+
+Both listeners answer two unauthenticated probes for monitors, load balancers and orchestrators,
+whatever `Host` they send: `/healthz` (liveness) returns 200 `{"status":"ok"}` while the process
+answers, and `/readyz` (readiness) returns 200 `{"status":"ready"}` while the daemon admits work
+and 503 (`stopping`, `projects_unavailable`) otherwise. An indexing worker (`daemon.mode
+worker`) has no listener; `graphit daemon status` reports it. Logs go to your service manager (for example `journalctl --user`); set `RUST_LOG=debug`
 for more detail.
 
 ## Projects

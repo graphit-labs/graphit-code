@@ -616,7 +616,7 @@ jobs:
           docker volume create "$volume"
           # Hermetic lifecycle: the local models (1.7 GB from Hugging Face) are not downloaded here.
           docker run -d --name "$name" --health-interval=1s --health-start-interval=1s \
-            --health-start-period=5s -p 127.0.0.1::8081 -e GRAPHIT_MODELS__AUTO_DOWNLOAD=false \
+            --health-start-period=5s -p 127.0.0.1::8080 -p 127.0.0.1::8081 -e GRAPHIT_MODELS__AUTO_DOWNLOAD=false \
             -v "$volume:/home/graphit/.graphit" graphit-code:release-validation
           for phase in first restart; do
             if [ "$phase" = restart ]; then docker start "$name"; fi
@@ -637,6 +637,16 @@ jobs:
               --header 'Content-Type: application/json' --header 'X-Graphit-Auth-Origin: runtime' \
               --data '{"operation":"status"}' "http://$published/admin/daemon")
             case "$status" in 401|403) ;; *) echo "Unauthenticated admin access returned $status" >&2; exit 1 ;; esac
+            ui=$(docker port "$name" 8080/tcp)
+            code_of() { curl --silent --show-error --connect-timeout 5 --max-time 10 --output /dev/null --write-out '%{http_code}' "$@"; }
+            for base in "$published" "$ui"; do
+              for probe in healthz readyz; do
+                test "$(code_of "http://$base/$probe")" = 200 || { echo "/$probe on $base" >&2; exit 1; }
+              done
+            done
+            test "$(code_of "http://$ui/favicon.svg")" = 200 || { echo "UI not served on 8080" >&2; exit 1; }
+            test "$(code_of "http://$published/favicon.svg")" = 404 || { echo "UI served on the MCP port" >&2; exit 1; }
+            test "$(code_of --data '{}' "http://$ui/mcp")" = 404 || { echo "MCP served on the UI port" >&2; exit 1; }
             docker stop --time 15 "$name"
             code=$(docker container inspect --format '{{.State.ExitCode}}' "$name")
             case "$code" in 0|130) ;; *) docker logs "$name"; exit 1 ;; esac

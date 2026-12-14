@@ -29,7 +29,7 @@ into bug reports.
 | `the daemon cannot start: agent "…"` (or the service log says `not started`) | The configured `agent` is not a known agent, so the daemon is not started and the service is not restarted. `graphit config --global set agent <name>` corrects it. |
 | A project is not indexed after its folder moved | The daemon skips checkouts it cannot find and logs `skipped unavailable checkout`. Run `graphit init` in the new folder. |
 | Two daemons fight | Do not run `daemon foreground` while the service runs; `graphit daemon stop` first. |
-| UI port changed | The default port is random. Use `graphit ui --no-open` or set `mcp.port`. |
+| UI port changed | The default port is random. Use `graphit ui --no-open` or set `mcp.port` (or `ui.port` for a UI port of its own). |
 | Live search names another agent than the configured one | The daemon reads `agent` when it starts; `graphit config set agent <name>` or `graphit daemon restart` makes it use the configured one. `graphit daemon status --json` shows the daemon's `agent`. |
 | A setting has no effect | Listener and browser settings need `graphit daemon restart`; `graphit config set agent`/`ai.cli` restart a running daemon themselves. `graphit config get <key>` shows which layer wins. |
 

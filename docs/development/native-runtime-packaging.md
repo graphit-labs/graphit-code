@@ -113,10 +113,11 @@ the runtime adds `ca-certificates`, `libcurl4t64`, `libexpat1`, `tzdata` and `do
 indexing worker runs the SCIP images through it when the host's Docker socket is mounted).
 
 - User `graphit` (UID/GID 10001), `HOME=/home/graphit`, `VOLUME /home/graphit/.graphit`,
-  working directory `/workspace` (mount repositories under it), port 8081.
+  working directory `/workspace` (mount repositories under it), ports 8080 (web UI) and 8081
+  (MCP and the CLI), both answering `/healthz` and `/readyz`.
 - Environment: `GRAPHIT_GLOBAL_DIR=/home/graphit/.graphit`, `GRAPHIT_AGENT=codex` (the daemon
   needs a configured agent), `GRAPHIT_MCP__HOST=0.0.0.0`,
-  `GRAPHIT_MCP__PORT=8081`, `GRAPHIT_MODULES__AGENT=false`, `GRAPHIT_MODULES__DREAM=false`,
+  `GRAPHIT_MCP__PORT=8081`, `GRAPHIT_UI__PORT=8080`, `GRAPHIT_MODULES__AGENT=false`, `GRAPHIT_MODULES__DREAM=false`,
   `GRAPHIT_MODULES__DAEMON_UI=true`, `GRAPHIT_ENTRYPOINT_HOOKS_DIR=/docker-entrypoint.d`.
 - Entrypoint `scripts/graphit-entrypoint.sh`: checks the state directory, runs the executables
   in `/docker-entrypoint.d` in name order, then
