@@ -235,7 +235,7 @@ then on every agent run made for them uses it: Live search, Answer refinement an
 models. It always wins over the key in the container's environment, which may not exist; nobody
 else's runs use it. Removing it goes back to the server's key.
 
-**Setup.** Graphit Broker 0.8.0 or newer, the server signed in with a service credential, and
+**Setup.** Graphit Broker 0.8.1 or newer, the server signed in with a service credential, and
 `ai_keys` in its service identity's grant. Until then the dialog says what is missing and everyone
 keeps using the server's key. Web Live search itself is off until the server's browser settings
 turn it on: `GRAPHIT_TASK__BROWSER='{"public_origin":"https://graphit.example.com","live_search":true}'`.

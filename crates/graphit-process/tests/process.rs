@@ -1,8 +1,7 @@
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_process::{
-    Chunk, Counts, Failure, IgnoreChunks, IncrementalSink, InvalidRequest, Isolation, Limits,
-    Outcome, Reason, Request, Retention, SinkFailure, Stage, Stream, run, run_inherited,
-    run_isolated, spawn_piped,
+    Chunk, Counts, Failure, IgnoreChunks, IncrementalSink, InvalidRequest, Limits, Outcome, Reason,
+    Request, Retention, SinkFailure, Stage, Stream, run, run_inherited,
 };
 use secrecy::zeroize::Zeroizing;
 use std::{
@@ -390,6 +389,8 @@ async fn detached_child_survives_commit_and_cancel_stops_it() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn isolated_children_cannot_read_each_other() {
+    use graphit_process::{Isolation, run_isolated, spawn_piped};
+
     let dir = TempDir::new().unwrap();
     let domain = Isolation::Domain { mounts: false };
     assert!(domain.enforced(), "this kernel has no Landlock");
