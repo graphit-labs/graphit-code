@@ -1,12 +1,15 @@
+import { useState } from 'react'
 import { NavLink } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, KeyRound } from 'lucide-react'
 import { useCapabilities } from '@/api/queries'
 import { visibleNav } from '@/app/nav'
+import { Button } from '@/components/ui/button'
 import { Sheet } from '@/components/ui/dialog'
 import { Segmented, SegmentedItem } from '@/components/ui/segmented'
 import { Separator } from '@/components/ui/separator'
 import { MOCK_SCENARIOS, mockMode, mockScenario, setMock } from '@/mocks/control'
+import { AiKeysDialog } from '@/features/account/AiKeysDialog'
 import { cn } from '@/lib/utils'
 import { AccountSummary } from './AccountMenu'
 import { InlinePreferences } from './Preferences'
@@ -15,6 +18,7 @@ import { InlinePreferences } from './Preferences'
 export function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useTranslation()
   const caps = useCapabilities()
+  const [keys, setKeys] = useState(false)
   const secondary = visibleNav(caps.data).filter((area) => !area.primary)
 
   return (
@@ -43,6 +47,13 @@ export function MoreSheet({ open, onOpenChange }: { open: boolean; onOpenChange:
         <div className="-mx-2">
           <AccountSummary />
         </div>
+        {caps.data?.mode === 'broker' && (
+          <Button className="w-full" onClick={() => setKeys(true)}>
+            <KeyRound />
+            {t('aiKeys.menu')}
+          </Button>
+        )}
+        <AiKeysDialog open={keys} onOpenChange={setKeys} />
         {import.meta.env.DEV && (
           <>
             <Separator />

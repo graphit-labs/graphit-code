@@ -292,6 +292,7 @@ impl<'a> Corpus<'a> {
         MeshGraph {
             format: GRAPH_FORMAT.to_owned(),
             scope,
+            as_of: None,
             systems,
             edges,
         }
@@ -322,6 +323,8 @@ impl<'a> Corpus<'a> {
         Some(SystemDetail {
             format: SYSTEM_FORMAT.to_owned(),
             scope,
+            as_of: None,
+            revision: None,
             system: self.node(system, Some(&document.version))?,
             document: document.clone(),
             inbound,

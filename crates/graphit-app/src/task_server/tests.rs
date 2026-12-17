@@ -911,3 +911,18 @@ fn storage_io_failure_mapping_preserves_auth_and_never_exposes_private_causes() 
         assert!(!serde_json::to_string(&failure).unwrap().contains("canary"));
     }
 }
+
+#[test]
+fn refused_mesh_requests_are_not_server_errors() {
+    for (code, status) in [
+        ("project_access_denied", StatusCode::FORBIDDEN),
+        ("mesh_system_not_found", StatusCode::NOT_FOUND),
+        ("mesh_revision_not_found", StatusCode::NOT_FOUND),
+        ("invalid_time", StatusCode::BAD_REQUEST),
+        ("target_unknown", StatusCode::BAD_REQUEST),
+        ("target_conflicts", StatusCode::CONFLICT),
+        ("mesh_unavailable", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        assert_eq!(Failure::new(code).status(), status, "{code}");
+    }
+}

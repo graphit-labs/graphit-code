@@ -73,6 +73,10 @@ pub(super) fn command(
                     push(&["--strict-mcp-config", "--permission-mode", "dontAsk"]);
                     push(&["--tools", CLAUDE_READ_TOOLS]);
                     push(&["--allowedTools", &format!("{CLAUDE_READ_TOOLS},{graphit}")]);
+                    if launch.isolated {
+                        // Claude's own environment holds the key the run uses.
+                        push(&["--disallowedTools", "Read(//proc/**)"]);
+                    }
                 }
                 Access::Write => {
                     push(&["--permission-mode", "acceptEdits"]);
@@ -185,7 +189,14 @@ pub(super) async fn run(
         stderr: Vec::new(),
         failure: None,
     };
-    let result = graphit_process::run(request, Retention::None, &mut lines, original).await;
+    let result = graphit_process::run_isolated(
+        request,
+        super::isolation(launch.binding, launch.isolated),
+        Retention::None,
+        &mut lines,
+        original,
+    )
+    .await;
     if let Some(error) = lines.failure.take() {
         return Err(error);
     }
@@ -441,7 +452,9 @@ impl Decoder {
                 output: item["aggregated_output"].clone(),
             }],
             (Some("turn.completed"), _) => {
+                // Codex also reports each reconnection as an `error` before it recovers.
                 self.completed = true;
+                self.error = None;
                 Vec::new()
             }
             (Some("turn.failed"), _) => {

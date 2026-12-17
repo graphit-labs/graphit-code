@@ -44,9 +44,13 @@ export async function get<T>(path: string, schema: z.ZodType<T>, signal?: AbortS
 }
 
 /** Every daemon operation is a JSON POST marked as a UI request (the server rejects others). */
-export async function post<T>(path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+export function post<T>(path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
+  return send('POST', path, body, schema, signal)
+}
+
+export async function send<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
-    method: 'POST',
+    method,
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Graphit-Request': 'ui' },
     body: JSON.stringify(body ?? {}),
     signal,

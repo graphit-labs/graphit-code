@@ -1,4 +1,5 @@
 //! Broker identity verification. Identity does not confer a role or permission.
+pub mod ai_keys;
 mod json;
 pub mod oauth;
 pub mod project_access;

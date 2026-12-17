@@ -618,7 +618,9 @@ impl Failure {
     fn status(&self) -> StatusCode {
         match self.code {
             "credential_required" | "credential_origin_required" => StatusCode::UNAUTHORIZED,
-            "authentication_or_permission_denied" => StatusCode::FORBIDDEN,
+            "authentication_or_permission_denied"
+            | "project_access_denied"
+            | "broker_identity_required" => StatusCode::FORBIDDEN,
             "invalid_arguments"
             | "invalid_selection"
             | "selection_ambiguous"
@@ -627,6 +629,35 @@ impl Failure {
             | "invalid_specification"
             | "invalid_task_links"
             | "wrong_admission" => StatusCode::BAD_REQUEST,
+            // The service mesh: a refused write or read explains itself.
+            "invalid_identity"
+            | "invalid_resource_identity"
+            | "invalid_time"
+            | "invalid_versions"
+            | "invalid_mesh_file"
+            | "evidence_required"
+            | "system_required"
+            | "target_required"
+            | "target_unknown"
+            | "target_name_required"
+            | "target_not_allowed"
+            | "target_is_self"
+            | "target_is_resource"
+            | "mesh_file_local_only" => StatusCode::BAD_REQUEST,
+            "target_ambiguous"
+            | "target_conflicts"
+            | "alias_conflicts"
+            | "alias_taken"
+            | "external_conflicts"
+            | "external_taken"
+            | "external_in_use"
+            | "resource_conflicts"
+            | "mesh_file_is_current"
+            | "mesh_version_not_checked_out" => StatusCode::CONFLICT,
+            "mesh_system_not_found" | "mesh_revision_not_found" | "mesh_entry_not_found" => {
+                StatusCode::NOT_FOUND
+            }
+            "mesh_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
             "task_not_found" | "session_not_found" => StatusCode::NOT_FOUND,
             "selection_unavailable" => StatusCode::NOT_FOUND,
             "cancelled" | "deadline" | "request_cancelled_or_expired" => {

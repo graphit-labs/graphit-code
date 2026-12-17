@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw'
-import { externalSlug, MESH_KINDS, MESH_ROLES, MESH_WRITE_SIDES, type MeshEntry, type MeshFile, type MeshKind, type MeshNodeType, type MeshRole, type MeshTarget, type MeshWriteSide } from '@/api/mesh'
+import { externalSlug, MESH_KINDS, MESH_ROLES, MESH_WRITE_SIDES, type MeshChange, type MeshEntry, type MeshFile, type MeshKind, type MeshNodeType, type MeshRole, type MeshTarget, type MeshWriteSide } from '@/api/mesh'
 import { mockMode, mockScenario } from './control'
 import {
   impactSource,
@@ -29,7 +29,8 @@ import { fail, latency } from './util'
  * `.graphit/mesh.yaml` with strict save and delete (crates/graphit-app/src/mesh_local.rs): a
  * relation points at exactly one registered system, and a system is never registered under a
  * second name without `confirm_distinct`. The files are kept in memory and the graph is resolved
- * from them on every read.
+ * from them on every read. Every write adds a revision (crates/graphit-mesh/src/history.rs), so
+ * `at`, the history, the comparison and the search answer for the past.
  */
 
 async function guard() {
@@ -43,8 +44,111 @@ const scope = () => (mockMode() === 'broker' ? 'broker' : 'local')
 
 let files: MeshFiles = meshFilesSeed()
 
+// ── History (crates/graphit-mesh/src/history.rs) ─────────────────────────────
+
+type Revision = { revision: number; recorded_at: string; file: MeshFile }
+type History = Record<string, Revision[]>
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString()
+
+/** Each seeded file is a revision of ten days ago, after an older one that still called a legacy route. */
+function historySeed(): History {
+  return Object.fromEntries(
+    Object.entries(meshFilesSeed()).map(([key, file]) => {
+      const older = structuredClone(file)
+      const provided = older.provides.shift()
+      if (provided) older.provides.push({ ...provided, kind: 'http', identity: 'GET /legacy/{}', role: 'serves', note: 'before the rewrite' })
+      return [
+        key,
+        [
+          { revision: 1, recorded_at: daysAgo(40), file: older },
+          { revision: 2, recorded_at: daysAgo(10), file: structuredClone(file) },
+        ],
+      ]
+    }),
+  )
+}
+let history: History = historySeed()
+
 export function resetMesh() {
   files = meshFilesSeed()
+  history = historySeed()
+}
+
+function record(key: string): number {
+  const revisions = (history[key] ??= [])
+  const revision = (revisions.at(-1)?.revision ?? 0) + 1
+  revisions.push({ revision, recorded_at: new Date().toISOString(), file: structuredClone(files[key]!) })
+  return revision
+}
+
+/** The files as of a moment, or now. */
+function filesAt(at: string | null): MeshFiles {
+  if (!at) return files
+  return Object.fromEntries(
+    Object.entries(history).flatMap(([key, revisions]) => {
+      const last = revisions.filter((r) => Date.parse(r.recorded_at) <= Date.parse(at)).at(-1)
+      return last ? [[key, last.file]] : []
+    }),
+  )
+}
+const asOf = (at: string | null) => (at ? { as_of: at } : {})
+
+function facts(file: MeshFile | undefined): Map<string, MeshChange> {
+  const found = new Map<string, MeshChange>()
+  const add = (change: Omit<MeshChange, 'change' | 'fields'>) => found.set([change.part, change.kind, change.identity, change.target].join('|'), { ...change, change: 'added', fields: [] })
+  if (!file) return found
+  if (file.description) add({ part: 'description', identity: '', text: file.description })
+  for (const alias of file.aliases) add({ part: 'alias', identity: alias })
+  for (const external of file.externals) add({ part: 'external', identity: `external:${external.id}`, name: external.name, text: external.note })
+  for (const side of ['provides', 'consumes'] as const)
+    for (const entry of file[side])
+      add({ part: side === 'provides' ? 'interface' : 'dependency', kind: entry.kind, identity: normaliseIdentity(entry.kind, entry.identity), target: targetNodeOf(entry.target), name: entry.target?.name, text: entry.note })
+  return found
+}
+
+function compare(old: MeshFile | undefined, now: MeshFile | undefined): MeshChange[] {
+  const [before, after] = [facts(old), facts(now)]
+  const changes: MeshChange[] = []
+  for (const [key, change] of after) {
+    const previous = before.get(key)
+    if (!previous) changes.push(change)
+    else if (previous.text !== change.text || previous.name !== change.name) changes.push({ ...change, change: 'changed', fields: [previous.text !== change.text ? 'note' : 'name'] })
+  }
+  for (const [key, change] of before) if (!after.has(key)) changes.push({ ...change, change: 'removed' })
+  return changes
+}
+
+const refOf = ({ revision, recorded_at }: Revision) => ({ revision, recorded_at })
+const at0 = (params: URLSearchParams) => params.get('at')
+
+/** The history a request names: a project (id or name) at a version, its first by default. */
+function historyOf(params: URLSearchParams) {
+  const project = MESH_PROJECTS.find((p) => p.id === params.get('project') || p.name === params.get('project'))
+  const version = params.get('version') || project?.versions[0]
+  const revisions = project && history[`${project.id}@${version}`]
+  if (!project || !version || !revisions) return undefined
+  const versions = project.versions.filter((v) => history[`${project.id}@${v}`])
+  return { project: { id: project.id, name: project.name }, version, versions, revisions }
+}
+
+function searchHistory(query: string) {
+  const words = query.toLowerCase().split(/\s+/)
+  return Object.entries(history).flatMap(([key, revisions]) => {
+    const [id, version] = key.split('@') as [string, string]
+    const name = MESH_PROJECTS.find((p) => p.id === id)?.name ?? id
+    const seen = new Map<string, { change: MeshChange; first: Revision; last: Revision; removed?: Revision }>()
+    for (const [index, revision] of revisions.entries()) {
+      const now = facts(revision.file)
+      for (const [fact, change] of now) seen.set(fact, { change, first: seen.get(fact)?.first ?? revision, last: revision })
+      for (const [fact, hit] of seen) if (!now.has(fact) && !hit.removed && index > 0) hit.removed = revision
+    }
+    return [...seen.values()]
+      .filter(({ change }) => words.every((word) => [change.kind, change.identity, change.target, change.name, change.text].join(' ').toLowerCase().includes(word)))
+      .map(({ change: { part, kind, identity, target, name: label, text }, first, last, removed }) => ({
+        system: { id, name }, version, part, kind, identity, target, name: label, text, current: !removed, first: refOf(first), last: refOf(last), ...(removed ? { removed: refOf(removed) } : {}),
+      }))
+  })
 }
 
 // ── Registry (crates/graphit-mesh/src/registry.rs) ──────────────────────────
@@ -379,7 +483,8 @@ async function write(request: Request, operation: (file: MeshFile, own: string, 
   try {
     const result = operation(file, selected.project.id, input) ?? { deleted: true }
     files[selected.key] = file
-    return HttpResponse.json({ ...result, file: '.graphit/mesh.yaml', system: { id: selected.project.id, name: selected.project.name }, version: selected.version, digest: digest(selected.key) })
+    const revision = record(selected.key)
+    return HttpResponse.json({ ...result, revision, file: '.graphit/mesh.yaml', system: { id: selected.project.id, name: selected.project.name }, version: selected.version, digest: digest(selected.key) })
   } catch (error) {
     if (error instanceof MeshFailure) return fail(error.status, error.code, error.detail)
     throw error
@@ -395,9 +500,9 @@ export const meshHandlers = [
     if (version !== 'default' && version !== 'all') return fail(400, 'invalid_arguments', 'version must be default or all')
     const kind = params.get('kind')
     if (kind && !isKind(kind)) return fail(400, 'invalid_arguments', 'unknown kind')
-    if (mockScenario() === 'empty') return HttpResponse.json({ format: 'graphit.mesh.graph/v2', scope: scope(), systems: [], edges: [] })
-    const graph = mockScenario() === 'large' ? meshLargeGraphFixture() : resolveMeshGraph(files, version, scope())
-    return HttpResponse.json(kind ? { ...graph, edges: graph.edges.filter((e) => e.kind === kind) } : graph)
+    if (mockScenario() === 'empty' || Object.keys(filesAt(at0(params))).length === 0) return HttpResponse.json({ format: 'graphit.mesh.graph/v2', scope: scope(), systems: [], edges: [] })
+    const graph = mockScenario() === 'large' ? meshLargeGraphFixture() : resolveMeshGraph(filesAt(at0(params)), version, scope())
+    return HttpResponse.json(kind ? { ...graph, edges: graph.edges.filter((e) => e.kind === kind) } : { ...graph, ...asOf(at0(params)) })
   }),
 
   http.get('/api/mesh/system', async ({ request }) => {
@@ -406,8 +511,10 @@ export const meshHandlers = [
     const params = new URL(request.url).searchParams
     const project = params.get('project')
     if (!project) return fail(400, 'invalid_arguments', 'project is required')
-    const detail = mockScenario() === 'large' ? meshLargeSystemFixture(project) : resolveMeshSystem(files, project, params.get('version'), scope())
-    return detail ? HttpResponse.json(detail) : fail(404, 'mesh_system_not_found')
+    const detail = mockScenario() === 'large' ? meshLargeSystemFixture(project) : resolveMeshSystem(filesAt(at0(params)), project, params.get('version'), scope())
+    const revisions = history[`${project}@${detail?.document.version}`] ?? []
+    const last = revisions.filter((r) => !at0(params) || Date.parse(r.recorded_at) <= Date.parse(at0(params)!)).at(-1)
+    return detail ? HttpResponse.json({ ...detail, ...asOf(at0(params)), ...(last ? { revision: refOf(last) } : {}) }) : fail(404, 'mesh_system_not_found')
   }),
 
   http.get('/api/mesh/impact', async ({ request }) => {
@@ -420,7 +527,7 @@ export const meshHandlers = [
     const identity = params.get('identity') ?? ''
     if (!project || !isKind(kind)) return fail(400, 'invalid_arguments', 'project and kind are required')
     const depth = Math.min(Math.max(Number(params.get('depth') ?? 3) || 3, 1), 8)
-    const mesh = mockScenario() === 'large' ? meshLargeImpactSource() : impactSource(files)
+    const mesh = mockScenario() === 'large' ? meshLargeImpactSource() : impactSource(filesAt(at0(params)))
     const version = params.get('version') || (resolveMeshSystem(files, project)?.document.version ?? 'main')
     return HttpResponse.json({ ...meshImpactFixture(project, version, kind, identity, depth, mesh), scope: scope() })
   }),
@@ -433,8 +540,54 @@ export const meshHandlers = [
     if (!project) return fail(400, 'invalid_arguments', 'project is required')
     const depth = Number(params.get('depth') ?? 6)
     if (!Number.isInteger(depth) || depth < 1 || depth > 12) return fail(400, 'invalid_arguments', 'depth must be 1 to 12')
-    const outage = meshOutageFixture(project, depth, mockScenario() === 'large' ? meshLargeImpactSource() : impactSource(files))
+    const outage = meshOutageFixture(project, depth, mockScenario() === 'large' ? meshLargeImpactSource() : impactSource(filesAt(at0(params))))
     return outage ? HttpResponse.json({ ...outage, scope: scope() }) : fail(404, 'mesh_system_not_found')
+  }),
+
+  http.get('/api/mesh/history', async ({ request }) => {
+    const failure = await guard()
+    if (failure) return failure
+    const params = new URL(request.url).searchParams
+    const found = historyOf(params)
+    if (!found) return fail(404, 'mesh_system_not_found')
+    const before = Number(params.get('before') ?? Infinity)
+    const limit = Number(params.get('limit') ?? 20)
+    const older = found.revisions.filter((r) => r.revision < before).reverse()
+    const page = older.slice(0, limit)
+    return HttpResponse.json({
+      format: 'graphit.mesh.history/v1',
+      scope: scope(),
+      system: found.project,
+      version: found.version,
+      versions: found.versions,
+      revisions: page.map((r) => {
+        const changes = compare(found.revisions.find((p) => p.revision === r.revision - 1)?.file, r.file)
+        const count = (change: MeshChange['change']) => changes.filter((c) => c.change === change).length
+        return { ...refOf(r), latest: r === found.revisions.at(-1), added: count('added'), changed: count('changed'), removed: count('removed'), changes: changes.slice(0, 50) }
+      }),
+      next: older.length > page.length ? page.at(-1)!.revision : null,
+    })
+  }),
+
+  http.get('/api/mesh/compare', async ({ request }) => {
+    const failure = await guard()
+    if (failure) return failure
+    const params = new URL(request.url).searchParams
+    const found = historyOf(params)
+    if (!found) return fail(404, 'mesh_system_not_found')
+    const pick = (name: string) => found.revisions.find((r) => r.revision === Number(params.get(name)))
+    const to = params.get('to_revision') ? pick('to_revision') : found.revisions.at(-1)
+    const from = params.get('revision') ? pick('revision') : found.revisions.at(-2)
+    if (!from || !to) return fail(404, 'mesh_revision_not_found')
+    return HttpResponse.json({ format: 'graphit.mesh.compare/v1', scope: scope(), system: found.project, version: found.version, from: refOf(from), to: refOf(to), changes: compare(from.file, to.file) })
+  }),
+
+  http.get('/api/mesh/search', async ({ request }) => {
+    const failure = await guard()
+    if (failure) return failure
+    const query = new URL(request.url).searchParams.get('query') ?? ''
+    const hits = searchHistory(query)
+    return HttpResponse.json({ format: 'graphit.mesh.search/v1', scope: scope(), query, total: hits.length, hits: hits.slice(0, 50) })
   }),
 
   http.get('/api/mesh/lookup', async ({ request }) => {

@@ -218,7 +218,7 @@ impl LiveLocal {
         let models = match self.0.launcher.agent.as_ref().and_then(|a| a.service()) {
             Some(service) if info.available => {
                 let cwd = std::env::temp_dir();
-                service.models(&cwd).await.unwrap_or_default()
+                service.models(&cwd, None).await.unwrap_or_default()
             }
             _ => Vec::new(),
         };

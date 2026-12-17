@@ -1,4 +1,4 @@
-import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import { get, post } from './client'
 
@@ -10,6 +10,7 @@ import { get, post } from './client'
  * `graphit.mesh.graph/v2` graph, the `graphit.mesh.system/v2` system detail,
  * `graphit.mesh.impact/v2`, `graphit.mesh.outage/v2`, `graphit.mesh.lookup/v1` (registered
  * systems a name may mean) and the local-only `graphit.mesh.file/v1` (a project's mesh file).
+ * Every change is kept as a revision (history.rs), so reads take `at` to answer for a past moment.
  * As elsewhere in the UI, objects are loose: extra fields are tolerated, missing required ones fail.
  */
 
@@ -147,6 +148,8 @@ export type MeshEdge = z.infer<typeof meshEdge>
 export const meshGraph = z.object({
   format: z.literal('graphit.mesh.graph/v2'),
   scope: meshScope,
+  /** The moment in the past this answers for; absent for the latest mesh. */
+  as_of: z.string().nullish(),
   systems: z.array(meshSystem),
   edges: z.array(meshEdge),
 })
@@ -167,11 +170,18 @@ export const meshDocument = z.object({
 })
 export type MeshDocument = z.infer<typeof meshDocument>
 
+/** A revision's number in its system version, and when it was recorded. */
+export const meshRevisionRef = z.object({ revision: z.number().int(), recorded_at: z.string() })
+export type MeshRevisionRef = z.infer<typeof meshRevisionRef>
+
 /** One system at one version: its node, its document and the edges into and out of it. */
 export const meshSystemDetail = z.object({
   format: z.literal('graphit.mesh.system/v2'),
   scope: meshScope,
+  /** The moment in the past this answers for; absent for the latest mesh. */
+  as_of: z.string().nullish(),
   system: meshSystem,
+  revision: meshRevisionRef.nullish(),
   document: meshDocument,
   inbound: z.array(meshEdge),
   outbound: z.array(meshEdge),
@@ -190,6 +200,8 @@ export type MeshImpactHit = z.infer<typeof meshImpactHit>
 export const meshImpact = z.object({
   format: z.literal('graphit.mesh.impact/v2'),
   scope: meshScope,
+  /** The moment in the past this answers for; absent for the latest mesh. */
+  as_of: z.string().nullish(),
   origin: meshEndpoint,
   kind: meshKind,
   identity: z.string(),
@@ -216,6 +228,8 @@ export type MeshOutageHit = z.infer<typeof meshOutageHit>
 export const meshOutage = z.object({
   format: z.literal('graphit.mesh.outage/v2'),
   scope: meshScope,
+  /** The moment in the past this answers for; absent for the latest mesh. */
+  as_of: z.string().nullish(),
   origin: meshSystem,
   systems: z.array(meshOutageHit),
   edges: z.array(meshEdge).default([]),
@@ -282,6 +296,83 @@ export const meshLookup = z.object({
 })
 export type MeshLookup = z.infer<typeof meshLookup>
 
+/** One difference between two revisions; `fields` names what differs in a changed entry. */
+export const meshChange = z.object({
+  change: z.enum(['added', 'changed', 'removed']),
+  part: z.enum(['description', 'alias', 'external', 'interface', 'dependency']),
+  kind: meshKind.optional(),
+  identity: z.string().default(''),
+  role: z.enum(MESH_ROLES).optional(),
+  target: z.string().optional(),
+  name: z.string().optional(),
+  text: z.string().optional(),
+  fields: z.array(z.string()).default([]),
+})
+export type MeshChange = z.infer<typeof meshChange>
+
+export const meshRevision = meshRevisionRef.extend({
+  commit: z.string().optional(),
+  latest: z.boolean(),
+  /** The version left the mesh here: its branch is no longer indexed (Broker). */
+  retired: z.boolean().default(false),
+  added: z.number().int(),
+  changed: z.number().int(),
+  removed: z.number().int(),
+  /** The first changes from the revision before; the counts cover all of them. */
+  changes: z.array(meshChange),
+})
+export type MeshRevision = z.infer<typeof meshRevision>
+
+const projectRef = z.object({ id: z.string(), name: z.string() })
+
+/** A page of one system version's revisions, newest first. */
+export const meshHistory = z.object({
+  format: z.literal('graphit.mesh.history/v1'),
+  scope: meshScope,
+  system: projectRef,
+  version: z.string(),
+  versions: z.array(z.string()),
+  revisions: z.array(meshRevision),
+  next: z.number().int().nullable(),
+})
+export type MeshHistory = z.infer<typeof meshHistory>
+
+export const meshComparison = z.object({
+  format: z.literal('graphit.mesh.compare/v1'),
+  scope: meshScope,
+  system: projectRef,
+  version: z.string(),
+  from: meshRevisionRef,
+  to: meshRevisionRef,
+  changes: z.array(meshChange),
+})
+export type MeshComparison = z.infer<typeof meshComparison>
+
+/** An entry of any revision a search found: `current` when the latest one still has it. */
+export const meshHistoryHit = z.object({
+  system: projectRef,
+  version: z.string(),
+  part: meshChange.shape.part,
+  kind: meshKind.optional(),
+  identity: z.string().default(''),
+  target: z.string().optional(),
+  name: z.string().optional(),
+  text: z.string().optional(),
+  current: z.boolean(),
+  first: meshRevisionRef,
+  last: meshRevisionRef,
+  removed: meshRevisionRef.optional(),
+})
+export type MeshHistoryHit = z.infer<typeof meshHistoryHit>
+
+export const meshHistorySearch = z.object({
+  format: z.literal('graphit.mesh.search/v1'),
+  scope: meshScope,
+  query: z.string(),
+  total: z.number().int(),
+  hits: z.array(meshHistoryHit),
+})
+
 // ── Queries ──────────────────────────────────────────────────────────────────
 
 /** How far the impact of an interface is followed through consumer edges. */
@@ -297,51 +388,85 @@ function search(params: Record<string, string | number | undefined | null>): str
   return text ? `?${text}` : ''
 }
 
-export function meshGraphQuery(version: MeshVersionMode, kind?: MeshKind) {
+export function meshGraphQuery(version: MeshVersionMode, at?: string) {
   return queryOptions({
-    queryKey: ['mesh', 'graph', { version, kind: kind ?? null }],
-    queryFn: ({ signal }) => get(`/api/mesh${search({ version, kind })}`, meshGraph, signal),
+    queryKey: ['mesh', 'graph', { version, at: at ?? null }],
+    queryFn: ({ signal }) => get(`/api/mesh${search({ version, at })}`, meshGraph, signal),
     staleTime: 30_000,
     placeholderData: keepPreviousData,
   })
 }
 
-export function useMeshGraph(version: MeshVersionMode, kind?: MeshKind) {
-  return useQuery(meshGraphQuery(version, kind))
+/** The mesh now, or as it was `at` a past moment. */
+export function useMeshGraph(version: MeshVersionMode, at?: string) {
+  return useQuery(meshGraphQuery(version, at))
 }
 
-export function useMeshSystem(project: string | undefined, version: string | undefined) {
+export function useMeshSystem(project: string | undefined, version: string | undefined, at?: string) {
   return useQuery({
-    queryKey: ['mesh', 'system', { project, version: version ?? null }],
-    queryFn: ({ signal }) => get(`/api/mesh/system${search({ project, version })}`, meshSystemDetail, signal),
+    queryKey: ['mesh', 'system', { project, version: version ?? null, at: at ?? null }],
+    queryFn: ({ signal }) => get(`/api/mesh/system${search({ project, version, at })}`, meshSystemDetail, signal),
     enabled: !!project,
     staleTime: 30_000,
   })
 }
 
-export type ImpactRequest = { project: string; version?: string | null; kind: MeshKind; identity: string; depth?: number }
+export type ImpactRequest = { project: string; version?: string | null; kind: MeshKind; identity: string; depth?: number; at?: string }
 
 export function useMeshImpact(request: ImpactRequest | undefined) {
   const depth = request?.depth ?? IMPACT_DEPTH
   return useQuery({
-    queryKey: ['mesh', 'impact', request ? { project: request.project, version: request.version ?? null, kind: request.kind, identity: request.identity, depth } : null],
+    queryKey: ['mesh', 'impact', request ? { project: request.project, version: request.version ?? null, kind: request.kind, identity: request.identity, depth, at: request.at ?? null } : null],
     queryFn: ({ signal }) =>
-      get(`/api/mesh/impact${search({ project: request!.project, version: request!.version, kind: request!.kind, identity: request!.identity, depth })}`, meshImpact, signal),
+      get(`/api/mesh/impact${search({ project: request!.project, version: request!.version, kind: request!.kind, identity: request!.identity, depth, at: request!.at })}`, meshImpact, signal),
     enabled: !!request,
     staleTime: 30_000,
   })
 }
 
-export type OutageRequest = { project: string; depth?: number }
+export type OutageRequest = { project: string; depth?: number; at?: string }
 
 /** What is affected if a node (project, resource or outside system) goes down. */
 export function useMeshOutage(request: OutageRequest | undefined) {
   const depth = request?.depth ?? OUTAGE_DEPTH
   return useQuery({
-    queryKey: ['mesh', 'outage', request ? { project: request.project, depth } : null],
-    queryFn: ({ signal }) => get(`/api/mesh/outage${search({ project: request!.project, depth })}`, meshOutage, signal),
+    queryKey: ['mesh', 'outage', request ? { project: request.project, depth, at: request.at ?? null } : null],
+    queryFn: ({ signal }) => get(`/api/mesh/outage${search({ project: request!.project, depth, at: request!.at })}`, meshOutage, signal),
     enabled: !!request,
     staleTime: 30_000,
+    placeholderData: keepPreviousData,
+  })
+}
+
+/** A system version's revisions, newest first, a page at a time. */
+export function useMeshHistory(project: string, version: string | undefined) {
+  return useInfiniteQuery({
+    queryKey: ['mesh', 'history', { project, version: version ?? null }],
+    queryFn: ({ signal, pageParam }) => get(`/api/mesh/history${search({ project, version, before: pageParam })}`, meshHistory, signal),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (page) => page.next ?? undefined,
+    staleTime: 30_000,
+  })
+}
+
+/** What changed in a system version from a revision to its latest one. */
+export function useMeshCompare(project: string, version: string, from: number | undefined) {
+  return useQuery({
+    queryKey: ['mesh', 'compare', { project, version, from: from ?? null }],
+    queryFn: ({ signal }) => get(`/api/mesh/compare${search({ project, version, revision: from })}`, meshComparison, signal),
+    enabled: from !== undefined,
+    staleTime: 30_000,
+  })
+}
+
+/** Entries of every revision, current or removed, that match a text. */
+export function useMeshHistorySearch(query: string) {
+  const text = query.trim()
+  return useQuery({
+    queryKey: ['mesh', 'search', text],
+    queryFn: ({ signal }) => get(`/api/mesh/search${search({ query: text })}`, meshHistorySearch, signal),
+    enabled: text.length > 0,
+    staleTime: 10_000,
     placeholderData: keepPreviousData,
   })
 }

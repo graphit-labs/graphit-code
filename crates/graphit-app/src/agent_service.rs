@@ -10,6 +10,7 @@ use graphit_hub::NativeBinding;
 use graphit_process::Limits;
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     io,
     path::{Path, PathBuf},
@@ -19,6 +20,8 @@ use std::{
 
 /// Concurrent agent runs one daemon admits.
 const SLOTS: usize = 4;
+/// Model lists kept, one per set of personal keys.
+const MODEL_LISTS: usize = 256;
 
 /// Why the default agent cannot run a feature.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -157,6 +160,9 @@ pub(crate) struct Run<'a> {
     pub agent: Option<&'a str>,
     /// Extra environment for this run (Live's MCP bridge).
     pub environment: Vec<(OsString, OsString)>,
+    /// The Web user the run is for: their AI keys win over the server's, and their run is
+    /// separated from other people's. `None` for this installation's own runs.
+    pub person: Option<&'a crate::ai_keys::Person>,
 }
 impl<'a> Run<'a> {
     pub fn read_only(cwd: &'a Path) -> Self {
@@ -170,6 +176,7 @@ impl<'a> Run<'a> {
             tools: None,
             agent: None,
             environment: Vec::new(),
+            person: None,
         }
     }
 }
@@ -180,7 +187,8 @@ pub(crate) struct AgentService {
     environment: Vec<(OsString, OsString)>,
     slots: Arc<tokio::sync::Semaphore>,
     stop: Cancellation,
-    models: Mutex<Option<Vec<Model>>>,
+    /// By the fingerprint of the personal keys the agent listed them with.
+    models: Mutex<HashMap<Option<[u8; 32]>, Vec<Model>>>,
 }
 impl AgentService {
     fn new(
@@ -194,11 +202,15 @@ impl AgentService {
             environment,
             slots: Arc::new(tokio::sync::Semaphore::new(SLOTS)),
             stop: Cancellation::default(),
-            models: Mutex::new(None),
+            models: Mutex::new(HashMap::new()),
         }
     }
     pub fn binding(&self) -> NativeBinding {
         self.binding
+    }
+    /// The environment the agent was found with.
+    pub fn environment(&self) -> &[(OsString, OsString)] {
+        &self.environment
     }
     // Only the Linux source-server test reads it.
     #[cfg(all(test, target_os = "linux"))]
@@ -224,11 +236,14 @@ impl AgentService {
             .try_acquire_owned()
             .map_err(|_| io::ErrorKind::WouldBlock.into())
     }
-    pub fn launch(&self, run: Run<'_>) -> Launch {
+    pub fn launch(&self, run: Run<'_>) -> io::Result<Launch> {
         let mut environment = self.environment.clone();
+        if let Some(person) = run.person {
+            person.apply(self.binding, &mut environment)?;
+        }
         environment.retain(|(key, _)| !run.environment.iter().any(|(k, _)| k == key));
         environment.extend(run.environment);
-        Launch {
+        Ok(Launch {
             binding: self.binding,
             program: self.program.clone(),
             cwd: run.cwd.to_owned(),
@@ -243,8 +258,9 @@ impl AgentService {
             mcp: run.mcp,
             tools: run.tools,
             agent: run.agent.map(str::to_owned),
+            isolated: run.person.is_some(),
             limits: Self::limits(),
-        }
+        })
     }
     /// Run one prompt on the default agent; the daemon's stop cancels it.
     pub async fn run(
@@ -258,22 +274,47 @@ impl AgentService {
             io::ErrorKind::Interrupted => agent::Error::Cancelled,
             _ => agent::Error::Agent("the agent is busy with other runs".into()),
         })?;
-        let launch = self.launch(run);
+        let launch = self.launch(run).map_err(agent::Error::Spawn)?;
+        self.warn_unseparated(&launch);
         tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(agent::Error::Cancelled),
             result = agent::run(&launch, prompt, original, sink) => result,
         }
     }
-    /// The models the agent offers, listed once per daemon.
-    pub async fn models(&self, cwd: &Path) -> io::Result<Vec<Model>> {
+    /// Say once when this machine cannot separate people's runs.
+    fn warn_unseparated(&self, launch: &Launch) {
+        static CHECKED: std::sync::Once = std::sync::Once::new();
+        if launch.isolated {
+            CHECKED.call_once(|| {
+                if !agent::isolation(self.binding, true).enforced() {
+                    tracing::warn!(
+                        agent = self.binding.as_str(),
+                        "this kernel cannot separate agent processes (Linux 6.12 or newer does): \
+                         an agent run could read the AI key of another run on this server"
+                    );
+                }
+            });
+        }
+    }
+    /// The models the agent offers `person`, listed once per set of keys.
+    pub async fn models(
+        &self,
+        cwd: &Path,
+        person: Option<&crate::ai_keys::Person>,
+    ) -> io::Result<Vec<Model>> {
+        let keys = person.and_then(|person| person.fingerprint(self.binding));
         if let Some(models) = self
             .models
             .lock()
             .map_err(|_| io::Error::other("lock"))?
-            .clone()
+            .get(&keys)
         {
-            return Ok(models);
+            return Ok(models.clone());
+        }
+        let mut environment = self.environment.clone();
+        if let Some(person) = person {
+            person.apply(self.binding, &mut environment)?;
         }
         let original = SnapshotContext::new(
             std::time::Instant::now() + Duration::from_secs(30),
@@ -283,12 +324,17 @@ impl AgentService {
             self.binding,
             &self.program,
             cwd,
-            &self.environment,
+            &environment,
+            person.is_some(),
             Self::limits(),
             &original,
         )
         .await?;
-        *self.models.lock().map_err(|_| io::Error::other("lock"))? = Some(models.clone());
+        let mut lists = self.models.lock().map_err(|_| io::Error::other("lock"))?;
+        if lists.len() >= MODEL_LISTS {
+            lists.clear();
+        }
+        lists.insert(keys, models.clone());
         Ok(models)
     }
     pub fn stop(&self) {

@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { SkeletonList } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/states'
 import { Checkbox } from '@/components/ui/switch'
+import { AiKeyNotice } from '@/features/account/AiKeyNotice'
 import { errorMessage } from '@/lib/errors'
 import { storage, store } from '@/lib/utils'
 import { pickModel } from './agent'
@@ -261,6 +262,7 @@ function BrokerForm() {
           <ModelSelect id="live-hub-model" models={binding.models} value={chosenModel} onChange={setModel} />
         </Field>
       </div>
+      <AiKeyNotice />
       <Question value={question} onChange={setQuestion} />
       {create.isError && <ErrorState compact message={errorMessage(create.error, t)} />}
       <div>

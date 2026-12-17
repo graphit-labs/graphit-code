@@ -63,6 +63,17 @@ export const authSession = z.object({
 })
 export type AuthSession = z.infer<typeof authSession>
 
+// GET /api/ai-keys (Broker accounts): the person's own AI keys, never the keys themselves.
+export const aiKeys = z.object({
+  /** The configured agent and the providers whose keys it can run with. */
+  agent: z.object({ binding: z.string(), name: z.string(), providers: z.array(z.string()) }).nullable(),
+  providers: z.array(z.object({ id: z.string(), name: z.string() })),
+  keys: z.array(z.object({ provider: z.string(), hint: z.string(), updated_at: z.string() })),
+  /** Why this server cannot keep keys. */
+  unavailable: z.string().nullable(),
+})
+export type AiKeys = z.infer<typeof aiKeys>
+
 export const indexState = z.enum(['offline', 'indexing', 'failed', 'ready', 'pending'])
 export const project = z.object({
   id: z.string(),

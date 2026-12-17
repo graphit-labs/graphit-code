@@ -86,6 +86,7 @@
     "search_unavailable": "Search isn't available right now.",
     "invalid_output": "The agent's reply wasn't in the expected form, so nothing changed.",
     "mesh_system_not_found": "This system is no longer in the mesh. Its project may have been removed.",
+    "mesh_revision_not_found": "That revision is no longer available. Reload the history.",
     "mesh_unavailable": "The mesh can't be read right now. Retry in a moment.",
     "invalid_identity": "That identity doesn't fit its kind. Compare it with the example under the field.",
     "kind_required": "Choose a kind.",
@@ -110,7 +111,11 @@
     "evidence_required": "Say where in the code it is provided or used.",
     "invalid_mesh_file": ".graphit/mesh.yaml has an error. Fix it by hand, then retry.",
     "mesh_file_unwritable": "Graphit couldn't write .graphit/mesh.yaml. Check that the file and its folder are writable.",
-    "mesh_file_local_only": "A mesh file can be edited only for this machine's projects."
+    "mesh_file_local_only": "A mesh file can be edited only for this machine's projects.",
+    "invalid_ai_key": "That doesn't look like an API key. Paste it again without spaces.",
+    "ai_key_unreadable": "Your saved AI key can't be read anymore. Remove it and save it again.",
+    "ai_keys_unavailable": "Your AI keys couldn't be read from the Broker, so nothing ran. Retry in a moment.",
+    "ai_keys_server_refused": "The Broker refused this server's credential, so your AI keys can't be read. Ask the server's administrator to renew it."
   },
   "nav": {
     "label": "Main",
@@ -161,6 +166,32 @@
     "local": "Local mode, no sign-in needed",
     "broker": "Signed in through {{provider}}",
     "signOut": "Sign out"
+  },
+  "aiKeys": {
+    "menu": "AI keys",
+    "title": "Your AI keys",
+    "description": "When you save a key here, the agent uses it instead of this server's key in everything it runs for you: Live search, Answer refinement and the models on offer. Nobody else's runs use it.",
+    "using": "{{agent}} runs with your {{provider}} key.",
+    "usingServer": "{{agent}} uses this server's key, if it has one.",
+    "agentTakesNone": "{{agent}} can't run with a personal key, so it uses this server's sign-in.",
+    "saved": "Saved keys",
+    "notUsed": "{{agent}} can't use it",
+    "provider": "Provider",
+    "key": "Key",
+    "stored": "Stored encrypted on your Broker. Only its last characters are ever shown again.",
+    "save": "Save key",
+    "replace": "Replace key",
+    "remove": "Remove the {{provider}} key",
+    "noticeOwn": "Runs with your {{provider}} key.",
+    "noticeServer": "Runs with this server's AI key.",
+    "change": "Change",
+    "useOwn": "Use your own",
+    "unavailable": {
+      "ai_keys_unsupported": "Your Broker can't keep personal keys yet. It needs Graphit Broker 0.8.0 or newer.",
+      "ai_keys_server_credential": "This server isn't signed in to your Broker with a service credential, so it can't keep personal keys. Ask its administrator to add one.",
+      "ai_keys_server_not_allowed": "This server isn't allowed to keep personal keys. Ask the Broker administrator to give its service identity the ai_keys capability.",
+      "other": "This server can't keep personal keys right now."
+    }
   },
   "mock": {
     "title": "Mock server",
@@ -1782,6 +1813,66 @@
       "target": "Uses",
       "same": "It already points at that system.",
       "partial": "The new target was saved, but the old entry couldn't be removed: {{reason}}"
+    },
+    "history": {
+      "button": "History",
+      "title": "Mesh history",
+      "body": "Every change to a system's mesh is kept. See the whole mesh as it was at a moment, or find an entry that is no longer there.",
+      "moment": "Show the mesh as it was at",
+      "show": "Show",
+      "search": "Search every revision",
+      "searchPlaceholder": "A route, topic, host, system or note",
+      "searchHelp": "Finds what is in the mesh now and what was removed from it.",
+      "results": "Entries found",
+      "hits_one": "{{count}} entry",
+      "hits_other": "{{count}} entries, {{shown}} shown",
+      "noHits": "No revision has it.",
+      "current": "In the mesh",
+      "gone": "Removed",
+      "since": "Since",
+      "until": "removed",
+      "past": "Mesh as of {{date}}.",
+      "pastHelp": "This is the past: nothing here can be edited.",
+      "latest": "Back to the latest",
+      "latestBadge": "Latest",
+      "emptyTitle": "No mesh at that moment",
+      "emptyBody": "No system had recorded its mesh by then.",
+      "tab": "History",
+      "revisions": "Revisions",
+      "revision": "Revision {{number}}",
+      "changesIn": "Changes in revision {{number}}",
+      "sinceRevision": "Changes since revision {{number}}",
+      "noChanges": "Nothing changed.",
+      "more_one": "and {{count}} more change",
+      "more_other": "and {{count}} more changes",
+      "older": "Older revisions",
+      "view": "View the mesh then",
+      "compare": "Compare with the latest",
+      "retired": "Left the mesh",
+      "fields": "Changed: {{fields}}",
+      "change": {
+        "added": "Added",
+        "changed": "Changed",
+        "removed": "Removed"
+      },
+      "parts": {
+        "description": "Description",
+        "alias": "Alias",
+        "external": "Outside system",
+        "interface": "Provides",
+        "dependency": "Consumes"
+      },
+      "field": {
+        "description": "text",
+        "name": "name",
+        "aliases": "aliases",
+        "note": "note",
+        "role": "role",
+        "version": "version",
+        "target": "target",
+        "origin": "recorded by",
+        "evidence": "evidence"
+      }
     }
   }
 }

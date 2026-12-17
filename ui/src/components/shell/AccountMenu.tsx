@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { FlaskConical, LogOut, UserRound } from 'lucide-react'
+import { FlaskConical, KeyRound, LogOut, UserRound } from 'lucide-react'
 import { sessionQuery, useCapabilities } from '@/api/queries'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Tooltip } from '@/components/ui/tooltip'
+import { AiKeysDialog } from '@/features/account/AiKeysDialog'
 import { MOCK_SCENARIOS, mockMode, mockScenario, setMock } from '@/mocks/control'
 
 function initials(name: string) {
@@ -34,8 +36,10 @@ export function AccountMenu() {
   const caps = useCapabilities()
   const broker = caps.data?.mode === 'broker'
   const name = session.data?.anonymous ? null : session.data?.username
+  const [keys, setKeys] = useState(false)
 
   return (
+    <>
     <DropdownMenu>
       <Tooltip content={t('account.label')}>
         <DropdownMenuTrigger asChild>
@@ -55,6 +59,10 @@ export function AccountMenu() {
         {broker && name && (
           <>
             <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setKeys(true)}>
+              <KeyRound />
+              {t('aiKeys.menu')}
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void signOut()}>
               <LogOut />
               {t('account.signOut')}
@@ -69,6 +77,8 @@ export function AccountMenu() {
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+    <AiKeysDialog open={keys} onOpenChange={setKeys} />
+    </>
   )
 }
 

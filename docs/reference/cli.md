@@ -92,11 +92,16 @@ The [service mesh](../guides/mesh.md) of this checkout, kept in its `.graphit/me
 | `mesh impact --kind K [--identity I] [SYSTEM] [--version V] [--depth N]` | systems affected by changing an interface, transitively (depth 1–8, default 3) |
 | `mesh drift [SYSTEM]` | dependencies their target does not list, or whose target's mesh is not here |
 | `mesh outage [SYSTEM] [--depth N]` | systems down or degraded if a system, resource (`resource:postgres://orders-db`) or outside system (`external:stripe`) is unavailable (depth 1–12, default 6) |
+| `mesh history [SYSTEM] [--version V] [--before N] [--limit N]` | a system's revisions, newest first, with what each one changed |
+| `mesh compare [SYSTEM] [--version V] [--from N\|--at WHEN] [--to N]` | what changed between two revisions (default: the last change) |
+| `mesh search <QUERY> [--system S] [--version V] [--kind K] [--limit N]` | entries of every revision, current or removed |
 | `mesh save provides\|consumes <identity> --kind K [--role R] [--version V] [--target SYSTEM] [--target-name N] [--target-version V] [--evidence PATH[:LINE]]... [--note N] [--confirm-distinct ID]...` | record an interface or a dependency; a dependency other than a resource needs `--target` (project id, name or alias, or `external:<id>`), and evidence is required |
 | `mesh save external <id> --name N [--alias HOST]... [--note N] [--confirm-distinct ID]...` | register an outside system |
 | `mesh save alias <name> [--confirm-distinct ID]...` | a name other systems use for this one |
 | `mesh save description <text>` | what this system is for |
 | `mesh delete provides\|consumes\|alias\|external\|description [<identity>] [--kind K] [--target SYSTEM]` | remove an entry (an outside system only when nothing uses it) |
+
+`graph`, `system`, `consumers`, `providers`, `drift`, `impact`, `outage` and `lookup` take `--at WHEN` (an RFC 3339 time or a date) to answer for the [past](../guides/mesh.md#history); `system`, `consumers`, `providers` and `impact` also take `--revision N`. Without either they answer for the latest.
 
 Kinds: `http`, `grpc`, `graphql`, `topic`, `package`, `database`, `resource`. A save naming an unknown, ambiguous or similar system is refused with the candidates; see [One name per system](../guides/mesh.md#one-name-per-system).
 

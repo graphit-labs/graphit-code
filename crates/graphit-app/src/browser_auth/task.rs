@@ -25,6 +25,9 @@ pub(super) fn router(
         .route("/api/mesh/impact", get(mesh))
         .route("/api/mesh/outage", get(mesh))
         .route("/api/mesh/lookup", get(mesh))
+        .route("/api/mesh/history", get(mesh))
+        .route("/api/mesh/compare", get(mesh))
+        .route("/api/mesh/search", get(mesh))
         .route("/api/tasks/context", post(context))
         .route("/api/tasks/contexts", post(contexts))
         .route("/api/tasks/catalogue", post(catalogue))
@@ -242,54 +245,30 @@ async fn read_with(
     }
     result.into_response()
 }
-/// `GET /api/mesh`, `/api/mesh/system`, `/api/mesh/impact`, `/api/mesh/outage` and `/api/mesh/lookup`: the Broker's mesh as the
-/// signed-in user may see it; `project` names the system.
+/// `GET /api/mesh` and its reads below it: the Broker's mesh as the signed-in user may see it;
+/// `project` names the system.
 async fn mesh(
     State(routes): State<Routes>,
     jar: CookieJar,
     headers: HeaderMap,
     uri: axum::http::Uri,
-    query: Result<axum::extract::Query<MeshQuery>, axum::extract::rejection::QueryRejection>,
+    query: Result<
+        axum::extract::Query<crate::mesh_local::HttpQuery>,
+        axum::extract::rejection::QueryRejection,
+    >,
 ) -> Response {
-    let Ok(axum::extract::Query(query)) = query else {
+    let Some(input) = query.ok().and_then(|query| query.input(uri.path())) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":{"code":"invalid_arguments"}})),
         )
             .into_response();
     };
-    let input = match uri.path() {
-        "/api/mesh" => serde_json::json!({"operation": "graph", "versions": query.version}),
-        "/api/mesh/system" => serde_json::json!({
-            "operation": "system", "system": query.project, "version": query.version,
-        }),
-        "/api/mesh/outage" => serde_json::json!({
-            "operation": "outage", "system": query.project, "depth": query.depth,
-        }),
-        "/api/mesh/lookup" => serde_json::json!({
-            "operation": "lookup", "query": query.query, "node": query.node,
-        }),
-        _ => serde_json::json!({
-            "operation": "impact", "system": query.project, "version": query.version,
-            "kind": query.kind, "identity": query.identity, "depth": query.depth,
-        }),
-    };
     let arguments = Arguments {
         selection: Default::default(),
         input: Some(input),
     };
     read_with(routes, jar, headers, arguments, "mesh_read", true).await
-}
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MeshQuery {
-    project: Option<String>,
-    version: Option<String>,
-    kind: Option<String>,
-    identity: Option<String>,
-    depth: Option<usize>,
-    query: Option<String>,
-    node: Option<String>,
 }
 macro_rules! route {
     ($function:ident, $operation:literal) => {

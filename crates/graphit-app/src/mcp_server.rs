@@ -595,7 +595,8 @@ impl Uv {
 
 async fn probe(request: graphit_process::Request, context: SnapshotContext) -> io::Result<usize> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    let mut child = graphit_process::spawn_piped(&request).map_err(io::Error::from)?;
+    let mut child = graphit_process::spawn_piped(&request, graphit_process::Isolation::None)
+        .map_err(io::Error::from)?;
     let mut stdin = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
     let stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
     let mut stderr = child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;

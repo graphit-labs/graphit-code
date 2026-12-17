@@ -1,8 +1,8 @@
 # Service mesh
 
 Status: implemented in v0.5.0; resources, outage and agent instructions in v0.6.0; agent-maintained
-(no extraction) with a strict registry of system names in v0.7.0 (graphit-code and
-graphit-broker). The user guide is [Service mesh](../guides/mesh.md). It describes how Graphit
+(no extraction) with a strict registry of system names in v0.7.0; revision history in v0.8.0
+(graphit-code and graphit-broker). The user guide is [Service mesh](../guides/mesh.md). It describes how Graphit
 keeps a map of how the systems it manages depend on each other, per version, locally for each
 project and complete in the Broker.
 
@@ -29,6 +29,13 @@ Decided (v0.7.0), replacing the deterministic extractors of v0.5.0 and v0.6.0:
   outside system registered in some mesh file). The tools refuse free names, names matching
   several systems and new names that look like registered ones, and return the candidates, so
   one system never appears under two names.
+
+Decided (v0.8.0):
+- **The mesh has a history on both sides.** A change never overwrites what was stored: it adds a
+  revision, and reads without a revision or a time answer for the latest.
+- What is stored is each system version's documents, not graphs: a past graph is resolved on
+  demand from the revisions in force at that moment, with the same rules as the present one.
+- "Version" keeps meaning a branch; a point in its history is a "revision".
 
 ## Model
 
@@ -95,8 +102,9 @@ fails with `external_taken` or `alias_taken`. An agent save without evidence fai
 ## Persistence
 
 **Local**: `.graphit/mesh.yaml` in the checkout is the source of truth. Each project version's
-resolved document is cached in the project's runtime directory (`mesh/<version>-<hash>.json`)
-and rebuilt from the file when its digest changes; every read and write refreshes the documents
+documents are kept in the project's runtime directory, one file per revision
+(`mesh/<version>-<hash>/<revision>.json`, format `graphit.mesh.revision/v1`), and a new one is
+added when the file's content changes; every read and write refreshes the documents
 of the selected checkout and of the other active projects the caller can read, so the mesh is
 never stale. Local resolution matches dependencies against those documents, which gives a
 partial mesh without a Broker.
@@ -109,7 +117,9 @@ Developer daemons do not push, and nobody deletes a document: the Broker drops i
 minute once its branch is no longer indexed (deleted, retired, excluded, or its repository
 deleted). The Broker accepts documents only for projects in its Hub catalogue, stores them in
 SQL, resolves edges across every project it holds with the rules below, and recomputes on every
-push, on delete and when a project leaves the catalogue. Reads are filtered by each project's
+push, on delete and when a project leaves the catalogue. Every push that changes a document also
+adds a row to `mesh_revisions` in the same transaction, and dropping a branch's document adds a
+`retired` one; nothing deletes revisions. Reads are filtered by each project's
 `mesh:read` grant; a system the caller cannot see appears as an anonymous node (`anon:<n>`)
 with its edges but without name, versions, evidence or notes.
 
@@ -237,6 +247,31 @@ and id; depth 1 to 12, default 6.
 Errors are `{"error": {"code", "message"}}`; `mesh_system_not_found` names an unknown system, and
 `file` for a version other than the checked-out one is `mesh_version_not_checked_out`.
 
+### History
+
+A revision is one system version's document at a moment: `revision` (from 1, per project and
+version) and `recorded_at` (RFC 3339, UTC, microseconds, always later than the one before).
+A document equal to the latest, its commit and generation time aside, adds none. A read of the
+past carries `as_of`, and a system detail `revision: {revision, recorded_at}`.
+
+`Change`: `{change: "added"|"changed"|"removed", part: "description"|"alias"|"external"|
+"interface"|"dependency", kind?, identity, role?, target?, name?, text?, fields?}`. Entries are
+matched by part, kind, identity and target (and an interface's or dependency's role); `fields`
+names what differs in a changed one.
+
+- History (`graphit.mesh.history/v1`), newest first: `{format, scope, system: {id, name},
+  version, versions, revisions: [{revision, recorded_at, commit?, latest, retired?, added,
+  changed, removed, changes}], next}`. `changes` holds the first 50; `next` is the `before` of
+  the next page, or null. Pages hold 20 revisions by default, at most 100.
+- Comparison (`graphit.mesh.compare/v1`): `{format, scope, system, version, from, to, changes}`.
+  Without `from`, the revision before `to`; without `to`, the latest.
+- Search (`graphit.mesh.search/v1`): `{format, scope, query, total, hits: [{system, version,
+  part, kind?, identity, target?, name?, text?, current, first, last, removed?}]}`. Every word
+  must appear in the entry or its system's name; 50 hits by default, at most 200.
+
+An unknown revision, or a time before the first one, is `mesh_revision_not_found`; a graph at
+such a time is empty. `at` and `revision` exclude each other, and `revision` needs a system.
+
 ### Resolution
 
 The Broker and the client resolve with the same rules, starting from each system's default
@@ -264,14 +299,15 @@ Nothing is guessed: the file says which system each dependency reaches.
 | Where | Route |
 |---|---|
 | Broker, worker push | `PUT /v1/mesh/projects/{project_id}?version=<v>` (document) |
-| Broker, reads | `GET /v1/mesh` (graph; `version=default\|all`, `kind=`), `GET /v1/mesh/projects/{project_id}?version=` (system), `GET /v1/mesh/impact?project=&version=&kind=&identity=&depth=` |
-| Broker admin | `GET /admin/api/v1/mesh`, `/admin/api/v1/mesh/projects/{project_id}` |
-| Graphit Code UI | `GET /api/mesh`, `/api/mesh/system?project=&version=`, `/api/mesh/impact?…`, `/api/mesh/outage?project=<node id>&depth=`, `/api/mesh/lookup?query=&node=` (local resolution, or the Broker's graph when a Broker is configured); local only: `GET /api/mesh/file?project=&version=`, `POST /api/mesh/save` and `/api/mesh/delete` (`{selection: {project_id, project_version}, input}`, saved with the `person` origin) |
+| Broker, reads | `GET /v1/mesh` (graph; `version=default\|all`, `kind=`), `GET /v1/mesh/projects/{project_id}?version=` (system), `GET /v1/mesh/impact?project=&version=&kind=&identity=&depth=`, each with `at=` (and `revision=` where a system is named); `GET /v1/mesh/projects/{project_id}/history?version=&before=&limit=`, `/compare?version=&from=\|at=&to=`, `GET /v1/mesh/search?q=&project=&version=&kind=&limit=` |
+| Broker admin | `GET /admin/api/v1/mesh`, `/search`, `/projects/{project_id}`, `/projects/{project_id}/history`, `/projects/{project_id}/compare` |
+| Graphit Code UI | `GET /api/mesh`, `/api/mesh/system?project=&version=`, `/api/mesh/impact?…`, `/api/mesh/outage?project=<node id>&depth=`, `/api/mesh/lookup?query=&node=`, each with `at=`; `/api/mesh/history?project=&version=&before=&limit=`, `/api/mesh/compare?project=&version=&revision=\|at=&to_revision=`, `/api/mesh/search?query=` (local resolution, or the Broker's graph when a Broker is configured); local only: `GET /api/mesh/file?project=&version=`, `POST /api/mesh/save` and `/api/mesh/delete` (`{selection: {project_id, project_version}, input}`, saved with the `person` origin) |
 
 ## Reads and writes
 
 - MCP and CLI: `graphit_mesh` with operations `lookup`, `file`, `graph`, `system`, `consumers`,
-  `providers`, `impact`, `outage` and `drift`; `graphit_mesh_save` and `graphit_mesh_delete`
+  `providers`, `impact`, `outage`, `drift`, `history`, `compare` and `search`, the reads with `at` or
+  `revision` for the past; `graphit_mesh_save` and `graphit_mesh_delete`
   edit `.graphit/mesh.yaml` (sides `provides`, `consumes`, `external`, `alias`, `description`;
   Root agents only; Scout and Tracker read the mesh of the project they run in). A Broker user
   over web MCP reads the Broker's mesh; `file` and writes are local only.
@@ -280,5 +316,5 @@ Nothing is guessed: the file says which system each dependency reaches.
   version, a system panel (description, interfaces, dependencies, contracts in use, evidence),
   *what if this changes* (impact) and *what if it goes down* (outage) overlays, and, in the code
   UI on the local mesh, an editor of the project's mesh file with registry-backed target
-  picking. The graph uses Cytoscape.js with an ELK layout; strings are in English and
+  picking. Both show the mesh at a past moment, each system's revisions and a search over them. The graph uses Cytoscape.js with an ELK layout; strings are in English and
   Portuguese.

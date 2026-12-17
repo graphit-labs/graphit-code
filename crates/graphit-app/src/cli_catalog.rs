@@ -780,6 +780,12 @@ pub enum MeshCommand {
     Lookup(MeshLookup),
     /// The checkout's .graphit/mesh.yaml.
     File(MeshFileArgs),
+    /// A system's revisions, newest first, with what each one changed.
+    History(MeshHistory),
+    /// What changed in a system between two revisions (default: the last change).
+    Compare(MeshCompare),
+    /// Entries of every revision, current or removed, that match a query.
+    Search(MeshSearch),
     /// Record an interface, dependency, resource, outside system, alias or the description in
     /// the checkout's mesh.yaml.
     Save(MeshSaveArgs),
@@ -792,6 +798,10 @@ pub struct MeshGraph {
     #[arg(long, value_enum)]
     #[serde(skip_serializing_if = "Option::is_none")]
     versions: Option<MeshVersions>,
+    /// Read the mesh as it was then: an RFC 3339 time or a date (default: the latest).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: Project,
@@ -812,6 +822,14 @@ pub struct MeshRead {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     identity: Option<String>,
+    /// Read the mesh as it was then: an RFC 3339 time or a date (default: the latest).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    /// Read the system's revision with this number.
+    #[arg(long, conflicts_with = "at")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: Project,
@@ -834,6 +852,14 @@ pub struct MeshImpact {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     depth: Option<usize>,
+    /// Read the mesh as it was then: an RFC 3339 time or a date (default: the latest).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    /// Read the system's revision with this number.
+    #[arg(long, conflicts_with = "at")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: Project,
@@ -852,6 +878,10 @@ pub struct MeshLookup {
     #[arg(long, value_enum)]
     #[serde(skip_serializing_if = "Option::is_none")]
     node: Option<MeshNode>,
+    /// Read the mesh as it was then: an RFC 3339 time or a date (default: the latest).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: Project,
@@ -866,6 +896,78 @@ pub struct MeshOutage {
     #[arg(long)]
     #[serde(skip_serializing_if = "Option::is_none")]
     depth: Option<usize>,
+    /// Read the mesh as it was then: an RFC 3339 time or a date (default: the latest).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshHistory {
+    /// A project id or name (default: this checkout).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    /// The system's version (branch).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// Only revisions older than this one.
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    before: Option<u64>,
+    /// Revisions to show (default 20, at most 100).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<usize>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshCompare {
+    /// A project id or name (default: this checkout).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    /// The system's version (branch).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// The older revision (default: the one before `--to`).
+    #[arg(long = "from")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
+    /// The older side as of a time or date, instead of `--from`.
+    #[arg(long, conflicts_with = "revision")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+    /// The newer revision (default: the latest).
+    #[arg(long = "to")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_revision: Option<u64>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: Project,
+}
+#[derive(Args, Serialize)]
+pub struct MeshSearch {
+    /// Words of an identity, target, name, note or description, or a route.
+    query: String,
+    /// Only this system (a project id or name).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<MeshKind>,
+    /// Entries to show (default 50, at most 200).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<usize>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: Project,
@@ -954,6 +1056,9 @@ impl MeshCommand {
             Self::Outage(input) => Call::catalog("mesh", input)?.with("operation", "outage"),
             Self::Lookup(input) => Call::catalog("mesh", input)?.with("operation", "lookup"),
             Self::File(input) => Call::catalog("mesh", input)?.with("operation", "file"),
+            Self::History(input) => Call::catalog("mesh", input)?.with("operation", "history"),
+            Self::Compare(input) => Call::catalog("mesh", input)?.with("operation", "compare"),
+            Self::Search(input) => Call::catalog("mesh", input)?.with("operation", "search"),
             Self::Save(input) => {
                 let mut call = Call::catalog("mesh_save", input)?;
                 if !input.evidence.is_empty() {

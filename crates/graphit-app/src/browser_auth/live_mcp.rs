@@ -474,6 +474,8 @@ impl OwnedRunRoute {
                 .ok_or(io::ErrorKind::InvalidInput)?
                 .to_owned(),
             executable: executable.to_owned(),
+            person: None,
+            instructions: None,
         })
     }
     /// Poll this future independently alongside run_turn, then retain the native join.
@@ -646,8 +648,27 @@ pub(crate) struct LiveMcpLaunch<'a> {
     global_directory: std::ffi::OsString,
     executable_directory: std::path::PathBuf,
     executable: std::path::PathBuf,
+    person: Option<crate::ai_keys::Person>,
+    instructions: Option<String>,
 }
 impl LiveMcpLaunch<'_> {
+    /// The turn runs with `person`'s own AI keys.
+    pub(crate) fn with_person(mut self, person: crate::ai_keys::Person) -> Self {
+        self.private.extend(person.secrets().map(str::to_owned));
+        self.person = Some(person);
+        self
+    }
+    pub(crate) fn person(&self) -> Option<&crate::ai_keys::Person> {
+        self.person.as_ref()
+    }
+    /// The Hub agent's text, for an agent that takes it as the run's instructions.
+    pub(crate) fn with_instructions(mut self, instructions: Option<String>) -> Self {
+        self.instructions = instructions;
+        self
+    }
+    pub(crate) fn instructions(&self) -> Option<&str> {
+        self.instructions.as_deref()
+    }
     /// Publish this turn's route and return the Live MCP server the agent starts
     /// (`graphit mcp --live-user`) with the environment the agent process runs with: the
     /// bridge variables, `PATH` led by Graphit's directory, and the installation directory.

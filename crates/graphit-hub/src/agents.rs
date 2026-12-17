@@ -382,6 +382,152 @@ pub enum ModelFormat {
     PiTable,
 }
 
+/// A provider whose key a person may bring for their own runs.
+#[derive(Debug, Eq, PartialEq)]
+pub struct AiProvider {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// The variables agents read its key from.
+    pub variables: &'static [&'static str],
+}
+pub static AI_PROVIDERS: &[AiProvider] = &[
+    ai("anthropic", "Anthropic", &["ANTHROPIC_API_KEY"]),
+    // `codex exec` signs in with CODEX_API_KEY only.
+    ai("openai", "OpenAI", &["OPENAI_API_KEY", "CODEX_API_KEY"]),
+    ai(
+        "google",
+        "Google Gemini",
+        &[
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_GENERATIVE_AI_API_KEY",
+        ],
+    ),
+    ai("openrouter", "OpenRouter", &["OPENROUTER_API_KEY"]),
+    ai("mistral", "Mistral", &["MISTRAL_API_KEY"]),
+    ai("groq", "Groq", &["GROQ_API_KEY"]),
+    ai("xai", "xAI", &["XAI_API_KEY"]),
+    ai("deepseek", "DeepSeek", &["DEEPSEEK_API_KEY"]),
+    ai("github", "GitHub Copilot", &["COPILOT_GITHUB_TOKEN"]),
+    ai("amp", "Amp", &["AMP_API_KEY"]),
+    ai("qoder", "Qoder", &["QODER_PERSONAL_ACCESS_TOKEN"]),
+    ai("devin", "Devin", &["WINDSURF_API_KEY"]),
+];
+const fn ai(
+    id: &'static str,
+    name: &'static str,
+    variables: &'static [&'static str],
+) -> AiProvider {
+    AiProvider {
+        id,
+        name,
+        variables,
+    }
+}
+
+/// How an agent takes a person's own key so that it wins over what the server has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeySupport {
+    /// [`AI_PROVIDERS`] ids; empty when the agent cannot be given a key reliably.
+    pub providers: &'static [&'static str],
+    /// Set with a person's key, so nothing the server stored or configured wins over it.
+    pub env: &'static [(&'static str, &'static str)],
+    pub login: StoredLogin,
+}
+/// What the agent does with a login stored on the server while a key variable is set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoredLogin {
+    /// The variable wins.
+    Loses,
+    /// The login wins, and lives in the directory this variable moves.
+    Directory(&'static str),
+    /// The login wins unless this variable carries `{"<provider>":{"type":"api","key":…}}`.
+    Json(&'static str),
+}
+const NO_KEYS: KeySupport = KeySupport {
+    providers: &[],
+    env: &[],
+    login: StoredLogin::Loses,
+};
+const fn keys(providers: &'static [&'static str]) -> KeySupport {
+    KeySupport {
+        providers,
+        ..NO_KEYS
+    }
+}
+/// Providers agents with a provider choice read under the same variable names.
+const ANY_PROVIDER: &[&str] = &[
+    "anthropic",
+    "openai",
+    "google",
+    "openrouter",
+    "mistral",
+    "groq",
+    "xai",
+    "deepseek",
+];
+
+/// Variables that carry or select a credential for an AI provider. A run with a person's own
+/// key gets none of the server's. Endpoints (`*_BASE_URL`) stay: they are where the
+/// administrator sends requests, not who pays for them.
+const SERVER_CREDENTIALS: &[&str] = &[
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_OAUTH_TOKEN",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_TOKEN",
+    "AZURE_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "CEREBRAS_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    "COHERE_API_KEY",
+    "COPILOT_PROVIDERS_CONFIG",
+    "CURSOR_API_KEY",
+    "CURSOR_AUTH_TOKEN",
+    "CURSOR_REFRESH_TOKEN",
+    "CURSOR_TOKEN_COMMAND",
+    "FACTORY_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "HF_TOKEN",
+    "KILO_API_KEY",
+    "KILO_AUTH_CONTENT",
+    "MOONSHOT_API_KEY",
+    "OPENAI_CUSTOM_HEADERS",
+    "OPENAI_FEDERATION_RULE_ID",
+    "OPENAI_ORGANIZATION",
+    "OPENAI_PROJECT",
+    "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
+    "OPENCODE_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "TOGETHER_API_KEY",
+    "ZAI_API_KEY",
+];
+const SERVER_CREDENTIAL_PREFIXES: &[&str] = &[
+    "AWS_",
+    "CLAUDE_CODE_OAUTH_",
+    "CLAUDE_CODE_USE_",
+    "COPILOT_PROVIDER_",
+    "OPENAI_IDENTITY_TOKEN_",
+    "OPENAI_SPIFFE_",
+];
+/// Whether `name` is an AI credential of the server, or a choice of one.
+pub fn server_credential(name: &str) -> bool {
+    // Windows variables ignore case.
+    let name = name.to_ascii_uppercase();
+    SERVER_CREDENTIALS.contains(&name.as_str())
+        || SERVER_CREDENTIAL_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        || AI_PROVIDERS
+            .iter()
+            .any(|provider| provider.variables.contains(&name.as_str()))
+}
+
 /// Headless driver facts. The per-protocol driver turns them into a command line; native
 /// drivers (Claude, Codex, Amp, Pi) add their own permission and MCP flags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -396,6 +542,10 @@ pub struct Driver {
     /// Environment every headless run sets.
     pub env: &'static [(&'static str, &'static str)],
     pub models: ModelList,
+    /// The agent mounts filesystems to build its own command sandbox.
+    pub mounts: bool,
+    /// The keys a person may bring for their own runs.
+    pub keys: KeySupport,
 }
 
 /// Everything Graphit knows about one agent.
@@ -445,6 +595,8 @@ const NO_DRIVER: Driver = Driver {
     trust: &[],
     env: &[],
     models: ModelList::Acp,
+    mounts: false,
+    keys: NO_KEYS,
 };
 /// An ACP driver: `argv` starts the agent's stdio server.
 const fn acp(argv: &'static [&'static str]) -> Driver {
@@ -528,6 +680,12 @@ pub static CLAUDE: AgentSpec = AgentSpec {
         argv: &["-p", "--output-format", "stream-json", "--verbose"],
         // No listing command: Claude Code accepts these aliases for its current models.
         models: ModelList::Defaults(&["sonnet", "opus", "haiku"]),
+        keys: KeySupport {
+            // Keeps provider variables in settings files from replacing the key or sending it
+            // to another host.
+            env: &[("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")],
+            ..keys(&["anthropic"])
+        },
         ..NO_DRIVER
     },
 };
@@ -562,6 +720,8 @@ pub static CODEX: AgentSpec = AgentSpec {
         protocol: Some(Protocol::CodexJson),
         argv: &["exec", "--json", "--skip-git-repo-check"],
         models: ModelList::Command(&["debug", "models"], ModelFormat::CodexJson),
+        mounts: true,
+        keys: keys(&["openai"]),
         ..NO_DRIVER
     },
 };
@@ -597,7 +757,10 @@ pub static COPILOT: AgentSpec = AgentSpec {
     limits: &[
         "Context is injected at session and subagent start only; Copilot drops per-prompt hook output.",
     ],
-    driver: acp(&["--acp"]),
+    driver: Driver {
+        keys: keys(&["github"]),
+        ..acp(&["--acp"])
+    },
 };
 
 pub static CURSOR: AgentSpec = AgentSpec {
@@ -748,6 +911,10 @@ pub static OPENCODE: AgentSpec = AgentSpec {
     limits: &["Requires OpenCode 2: OpenCode 1 reads the same files in another shape."],
     driver: Driver {
         models: ModelList::Command(&["models"], ModelFormat::Lines),
+        keys: KeySupport {
+            login: StoredLogin::Directory("XDG_DATA_HOME"),
+            ..keys(ANY_PROVIDER)
+        },
         ..acp(&["acp"])
     },
 };
@@ -858,6 +1025,7 @@ pub static DEVIN: AgentSpec = AgentSpec {
     driver: Driver {
         // A global option: `-p` and ACP fail in an untrusted directory without it.
         trust: &["--respect-workspace-trust", "false"],
+        keys: keys(&["devin"]),
         ..acp(&["acp"])
     },
 };
@@ -967,6 +1135,10 @@ pub static KILO: AgentSpec = AgentSpec {
     limits: &["The plugin uses Kilo's experimental system-prompt hook."],
     driver: Driver {
         models: ModelList::Command(&["models"], ModelFormat::Lines),
+        keys: KeySupport {
+            login: StoredLogin::Json("KILO_AUTH_CONTENT"),
+            ..keys(ANY_PROVIDER)
+        },
         ..acp(&["acp"])
     },
 };
@@ -1007,6 +1179,10 @@ pub static VIBE: AgentSpec = AgentSpec {
     limits: &[],
     driver: Driver {
         program: Some("vibe-acp"),
+        keys: KeySupport {
+            env: &[("VIBE_AUTH_MECHANISM", "api_key")],
+            ..keys(&["mistral"])
+        },
         ..acp(&[])
     },
 };
@@ -1100,6 +1276,7 @@ pub static AMP: AgentSpec = AgentSpec {
         argv: &["-x", "--stream-json"],
         // No listing command is documented; the agent's own default is always offered.
         models: ModelList::Defaults(&[]),
+        keys: keys(&["amp"]),
         ..NO_DRIVER
     },
 };
@@ -1127,7 +1304,10 @@ pub static GOOSE: AgentSpec = AgentSpec {
     limits: &[
         "No context hooks: AGENTS.md tells goose to load Graphit context. Subagents are disabled in approval modes.",
     ],
-    driver: acp(&["acp"]),
+    driver: Driver {
+        keys: keys(ANY_PROVIDER),
+        ..acp(&["acp"])
+    },
 };
 
 pub static PI: AgentSpec = AgentSpec {
@@ -1194,7 +1374,10 @@ pub static QODER: AgentSpec = AgentSpec {
     },
     trust: &[],
     limits: &["File locations follow Claude Code's layout; Qoder does not document every path."],
-    driver: acp(&["--acp"]),
+    driver: Driver {
+        keys: keys(&["qoder"]),
+        ..acp(&["--acp"])
+    },
 };
 
 pub static CODEBUDDY: AgentSpec = AgentSpec {

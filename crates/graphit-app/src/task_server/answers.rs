@@ -283,9 +283,12 @@ impl TaskServer {
             backend,
             project,
         };
+        let person = self.person(web, backend, original).await.map_err(|error| {
+            Failure::new(StatusCode::SERVICE_UNAVAILABLE, error.code()).with(error.to_string())
+        })?;
         let launch = match tools.zip(read) {
-            Some((tools, project)) => crate::answer_refine::Launch::bridged(tools(project)),
-            None => crate::answer_refine::Launch::isolated(),
+            Some((tools, project)) => crate::answer_refine::Launch::bridged(tools(project), person),
+            None => crate::answer_refine::Launch::isolated(person),
         }
         .map_err(|_| Failure::new(StatusCode::SERVICE_UNAVAILABLE, "unavailable"))?;
         self.refine(request, &admission, selected, launch, original)

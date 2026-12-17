@@ -19,6 +19,7 @@ export function Toolbar({
   onStatuses,
   onClear,
   search,
+  history,
 }: {
   mode: MeshVersionMode
   onMode: (mode: MeshVersionMode) => void
@@ -28,6 +29,7 @@ export function Toolbar({
   onStatuses: (statuses: EdgeStatus[]) => void
   onClear: () => void
   search: ReactNode
+  history: ReactNode
 }) {
   const { t } = useTranslation()
   const toggle = <T,>(list: T[], value: T) => (list.includes(value) ? list.filter((v) => v !== value) : [...list, value])
@@ -42,6 +44,7 @@ export function Toolbar({
             </SegmentedItem>
           ))}
         </Segmented>
+        {history}
         <Legend />
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

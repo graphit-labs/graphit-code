@@ -334,7 +334,8 @@ impl CapturedHubText {
         &self,
         markdown: &str,
         rules: &[&str],
-        mcp: &graphit_hub::native::mcp_config::NativeMcpPlan,
+        binding: NativeBinding,
+        profile: Option<&graphit_hub::native::mcp_config::NativeMcpPlan>,
         has_ast: bool,
         policy: &HubResourcePolicy,
         instructions: graphit_runtime::instructions::InstructionLimits,
@@ -343,13 +344,12 @@ impl CapturedHubText {
     ) -> io::Result<graphit_hub::native::RenderedContent> {
         use graphit_hub::native::{
             AgentDescriptor, NativeToolGrant, RenderContext, ToolAccess, ToolGrants,
-            render_agent_with_native_mcp,
+            render_agent_text, render_agent_with_native_mcp,
         };
         use graphit_runtime::instructions::{
             CapturedInstruction, InstructionOrigin, InstructionValue, InstructionVariable,
         };
         original.check()?;
-        let binding = mcp.binding();
         let mut context = RenderContext::new(
             policy.content(),
             original.cancellation(),
@@ -423,6 +423,13 @@ impl CapturedHubText {
             &mut context,
         )
         .map_err(content_error)?;
+        // Without a native read-only profile the composed text becomes the run's instructions.
+        let Some(mcp) = profile else {
+            let rendered = render_agent_text(binding, &effective, self.alias(), &mut context)
+                .map_err(content_error)?;
+            original.check()?;
+            return Ok(rendered);
+        };
         let grants = ToolGrants {
             binding,
             read_only: true,

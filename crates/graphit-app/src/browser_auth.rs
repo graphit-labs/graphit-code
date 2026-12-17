@@ -33,6 +33,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod ai_keys;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod answer;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod ast;
@@ -334,6 +336,11 @@ impl BrowserAuth {
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let router = router
             .merge(answer::router(
+                self.clone(),
+                server.clone(),
+                backend.clone(),
+            ))
+            .merge(ai_keys::router(
                 self.clone(),
                 server.clone(),
                 backend.clone(),

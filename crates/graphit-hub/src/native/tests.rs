@@ -1234,6 +1234,21 @@ fn root_agent_mcp_preserves_catalog_selector_and_host_approval_policy() {
 }
 
 #[test]
+fn agent_text_is_the_body_alone_for_every_agent() {
+    let cancel = Cancellation::default();
+    for binding in NativeBinding::ALL {
+        let mut ctx = context(&cancel);
+        let descriptor = AgentDescriptor::parse(SOURCE.as_bytes(), &mut ctx).unwrap();
+        let rendered = render_agent_text(binding, &descriptor, Some("live-qa"), &mut ctx).unwrap();
+        assert_eq!(rendered.bytes, descriptor.body().as_bytes());
+        assert_eq!(rendered.relative_entry, "agents/live-qa.md");
+        assert_eq!(rendered.provenance.binding, binding);
+        assert_eq!(rendered.provenance.effective_name, "live-qa");
+        assert!(render_agent_text(binding, &descriptor, Some("../x"), &mut ctx).is_err());
+    }
+}
+
+#[test]
 fn root_agent_mcp_rejects_role_secret_and_wrong_binding_plans() {
     let cancel = Cancellation::default();
     let mut ctx = context(&cancel);

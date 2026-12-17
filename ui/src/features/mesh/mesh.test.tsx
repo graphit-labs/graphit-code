@@ -42,6 +42,67 @@ async function openSystem(user: ReturnType<typeof userEvent.setup>, text: string
 
 const issueButtons = () => within(screen.getByRole('list', { name: 'Issues' })).getAllByRole('button')
 
+describe('Mesh history', () => {
+  const systemPanel = () => screen.getByRole('complementary', { name: 'Details' })
+
+  it('shows the whole mesh as it was at a revision, read-only, and leads back to the latest', async () => {
+    const user = userEvent.setup()
+    const urls = spy()
+    const { router } = renderApp('/mesh')
+    await graphLabel()
+    await openSystem(user, 'orders', /^orders/)
+    await user.click(await screen.findByRole('tab', { name: 'History' }))
+    const revisions = await screen.findByRole('list', { name: 'Revisions' })
+    const [latest, first] = within(revisions).getAllByRole('listitem', { name: /^Revision \d+$/ })
+    expect(within(latest!).getByText('Latest')).toBeInTheDocument()
+    expect(within(within(latest!).getByRole('list', { name: 'Changes in revision 2' })).getByText('GET /legacy/{}')).toBeInTheDocument()
+    expect(within(latest!).queryByRole('button', { name: 'View the mesh then' })).not.toBeInTheDocument()
+
+    // What changed since then, without leaving the latest mesh.
+    await user.click(within(first!).getByRole('button', { name: 'Compare with the latest' }))
+    expect(within(await within(first!).findByRole('list', { name: 'Changes since revision 1' })).getByText('Removed')).toBeInTheDocument()
+
+    expect(screen.getByText('Mesh file')).toBeInTheDocument()
+    await user.click(within(first!).getByRole('button', { name: 'View the mesh then' }))
+    expect(await screen.findByText(/^Mesh as of /)).toBeInTheDocument()
+    expect(router.state.location.search).toContain('at=')
+    await waitFor(() => expect(urls.some((url) => url.pathname === '/api/mesh/system' && url.searchParams.has('at'))).toBe(true))
+    expect((await within(systemPanel()).findAllByText('GET /legacy/{}')).length).toBeGreaterThan(0)
+    expect(screen.queryByText('Mesh file')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Back to the latest' }))
+    expect(router.state.location.search).not.toContain('at=')
+    expect(await screen.findByText('Mesh file')).toBeInTheDocument()
+  })
+
+  it('finds a removed entry and opens its system as it was', async () => {
+    const user = userEvent.setup()
+    const { router } = renderApp('/mesh')
+    await graphLabel()
+    await user.click(screen.getByRole('button', { name: 'History' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Mesh history' })
+    await user.type(within(dialog).getByRole('searchbox', { name: 'Search every revision' }), 'legacy')
+    const results = await within(dialog).findByRole('list', { name: 'Entries found' })
+    const hit = within(results).getAllByRole('button')[0]!
+    expect(within(hit).getByText('Removed')).toBeInTheDocument()
+    await user.click(hit)
+    await waitFor(() => expect(router.state.location.search).toMatch(/at=.*system=|system=.*at=/))
+    expect(await screen.findByText(/^Mesh as of /)).toBeInTheDocument()
+  })
+
+  it('shows the mesh at a chosen moment, empty before anything was recorded', async () => {
+    const user = userEvent.setup()
+    renderApp('/mesh')
+    await graphLabel()
+    await user.click(screen.getByRole('button', { name: 'History' }))
+    const field = await screen.findByLabelText('Show the mesh as it was at')
+    await user.type(field, '2020-01-02T10:00')
+    await user.click(screen.getByRole('button', { name: 'Show' }))
+    expect(await screen.findByText('No mesh at that moment')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add the first relation' })).not.toBeInTheDocument()
+  })
+})
+
 describe('Mesh page', () => {
   it('is in the navigation and draws every system and relation', async () => {
     const user = userEvent.setup()
@@ -712,12 +773,12 @@ describe('Mesh file editor', () => {
 describe('mesh hooks', () => {
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={createQueryClient()}>{children}</QueryClientProvider>
 
-  it('read the graph with its version mode and kind', async () => {
+  it('read the graph with its version mode and moment', async () => {
     const urls = spy()
-    const { result } = renderHook(() => useMeshGraph('all', 'grpc'), { wrapper })
+    const { result } = renderHook(() => useMeshGraph('all', '2020-01-01T00:00:00Z'), { wrapper })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(urls.at(-1)?.search).toBe('?version=all&kind=grpc')
-    expect(result.current.data?.edges.every((e) => e.kind === 'grpc')).toBe(true)
+    expect(urls.at(-1)?.search).toBe('?version=all&at=2020-01-01T00%3A00%3A00Z')
+    expect(result.current.data?.edges).toEqual([])
   })
 
   it('read a system at a version and wait for a project', async () => {

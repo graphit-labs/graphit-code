@@ -1008,6 +1008,7 @@ async fn installed_reader_keeps_display_updates_and_rejects_changed_source() {
         true,
     );
     let tasks = native::with_import_registry(&tasks);
+    configure(&tasks);
     let selections = installed_texts(&tasks);
     let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
     f.login().await;
@@ -1065,6 +1066,34 @@ async fn installed_reader_keeps_display_updates_and_rejects_changed_source() {
     let before = captured
         .markdown(resources.policy.content.max_input_bytes)
         .unwrap();
+    // An agent without a native read-only profile gets the composed text alone.
+    let (_, _, instructions) = tasks.live_configuration(None, original.snapshot()).unwrap();
+    let sources = crate::instruction_overrides::InstructionSources::capture_project(
+        resources.auth.issuer(),
+        &resources.projects[0].0,
+        &original,
+    )
+    .unwrap();
+    for binding in NativeBinding::with_driver().filter(|b| *b != NativeBinding::KiroV3) {
+        let rendered = captured
+            .render_agent(
+                "---\nname: live-agent\ndescription: D\nread_only: true\nallows_shell: false\n---\nAnswer as the payments expert.\n",
+                &["Keep the rule."],
+                binding,
+                None,
+                true,
+                &policy,
+                instructions,
+                &original,
+                &sources,
+            )
+            .unwrap();
+        let text = String::from_utf8(rendered.bytes).unwrap();
+        assert!(text.starts_with("Answer as the payments expert."), "{text}");
+        for part in ["Keep the rule.", "graphit_ast_search", "graphit_search"] {
+            assert!(text.contains(part), "{binding:?} {part}: {text}");
+        }
+    }
     let version = ConcreteVersion::new("1.0.0", registry.limits().projection()).unwrap();
     let mut installed = registry
         .load()

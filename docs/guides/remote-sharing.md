@@ -94,7 +94,7 @@ Browser sessions live in daemon memory; sign in again after a restart. Web sign-
 configured Broker on the running daemon: after `graphit provider add` replaces the Broker (or
 `provider update` changes it), sessions and MCP tokens from the old Broker get `401` and the UI
 shows its sign-in page, and new sign-ins use the new Broker at once. Removing the Broker turns
-the UI to local mode. Fields are in the [key reference](../reference/configuration-keys.md#browser).
+the UI to local mode. People can run agents with [their own AI key](#each-persons-ai-key). Fields are in the [key reference](../reference/configuration-keys.md#browser).
 
 ## HTTP MCP for remote agents
 
@@ -130,9 +130,11 @@ person in on the Broker's page with PKCE and `resource=https://graphit.example.c
 calls `/mcp` with the token. In Claude, add the URL under *Settings → Connectors → Add custom
 connector*; in ChatGPT, under the connector settings in developer mode, with OAuth.
 
-With a web client's token, `initialize` and the tool list work. Tool calls still need the
-installation's own credentials (the `graphit mcp` proxy or a Local MCP key); without them a tool
-answers that it requires native credentials. Per-user project access for those calls is not wired to MCP yet.
+With a web client's token every call runs as the person who signed in, with the project and module
+grants the Broker gives them: search, code, Knowledge, Tasks, Memory, Answers, installed Hub
+artifacts and the Broker's service mesh, [its history](mesh.md#history) included. Four tools need
+the machine itself and answer `unavailable_for_web_agents`: `graphit_git`, `graphit_mesh_save`,
+`graphit_mesh_delete` and `graphit_hub_install`.
 
 ## Run a shared server in a container
 
@@ -166,7 +168,8 @@ the Broker's `oidc.access_ttl` (`--device` has no refresh at all).
 **The service credential.** In the Broker console, under **People & services**, create a service
 identity for the server (for example `graphit-server`) and issue it a token. Give it one grant on
 all projects (`*`) with what the server uses: `embeddings` and `rerank`, `hub`, the storage
-capabilities with the operations it needs, and `presence:read` and `presence:publish`. The token
+capabilities with the operations it needs, `presence:read` and `presence:publish`, and `ai_keys`
+so people can save [their own AI key](#each-persons-ai-key). The token
 (`gb_sc_…`) lasts until it expires (90 days by default) or is revoked; to rotate it, issue a new
 one and run the login again.
 
@@ -220,8 +223,57 @@ live in the Broker's bucket under `v1/projects/<id>/corpora/`.
   in a derived image with `mesa-vulkan-drivers`) and set `vulkan` on the provider
   ([AI models](ai-models.md)).
 - **Agents inside the container**: a derived image with the agent CLI and
-  `GRAPHIT_MODULES__AGENT=true`.
+  `GRAPHIT_MODULES__AGENT=true`. A key in the container's environment (`ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, …) is shared by everyone and optional: see below.
 - **Build locally**: [release packaging](../development/native-runtime-packaging.md#container-image).
+
+### Each person's AI key
+
+On a shared server, each person who signs in through the Broker can save their own AI provider
+key in the web UI: account menu → **AI keys** (also linked next to the model in Live search). From
+then on every agent run made for them uses it: Live search, Answer refinement and the list of
+models. It always wins over the key in the container's environment, which may not exist; nobody
+else's runs use it. Removing it goes back to the server's key.
+
+**Setup.** Graphit Broker 0.8.0 or newer, the server signed in with a service credential, and
+`ai_keys` in its service identity's grant. Until then the dialog says what is missing and everyone
+keeps using the server's key. Web Live search itself is off until the server's browser settings
+turn it on: `GRAPHIT_TASK__BROWSER='{"public_origin":"https://graphit.example.com","live_search":true}'`.
+
+**Where the key is kept.** On the Broker, in its database, encrypted with AES-256-GCM under a key
+derived from the Broker's `auth.pepper` and bound to that person and provider. Reading it takes
+two credentials together: the server's service credential and the person's own signed-in token.
+The browser sends it once and only gets its last 4 characters back. This server asks for it when
+a run starts, holds it in memory, gives it to that one agent process and writes it nowhere.
+
+**What the run gets.** When the person has a key the configured agent can use, the agent process
+gets none of the server's AI credentials: no `*_API_KEY` of any provider, no `AWS_*`, no
+Bedrock, Vertex or Copilot settings. Addresses such as `ANTHROPIC_BASE_URL` stay, so a company
+gateway still applies, and it then receives people's keys. With only keys for providers the agent
+cannot use, the run uses the server's. If the Broker cannot answer, the run fails and says so; it
+never falls back to the shared key.
+
+| Agent | Keys it takes |
+|---|---|
+| Claude Code | Anthropic |
+| Codex | OpenAI |
+| OpenCode, Kilo, goose | Anthropic, OpenAI, Google Gemini, OpenRouter, Mistral, Groq, xAI, DeepSeek |
+| Copilot | a GitHub token with Copilot access |
+| Vibe | Mistral |
+| Amp, Qoder, Devin | their own |
+| Others | none: their stored sign-in wins over a key, or they take none this way |
+
+With OpenCode, a person with a key has their own session store on the server, so a conversation
+started before saving or removing a key cannot be continued: start a new one. goose also needs its
+provider and model set on the server (`GOOSE_PROVIDER`, `GOOSE_MODEL`).
+
+**Separating people on one server.** All agents run as the same system user. On Linux 6.12 or
+newer each person's run starts in its own Landlock domain, so it cannot read the environment of
+another run or of the daemon. Linux 5.19 to 6.11 does the same for every agent except Codex. On
+older kernels (Fargate's 5.10, for example), macOS and Windows there is no such separation: the
+daemon logs a warning on the first run, and an agent talked into reading `/proc` could see the key
+of a run going on at that moment. Whoever administers the server or the Broker can always get at
+the keys that pass through it.
 
 ### Run a shared server with Docker Compose
 

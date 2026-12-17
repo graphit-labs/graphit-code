@@ -230,6 +230,8 @@ What every headless run gets:
   `.pi/mcp.json` in an approved project.
 - **Models from the agent itself**: the ACP model option, the agent's listing command, or the short
   list above. *Agent default* leaves the choice to the agent.
+- **The person's own AI key** on a shared server, when they saved one: it replaces the server's
+  credentials for their runs ([each person's AI key](remote-sharing.md#each-persons-ai-key)).
 - **Follow-ups** continue the agent's own session (`session/load`, `--resume`, `exec resume`,
   `threads continue`, `--session`).
 

@@ -28,6 +28,9 @@ use tokio::{
     time::{Instant, sleep_until, timeout_at},
 };
 
+mod isolation;
+pub use isolation::Isolation;
+
 #[cfg(unix)]
 mod detached;
 #[cfg(unix)]
@@ -226,6 +229,17 @@ pub async fn run<S: IncrementalSink>(
     sink: &mut S,
     original: &SnapshotContext,
 ) -> Result<Outcome, Failure> {
+    run_isolated(request, Isolation::None, retention, sink, original).await
+}
+
+/// [`run`] with the child separated from the other processes of its user.
+pub async fn run_isolated<S: IncrementalSink>(
+    request: Request,
+    isolation: Isolation,
+    retention: Retention,
+    sink: &mut S,
+    original: &SnapshotContext,
+) -> Result<Outcome, Failure> {
     validate(&request)?;
     check(original)?;
     let limits = request.limits;
@@ -234,7 +248,7 @@ pub async fn run<S: IncrementalSink>(
     } else {
         Stdio::null()
     };
-    let mut child = Tree::spawn(&request, stdin, Stdio::piped(), Stdio::piped())?;
+    let mut child = Tree::spawn(&request, isolation, stdin, Stdio::piped(), Stdio::piped())?;
     let pipes = Pipes {
         stdin: child.child.stdin().take().zip(request.stdin),
         stdout: child.child.stdout().take(),
@@ -281,7 +295,7 @@ pub async fn run_inherited(
     validate(&request)?;
     check(original)?;
     let limits = request.limits;
-    let mut child = Tree::spawn(&request, stdin, stdout, Stdio::inherit())?;
+    let mut child = Tree::spawn(&request, Isolation::None, stdin, stdout, Stdio::inherit())?;
     let result = until(original, async {
         leader(child.child.as_mut())
             .wait()
@@ -311,6 +325,10 @@ pub struct Piped {
     limits: Limits,
 }
 impl Piped {
+    /// The leader's process id, until it was reaped.
+    pub fn id(&self) -> Option<u32> {
+        self.tree.child.id()
+    }
     /// Stop the tree (SIGTERM, then kill after the grace) and reap the leader.
     pub async fn terminate(mut self) -> Option<ExitStatus> {
         self.tree.terminate(self.limits).await
@@ -318,9 +336,15 @@ impl Piped {
 }
 
 /// Spawn one child with piped stdio; `request.stdin` must be empty (the caller writes).
-pub fn spawn_piped(request: &Request) -> Result<Piped, Failure> {
+pub fn spawn_piped(request: &Request, isolation: Isolation) -> Result<Piped, Failure> {
     validate(request)?;
-    let mut tree = Tree::spawn(request, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
+    let mut tree = Tree::spawn(
+        request,
+        isolation,
+        Stdio::piped(),
+        Stdio::piped(),
+        Stdio::piped(),
+    )?;
     Ok(Piped {
         stdin: tree.child.stdin().take(),
         stdout: tree.child.stdout().take(),
@@ -416,6 +440,7 @@ struct Tree {
 impl Tree {
     fn spawn(
         request: &Request,
+        isolation: Isolation,
         stdin: Stdio,
         stdout: Stdio,
         stderr: Stdio,
@@ -426,7 +451,8 @@ impl Tree {
         command.wrap(process_wrap::tokio::ProcessGroup::leader());
         #[cfg(windows)]
         command.wrap(process_wrap::tokio::JobObject);
-        Self::from_command(command)
+        isolation
+            .spawn(move || Self::from_command(command))
             .map_err(|error| Failure::new(Reason::Io(Stage::Spawn, error.kind())))
     }
     fn from_command(mut command: CommandWrap) -> io::Result<Self> {

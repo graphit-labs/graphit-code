@@ -47,3 +47,11 @@ The team plans to migrate `orders-db` to a new server.
 1. `lookup` `orders-db` (or `graph`) gives the node `resource:postgres://orders-db`.
 2. `{"operation": "outage", "system": "resource:postgres://orders-db"}` returns `orders` down at depth 1, `web` down at depth 2 through an HTTP call, and `notifications` degraded through the `kafka:orders.created` topic.
 3. Report down and degraded systems separately with their paths. When the migration lands, save the new identity and delete the old one in every system that uses it.
+
+## Finding what an entry used to be
+
+A person asks why the invoices job stopped calling `payments`, and the mesh shows no such call.
+
+1. `graphit_mesh` `search` with `query: "invoices payments"`: one hit in `invoices`, `POST /refunds` to `payments`, not current, removed in revision 7 on 2026-11-18.
+2. `graphit_mesh` `compare` with `system: "invoices"`, `revision: 6`, `to_revision: 7`: the same change removed that call and added `kafka:payments.refunded`.
+3. Answer with the dates: until 18 November it called the route; since then it consumes the topic. The evidence in revision 6 (`graphit_mesh` `system` with `revision: 6`) is where the call was, which may no longer be in the file.

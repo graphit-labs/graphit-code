@@ -51,6 +51,7 @@ impl Fake {
             mcp: None,
             tools: None,
             agent: None,
+            isolated: false,
             limits: limits(),
         }
     }
@@ -300,6 +301,7 @@ async fn acp_models_come_from_the_model_option() {
         &launch.program,
         &launch.cwd,
         &launch.environment,
+        false,
         limits(),
         &original(),
     )
@@ -331,6 +333,7 @@ async fn listing_commands_and_defaults_give_models() {
                 &launch.program,
                 &launch.cwd,
                 &launch.environment,
+                false,
                 limits(),
                 &original(),
             )
@@ -660,7 +663,17 @@ async fn real_clis_start_and_list_models() {
             Instant::now() + Duration::from_secs(40),
             Cancellation::default(),
         );
-        match agent::models(binding, &program, &cwd, &environment, limits(), &original).await {
+        match agent::models(
+            binding,
+            &program,
+            &cwd,
+            &environment,
+            false,
+            limits(),
+            &original,
+        )
+        .await
+        {
             Ok(models) => println!(
                 "{binding:?} ({}): {} models, first {:?}",
                 program.display(),

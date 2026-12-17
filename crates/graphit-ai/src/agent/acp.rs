@@ -47,6 +47,7 @@ fn spawn(
     program: &Path,
     cwd: &Path,
     environment: &[(OsString, OsString)],
+    isolation: graphit_process::Isolation,
     limits: Limits,
 ) -> Result<Piped, Error> {
     let driver = &binding.spec().driver;
@@ -62,7 +63,8 @@ fn spawn(
         stdin: None,
         limits,
     };
-    graphit_process::spawn_piped(&request).map_err(|failure| Error::Spawn(failure.into()))
+    graphit_process::spawn_piped(&request, isolation)
+        .map_err(|failure| Error::Spawn(failure.into()))
 }
 
 pub(super) async fn run(
@@ -76,6 +78,7 @@ pub(super) async fn run(
         &launch.program,
         &launch.cwd,
         &launch.environment,
+        super::isolation(launch.binding, launch.isolated),
         launch.limits,
     )?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -475,10 +478,11 @@ pub(super) async fn models(
     program: &Path,
     cwd: &Path,
     environment: &[(OsString, OsString)],
+    isolation: graphit_process::Isolation,
     limits: Limits,
     original: &SnapshotContext,
 ) -> io::Result<Vec<Model>> {
-    let mut child = spawn(binding, program, cwd, environment, limits)?;
+    let mut child = spawn(binding, program, cwd, environment, isolation, limits)?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::ErrorKind::BrokenPipe.into());
     };

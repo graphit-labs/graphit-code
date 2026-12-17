@@ -96,6 +96,14 @@ impl BrokerProjectAccess {
         })
     }
 
+    pub(super) fn client(&self) -> &BoundedClient {
+        &self.client
+    }
+    /// The Broker's base URL, without a trailing slash.
+    pub(super) fn base(&self) -> Option<&str> {
+        self.endpoint.strip_suffix("/v1/project/access/authorize")
+    }
+
     /// Ask the Broker whether `caller` may read (or write) `module` in `project_id`.
     pub(crate) async fn authorize(
         &self,
@@ -162,10 +170,7 @@ impl BrokerProjectAccess {
         if caller.expires_at <= std::time::SystemTime::now() {
             return Err(BrokerError::InvalidToken.into());
         }
-        let base = self
-            .endpoint
-            .strip_suffix("/v1/project/access/authorize")
-            .ok_or(BrokerProjectError::InvalidResponse)?;
+        let base = self.base().ok_or(BrokerProjectError::InvalidResponse)?;
         let url = format!("{base}{path_and_query}");
         let authorization_text = Zeroizing::new(format!("Bearer {}", caller.bearer_for_broker()));
         let mut authorization =

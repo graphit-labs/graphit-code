@@ -45,18 +45,18 @@ impl TaskServer {
         })
     }
 
-    /// Every stored document of the local projects the caller can read, each active checkout
-    /// read again first; one that cannot be read keeps its last document.
-    fn local_mesh_documents(
+    /// The meshes of the local projects the caller can read, each active checkout read again
+    /// first; one that cannot be read keeps its last revision.
+    fn local_mesh_stores(
         &self,
         projects: &[Selection],
         names: &[crate::live_project_selections::ProjectName],
         caller: &Principal,
         original: &RequestContext<'_>,
-    ) -> Result<Vec<graphit_mesh::MeshDocument>, ReadFailure> {
+    ) -> Result<Vec<(graphit_mesh::ProjectRef, graphit_mesh::Store)>, ReadFailure> {
         let fail = |code| ReadFailure::task(Failure::new(code));
-        let mut stores = std::collections::BTreeSet::new();
-        let mut documents = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut stores = Vec::new();
         for (paths, id, version) in projects {
             original
                 .check()
@@ -83,13 +83,11 @@ impl TaskServer {
                 continue;
             };
             let _ = system.refresh();
-            if stores.insert(system.store.clone())
-                && let Ok(stored) = system.store().documents()
-            {
-                documents.extend(stored);
+            if seen.insert(system.store.clone()) {
+                stores.push((system.project.clone(), system.store()));
             }
         }
-        Ok(documents)
+        Ok(stores)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -123,21 +121,23 @@ impl TaskServer {
         } else {
             return Err(fail("unknown_operation"));
         }
-        current.refresh().map_err(|_| fail("mesh_unavailable"))?;
-        let documents = self.local_mesh_documents(projects, &names, caller, original)?;
-        // Every project installed here is a registered system, mapped or not.
-        let installed: Vec<(String, String)> = names
-            .iter()
-            .map(|n| (n.project_id.to_string(), n.name.clone()))
-            .collect();
-        let registry = graphit_mesh::Registry::new(
-            installed
+        // What the file says now is recorded before a write changes it.
+        let checkout = current
+            .refresh()
+            .map_err(|_| fail("mesh_unavailable"))?
+            .document;
+        let sources = mesh_local::Sources {
+            current: &current,
+            checkout,
+            systems: self.local_mesh_stores(projects, &names, caller, original)?,
+            installed: names
                 .iter()
-                .map(|(id, name)| (id.as_str(), name.as_str())),
-            &documents,
-        );
+                .map(|n| (n.project_id.to_string(), n.name.clone()))
+                .collect(),
+        };
         let own = current.project.id.clone();
         if write {
+            let registry = sources.registry(&sources.documents(None));
             let mut value = if operation == "mesh_save" {
                 let mut input = input;
                 let origin = match input.as_object_mut().and_then(|i| i.remove("origin")) {
@@ -157,16 +157,21 @@ impl TaskServer {
                 .refresh()
                 .map_err(|_| fail("mesh_unavailable"))?
                 .document;
+            let revision = current
+                .store()
+                .revision(&document.version, None)
+                .ok()
+                .flatten();
             value["file"] = json!(relative_file(paths, &current));
             value["system"] = json!(document.project);
             value["version"] = json!(document.version);
             value["digest"] = json!(document.digest);
+            value["revision"] = json!(revision.map(|r| r.at.revision));
             return Ok(value);
         }
         let input: mesh_local::ReadInput =
             serde_json::from_value(input).map_err(|_| fail("invalid_arguments"))?;
-        let mut value =
-            mesh_local::read(input, &current, &documents, &registry).map_err(mesh_fail)?;
+        let mut value = mesh_local::read(input, &sources).map_err(mesh_fail)?;
         if value["format"] == json!(graphit_mesh::FILE_FORMAT) {
             value["file"] = json!(relative_file(paths, &current));
         }
@@ -206,16 +211,14 @@ impl TaskServer {
         let (paths, id, version) = selected;
         let current =
             Self::mesh_system(paths, *id, version, &names).map_err(|_| "selection_unavailable")?;
-        current.refresh().map_err(|_| "mesh_unavailable")?;
-        let documents = current
-            .store()
-            .documents()
-            .map_err(|_| "mesh_unavailable")?;
-        let registry = graphit_mesh::Registry::new(
-            [(current.project.id.as_str(), current.project.name.as_str())],
-            &documents,
-        );
-        mesh_local::read(input, &current, &documents, &registry).map_err(|e| e.code)
+        let checkout = current.refresh().map_err(|_| "mesh_unavailable")?.document;
+        let sources = mesh_local::Sources {
+            current: &current,
+            checkout,
+            systems: vec![(current.project.clone(), current.store())],
+            installed: vec![(current.project.id.clone(), current.project.name.clone())],
+        };
+        mesh_local::read(input, &sources).map_err(|e| e.code)
     }
 
     /// `mesh_read` for a signed-in Broker user: the Broker's complete mesh, as that user may
@@ -235,10 +238,28 @@ impl TaskServer {
         let identity = principal
             .identity()
             .ok_or_else(|| fail("broker_identity_required"))?;
+        let at = input
+            .moment()
+            .map_err(|error| ReadFailure::task(error.into()))?;
         // The serializer is not Send: finish the path before awaiting.
         let path = {
             let mut query = url::form_urlencoded::Serializer::new(String::new());
             let system = || input.system.clone().ok_or_else(|| fail("system_required"));
+            let project = || -> Result<String, ReadFailure> {
+                let system: String =
+                    url::form_urlencoded::byte_serialize(system()?.as_bytes()).collect();
+                Ok(format!("/v1/mesh/projects/{system}"))
+            };
+            if let Some(at) = &at
+                && input.operation != Op::Compare
+            {
+                query.append_pair("at", at);
+            }
+            if let Some(revision) = input.revision
+                && input.operation != Op::Compare
+            {
+                query.append_pair("revision", &revision.to_string());
+            }
             let path = match input.operation {
                 Op::File => return Err(fail("mesh_file_local_only")),
                 Op::Lookup => "/v1/mesh".to_owned(),
@@ -257,9 +278,50 @@ impl TaskServer {
                     if let Some(version) = &input.version {
                         query.append_pair("version", version);
                     }
-                    let system: String =
-                        url::form_urlencoded::byte_serialize(system()?.as_bytes()).collect();
-                    format!("/v1/mesh/projects/{system}")
+                    project()?
+                }
+                Op::History => {
+                    if let Some(version) = &input.version {
+                        query.append_pair("version", version);
+                    }
+                    for (name, value) in [
+                        ("before", input.before.map(|n| n.to_string())),
+                        ("limit", input.limit.map(|n| n.to_string())),
+                    ] {
+                        if let Some(value) = value {
+                            query.append_pair(name, &value);
+                        }
+                    }
+                    format!("{}/history", project()?)
+                }
+                Op::Compare => {
+                    if let Some(version) = &input.version {
+                        query.append_pair("version", version);
+                    }
+                    for (name, value) in [
+                        ("from", input.revision.map(|n| n.to_string())),
+                        ("at", at.clone()),
+                        ("to", input.to_revision.map(|n| n.to_string())),
+                    ] {
+                        if let Some(value) = value {
+                            query.append_pair(name, &value);
+                        }
+                    }
+                    format!("{}/compare", project()?)
+                }
+                Op::Search => {
+                    for (name, value) in [
+                        ("q", input.query.clone()),
+                        ("project", input.system.clone()),
+                        ("version", input.version.clone()),
+                        ("kind", input.kind.map(|k| k.as_str().to_owned())),
+                        ("limit", input.limit.map(|n| n.to_string())),
+                    ] {
+                        if let Some(value) = value {
+                            query.append_pair(name, &value);
+                        }
+                    }
+                    "/v1/mesh/search".to_owned()
                 }
                 Op::Impact => {
                     query.append_pair("project", &system()?);
@@ -288,7 +350,8 @@ impl TaskServer {
             return Err(fail(
                 match graphit_auth::broker::error_code(&body).as_deref() {
                     Some("mesh_system_not_found") => "mesh_system_not_found",
-                    Some("forbidden") => "forbidden",
+                    Some("mesh_revision_not_found") => "mesh_revision_not_found",
+                    Some("forbidden") => "project_access_denied",
                     Some("invalid_arguments") => "invalid_arguments",
                     _ => "mesh_unavailable",
                 },
@@ -366,7 +429,7 @@ impl TaskServer {
                     "outbound"
                 };
                 json!({"format": graphit_mesh::GRAPH_FORMAT, "scope": "broker",
-                    "system": value["system"].take(), "edges": narrow(value[side].take())})
+                    "as_of": value["as_of"].take(), "system": value["system"].take(), "edges": narrow(value[side].take())})
             }
             Op::Drift => {
                 let edges: Vec<Value> = narrow(value["edges"].take())
@@ -386,7 +449,7 @@ impl TaskServer {
                     })
                     .unwrap_or_default();
                 json!({"format": graphit_mesh::GRAPH_FORMAT, "scope": "broker",
-                    "systems": value["systems"].take(), "edges": edges})
+                    "as_of": value["as_of"].take(), "systems": value["systems"].take(), "edges": edges})
             }
             _ => value,
         })

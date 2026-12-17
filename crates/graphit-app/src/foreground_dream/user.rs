@@ -382,6 +382,7 @@ async fn perform_user(
             mcp: None,
             tools: Some(Vec::new()),
             agent: None,
+            isolated: false,
             limits: graphit_process::Limits {
                 stdout_bytes: plan.policy.source.content.max_output_bytes,
                 ..crate::agent_service::AgentService::limits()

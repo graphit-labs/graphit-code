@@ -299,6 +299,9 @@ pub enum Scope {
 pub struct MeshGraph {
     pub format: String,
     pub scope: Scope,
+    /// The moment in the past this answers for; absent: the latest mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub systems: Vec<SystemNode>,
     pub edges: Vec<Edge>,
 }
@@ -308,7 +311,13 @@ pub struct MeshGraph {
 pub struct SystemDetail {
     pub format: String,
     pub scope: Scope,
+    /// The moment in the past this answers for; absent: the latest mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub system: SystemNode,
+    /// The revision `document` is; absent when none is recorded yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<crate::history::RevisionRef>,
     pub document: MeshDocument,
     pub inbound: Vec<Edge>,
     pub outbound: Vec<Edge>,
@@ -328,6 +337,9 @@ pub struct ImpactEntry {
 pub struct Impact {
     pub format: String,
     pub scope: Scope,
+    /// The moment in the past this answers for; absent: the latest mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub origin: Endpoint,
     pub kind: Kind,
     pub identity: String,
@@ -365,6 +377,9 @@ pub struct OutageEntry {
 pub struct Outage {
     pub format: String,
     pub scope: Scope,
+    /// The moment in the past this answers for; absent: the latest mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
     pub origin: SystemNode,
     pub systems: Vec<OutageEntry>,
     /// Every edge on a path.

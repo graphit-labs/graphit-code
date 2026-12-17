@@ -36,6 +36,7 @@ pub(super) fn router(sessions: BrowserAuth, tasks: TaskServer) -> Router {
 pub(super) enum Error {
     Session(Failure),
     Live(live::Error),
+    Keys(graphit_auth::broker::ai_keys::AiKeysError),
 }
 impl From<Failure> for Error {
     fn from(value: Failure) -> Self {
@@ -47,6 +48,7 @@ impl IntoResponse for Error {
         match self {
             Self::Session(error) => error.into_response(),
             Self::Live(error) => error.into_response(),
+            Self::Keys(error) => super::ai_keys::KeyFailure(error).into_response(),
         }
     }
 }

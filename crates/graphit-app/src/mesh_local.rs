@@ -3,11 +3,15 @@
 //! mesh). Writes are strict: a relation points at a registered system, and a system is never
 //! recorded under a second name.
 
+use graphit_mesh::history::{
+    self, Comparison, HISTORY_PAGE, History, MAX_HISTORY_PAGE, MAX_SEARCH_LIMIT, RevisionRef,
+    RevisionSummary, SEARCH_LIMIT, Timeline,
+};
 use graphit_mesh::registry::describe;
 use graphit_mesh::{
     Corpus, EXTERNAL_PREFIX, EdgeStatus, Entry, External, FileEvidence, Kind, Known, MeshDocument,
-    MeshFile, NodeType, Origin, ProjectRef, RESOURCE_PREFIX, Refresh, Registry, Role, Scope, Side,
-    Store, Target, Versions,
+    MeshFile, NodeType, Origin, ProjectRef, RESOURCE_PREFIX, Refresh, Registry, Revision, Role,
+    Scope, Side, Store, Target, Versions,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -79,6 +83,12 @@ pub(crate) enum ReadOperation {
     Lookup,
     /// The selected project's own mesh file.
     File,
+    /// The revisions of one system version, newest first, with what each changed.
+    History,
+    /// What changed in a system version between two revisions.
+    Compare,
+    /// Entries of every revision that match a query, current or not.
+    Search,
 }
 
 /// Default and largest depth an outage is followed to.
@@ -136,21 +146,360 @@ pub(crate) struct ReadInput {
     /// Lookup: only projects, resources or outside systems.
     #[serde(default)]
     pub node: Option<NodeType>,
+    /// Read the mesh as it was then: an RFC 3339 time, or a date for the end of that day (UTC).
+    #[serde(default)]
+    pub at: Option<String>,
+    /// One system's revision: the mesh as of when it was recorded. Compare: the older one.
+    #[serde(default)]
+    pub revision: Option<u64>,
+    /// Compare: the newer revision; omitted: the latest.
+    #[serde(default)]
+    pub to_revision: Option<u64>,
+    /// History: only revisions older than this one.
+    #[serde(default)]
+    pub before: Option<u64>,
+    /// History and search: the most to return.
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
-/// Answers a read over every stored local document. `current` names the selected project.
-pub(crate) fn read(
-    input: ReadInput,
-    current: &LocalSystem,
-    documents: &[MeshDocument],
-    registry: &Registry,
-) -> Result<Value, MeshError> {
-    let corpus = Corpus::new(documents);
-    let system = input.system.as_deref().unwrap_or(&current.project.id);
-    let version = match (&input.version, input.system.is_none()) {
-        (Some(version), _) => Some(version.as_str()),
-        (None, true) => Some(current.version.as_str()),
-        (None, false) => None,
+impl ReadInput {
+    /// The moment `at` names, refused together with `revision` and where neither applies.
+    pub(crate) fn moment(&self) -> Result<Option<String>, MeshError> {
+        use ReadOperation as Op;
+        let op = self.operation;
+        if op == Op::File && (self.at.is_some() || self.revision.is_some()) {
+            return Err(explain(
+                "mesh_file_is_current",
+                "The mesh file is the checkout's current one: read an older state with the system operation and `revision` or `at`.".into(),
+            ));
+        }
+        if self.revision.is_some()
+            && !matches!(
+                op,
+                Op::System | Op::Consumers | Op::Providers | Op::Impact | Op::Compare
+            )
+        {
+            return Err(explain(
+                "revision_needs_system",
+                "A revision belongs to one system version: pass its `recorded_at` as `at` instead."
+                    .into(),
+            ));
+        }
+        if self.at.is_some() && (self.revision.is_some() || matches!(op, Op::History | Op::Search))
+        {
+            return Err(explain(
+                "at_not_allowed",
+                "Pass `at` or `revision`, not both; history and search always cover every revision."
+                    .into(),
+            ));
+        }
+        self.at
+            .as_deref()
+            .map(|at| {
+                history::parse_moment(at).ok_or_else(|| {
+                    explain(
+                        "invalid_time",
+                        "`at` is an RFC 3339 time (2026-12-17T10:00:00Z) or a date (2026-12-17)."
+                            .into(),
+                    )
+                })
+            })
+            .transpose()
+    }
+}
+
+/// The query of the UI's `GET /api/mesh...` routes, the same for the local mesh and the Broker's:
+/// `project` names the system (an id or name).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HttpQuery {
+    pub project: Option<String>,
+    pub version: Option<String>,
+    kind: Option<String>,
+    identity: Option<String>,
+    depth: Option<usize>,
+    query: Option<String>,
+    node: Option<String>,
+    at: Option<String>,
+    revision: Option<u64>,
+    to_revision: Option<u64>,
+    before: Option<u64>,
+    limit: Option<usize>,
+}
+
+impl HttpQuery {
+    /// The read input of `path`, `None` for a route that is not a mesh read. The graph filters
+    /// kinds in the page, so its `version` chooses default or every version.
+    pub(crate) fn input(&self, path: &str) -> Option<Value> {
+        let operation = match path.strip_prefix("/api/mesh")? {
+            "" => {
+                return Some(
+                    json!({"operation": "graph", "versions": self.version, "at": self.at}),
+                );
+            }
+            "/lookup" => {
+                return Some(json!({
+                    "operation": "lookup", "query": self.query, "node": self.node, "at": self.at,
+                }));
+            }
+            "/file" => return Some(json!({"operation": "file", "at": self.at})),
+            "/system" => "system",
+            "/impact" => "impact",
+            "/outage" => "outage",
+            "/history" => "history",
+            "/compare" => "compare",
+            "/search" => "search",
+            _ => return None,
+        };
+        Some(json!({
+            "operation": operation, "system": self.project, "version": self.version,
+            "kind": self.kind, "identity": self.identity, "depth": self.depth,
+            "query": self.query, "at": self.at, "revision": self.revision,
+            "to_revision": self.to_revision, "before": self.before, "limit": self.limit,
+        }))
+    }
+}
+
+/// The local meshes a read covers: the selected project's and every other one the caller may
+/// read, each with its revisions.
+pub(crate) struct Sources<'a> {
+    pub current: &'a LocalSystem,
+    /// What the selected checkout's mesh file says now.
+    pub checkout: MeshDocument,
+    pub systems: Vec<(ProjectRef, Store)>,
+    /// Every project installed here, by id and name: registered whether mapped or not.
+    pub installed: Vec<(String, String)>,
+}
+
+const UNAVAILABLE: &str = "mesh_unavailable";
+
+impl Sources<'_> {
+    /// Every system version's document, as of `at` or now.
+    pub(crate) fn documents(&self, at: Option<&str>) -> Vec<MeshDocument> {
+        let mut documents = Vec::new();
+        for (project, store) in &self.systems {
+            match store.documents(at) {
+                Ok(stored) => documents.extend(stored.into_iter().map(|document| MeshDocument {
+                    project: project.clone(),
+                    ..document
+                })),
+                // One unreadable store does not hide the others.
+                Err(error) => {
+                    tracing::warn!(project = project.id, %error, "a system's mesh history could not be read");
+                }
+            }
+        }
+        if at.is_none() {
+            // Another checkout of the same version may have recorded its own state since.
+            match documents.iter_mut().find(|d| {
+                d.project.id == self.checkout.project.id && d.version == self.checkout.version
+            }) {
+                Some(stored) if stored.digest != self.checkout.digest => {
+                    stored.clone_from(&self.checkout);
+                }
+                Some(_) => {}
+                None => documents.push(self.checkout.clone()),
+            }
+        }
+        documents
+    }
+
+    pub(crate) fn registry(&self, documents: &[MeshDocument]) -> Registry {
+        Registry::new(
+            self.installed
+                .iter()
+                .map(|(id, name)| (id.as_str(), name.as_str())),
+            documents,
+        )
+    }
+
+    /// The system a reference names, its store and the version meant: the one asked for, the
+    /// checkout's for the selected project, else the system's default one.
+    fn locate(
+        &self,
+        reference: Option<&str>,
+        version: Option<&str>,
+    ) -> Result<(&ProjectRef, &Store, String), MeshError> {
+        let documents = self.documents(None);
+        let corpus = Corpus::new(&documents);
+        let id = match reference {
+            None => self.current.project.id.as_str(),
+            Some(reference) => corpus.find(reference).unwrap_or(reference),
+        };
+        let (project, store) = self
+            .systems
+            .iter()
+            .find(|(project, _)| project.id == id || project.name.eq_ignore_ascii_case(id))
+            .ok_or("mesh_system_not_found")?;
+        let version = version
+            .or_else(|| (reference.is_none()).then_some(self.current.version.as_str()))
+            .or_else(|| {
+                corpus
+                    .default_document(&project.id)
+                    .map(|d| d.version.as_str())
+            })
+            .ok_or("mesh_system_not_found")?
+            .to_owned();
+        Ok((project, store, version))
+    }
+
+    fn history(&self, input: &ReadInput) -> Result<History, MeshError> {
+        let (project, store, version) =
+            self.locate(input.system.as_deref(), input.version.as_deref())?;
+        let recorded = store.history().map_err(|_| UNAVAILABLE)?;
+        let revisions = recorded
+            .iter()
+            .find(|(name, _)| *name == version)
+            .map(|(_, revisions)| revisions.as_slice())
+            .ok_or("mesh_system_not_found")?;
+        let limit = input
+            .limit
+            .unwrap_or(HISTORY_PAGE)
+            .clamp(1, MAX_HISTORY_PAGE);
+        let latest = revisions.last().map(|r| r.at.revision);
+        let mut older = revisions
+            .iter()
+            .rev()
+            .filter(|r| input.before.is_none_or(|before| r.at.revision < before));
+        let page: Vec<RevisionSummary> = older
+            .by_ref()
+            .take(limit)
+            .map(|r| RevisionSummary {
+                latest: Some(r.at.revision) == latest,
+                ..RevisionSummary::new(r.at.clone(), r.document.commit.clone(), &r.changes)
+            })
+            .collect();
+        Ok(History {
+            format: history::HISTORY_FORMAT.to_owned(),
+            scope: Scope::Local,
+            system: project.clone(),
+            version,
+            versions: recorded.iter().map(|(name, _)| name.clone()).collect(),
+            next: older.next().and(page.last().map(|r| r.revision)),
+            revisions: page,
+        })
+    }
+
+    fn compare(&self, input: &ReadInput, at: Option<&str>) -> Result<Comparison, MeshError> {
+        let (project, store, version) =
+            self.locate(input.system.as_deref(), input.version.as_deref())?;
+        let revisions = store.revisions(&version).map_err(|_| UNAVAILABLE)?;
+        let find = |number: u64| -> Result<&Revision, MeshError> {
+            Ok(revisions
+                .iter()
+                .find(|r| r.at.revision == number)
+                .ok_or("mesh_revision_not_found")?)
+        };
+        let to = match input.to_revision {
+            Some(number) => find(number)?,
+            None => revisions.last().ok_or("mesh_system_not_found")?,
+        };
+        let from = match (input.revision, at) {
+            (Some(number), _) => find(number)?,
+            (None, Some(at)) => revisions
+                .iter()
+                .rev()
+                .find(|r| r.at.recorded_at.as_str() <= at)
+                .ok_or("mesh_revision_not_found")?,
+            (None, None) => find(to.at.revision.saturating_sub(1))?,
+        };
+        Ok(Comparison {
+            format: history::COMPARE_FORMAT.to_owned(),
+            scope: Scope::Local,
+            system: project.clone(),
+            version,
+            from: from.at.clone(),
+            to: to.at.clone(),
+            changes: history::compare(Some(&from.document), Some(&to.document)),
+        })
+    }
+
+    fn search(&self, input: &ReadInput) -> Result<history::SearchResult, MeshError> {
+        let only = match &input.system {
+            Some(system) => Some(self.locate(Some(system), None)?.0.id.clone()),
+            None => None,
+        };
+        let mut timelines = Vec::new();
+        for (project, store) in &self.systems {
+            if only.as_ref().is_some_and(|id| *id != project.id) {
+                continue;
+            }
+            for (version, revisions) in store.history().map_err(|_| UNAVAILABLE)? {
+                if input.version.as_ref().is_some_and(|v| *v != version) {
+                    continue;
+                }
+                timelines.push(Timeline {
+                    system: project.clone(),
+                    version,
+                    revisions: revisions.into_iter().map(|r| (r.at, r.changes)).collect(),
+                });
+            }
+        }
+        Ok(history::search(
+            Scope::Local,
+            &timelines,
+            input.query.as_deref().unwrap_or(""),
+            input.kind,
+            input
+                .limit
+                .unwrap_or(SEARCH_LIMIT)
+                .clamp(1, MAX_SEARCH_LIMIT),
+        ))
+    }
+
+    /// The revision a system version had as of `at`, or has now.
+    fn revision(&self, document: &MeshDocument, at: Option<&str>) -> Option<RevisionRef> {
+        let (_, store) = self
+            .systems
+            .iter()
+            .find(|(project, _)| project.id == document.project.id)?;
+        let revision = store.revision(&document.version, at).ok().flatten()?;
+        (revision.document.digest == document.digest).then_some(revision.at)
+    }
+}
+
+/// Answers a read over the local meshes, as they are or as they were.
+pub(crate) fn read(input: ReadInput, sources: &Sources<'_>) -> Result<Value, MeshError> {
+    let mut at = input.moment()?;
+    let answer = |value: serde_json::Result<Value>| value.map_err(|_| "invalid_response".into());
+    match input.operation {
+        ReadOperation::History => return answer(serde_json::to_value(sources.history(&input)?)),
+        ReadOperation::Compare => {
+            return answer(serde_json::to_value(
+                sources.compare(&input, at.as_deref())?,
+            ));
+        }
+        ReadOperation::Search => return answer(serde_json::to_value(sources.search(&input)?)),
+        _ => {}
+    }
+    let current = sources.current;
+    let mut pinned = None;
+    if let Some(number) = input.revision {
+        let (project, store, version) =
+            sources.locate(input.system.as_deref(), input.version.as_deref())?;
+        let revision = store
+            .revisions(&version)
+            .map_err(|_| UNAVAILABLE)?
+            .into_iter()
+            .find(|r| r.at.revision == number)
+            .ok_or("mesh_revision_not_found")?;
+        at = Some(revision.at.recorded_at);
+        pinned = Some((project.id.clone(), version));
+    }
+    let documents = sources.documents(at.as_deref());
+    let corpus = Corpus::new(&documents);
+    let system = match &pinned {
+        Some((id, _)) => id.as_str(),
+        None => input.system.as_deref().unwrap_or(&current.project.id),
+    };
+    let version = match (&pinned, &input.version, input.system.is_none()) {
+        (Some((_, version)), ..) => Some(version.as_str()),
+        (None, Some(version), _) => Some(version.as_str()),
+        // The checked-out branch may not have existed then: the default version answers.
+        (None, None, true) => Some(current.version.as_str())
+            .filter(|v| at.is_none() || corpus.document(system, v).is_some()),
+        (None, None, false) => None,
     };
     let filter = |edge: &graphit_mesh::Edge| {
         input.kind.is_none_or(|kind| edge.kind == kind)
@@ -168,12 +517,16 @@ pub(crate) fn read(
                 Some("all") => Versions::All,
                 Some(_) => return Err("invalid_versions".into()),
             };
-            serde_json::to_value(corpus.graph(Scope::Local, versions))
+            let mut graph = corpus.graph(Scope::Local, versions);
+            graph.as_of = at;
+            serde_json::to_value(graph)
         }
         ReadOperation::System => {
-            let detail = corpus
+            let mut detail = corpus
                 .system(Scope::Local, system, version)
                 .ok_or("mesh_system_not_found")?;
+            detail.revision = sources.revision(&detail.document, at.as_deref());
+            detail.as_of = at;
             serde_json::to_value(detail)
         }
         ReadOperation::Consumers | ReadOperation::Providers => {
@@ -187,12 +540,12 @@ pub(crate) fn read(
             };
             let edges: Vec<_> = edges.into_iter().filter(|e| filter(e)).collect();
             Ok(
-                json!({"format": graphit_mesh::GRAPH_FORMAT, "scope": Scope::Local, "system": detail.system, "edges": edges}),
+                json!({"format": graphit_mesh::GRAPH_FORMAT, "scope": Scope::Local, "as_of": at, "system": detail.system, "edges": edges}),
             )
         }
         ReadOperation::Impact => {
             let kind = input.kind.ok_or("kind_required")?;
-            let impact = corpus
+            let mut impact = corpus
                 .impact(
                     Scope::Local,
                     system,
@@ -202,10 +555,12 @@ pub(crate) fn read(
                     input.depth.unwrap_or(3).clamp(1, 8),
                 )
                 .ok_or("mesh_system_not_found")?;
+            impact.as_of = at;
             serde_json::to_value(impact)
         }
         ReadOperation::Outage => {
-            let graph = corpus.graph(Scope::Local, Versions::Default);
+            let mut graph = corpus.graph(Scope::Local, Versions::Default);
+            graph.as_of = at;
             let node = outage_node(&graph, Some(&corpus), system).ok_or("mesh_system_not_found")?;
             let depth = input
                 .depth
@@ -216,9 +571,11 @@ pub(crate) fn read(
                     .ok_or("mesh_system_not_found")?,
             )
         }
-        ReadOperation::Lookup => {
-            serde_json::to_value(registry.lookup(input.query.as_deref().unwrap_or(""), input.node))
-        }
+        ReadOperation::Lookup => serde_json::to_value(
+            sources
+                .registry(&documents)
+                .lookup(input.query.as_deref().unwrap_or(""), input.node),
+        ),
         ReadOperation::File => {
             if input
                 .version
@@ -260,11 +617,14 @@ pub(crate) fn read(
                 .filter(|e| filter(e))
                 .collect();
             Ok(
-                json!({"format": graphit_mesh::GRAPH_FORMAT, "scope": Scope::Local, "systems": graph.systems, "edges": edges}),
+                json!({"format": graphit_mesh::GRAPH_FORMAT, "scope": Scope::Local, "as_of": at, "systems": graph.systems, "edges": edges}),
             )
         }
+        ReadOperation::History | ReadOperation::Compare | ReadOperation::Search => {
+            unreachable!("answered above")
+        }
     };
-    value.map_err(|_| "invalid_response".into())
+    answer(value)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -823,6 +1183,157 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
+    /// Every system's file read again, as a request does.
+    fn sources<'a>(current: &'a LocalSystem, systems: &[&LocalSystem]) -> Sources<'a> {
+        for system in systems {
+            system.refresh().unwrap();
+        }
+        Sources {
+            current,
+            checkout: current.refresh().unwrap().document,
+            systems: systems
+                .iter()
+                .map(|s| (s.project.clone(), s.store()))
+                .collect(),
+            installed: systems
+                .iter()
+                .map(|s| (s.project.id.clone(), s.project.name.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn reads_answer_for_the_latest_mesh_or_for_any_moment_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let orders = system(dir.path(), "01J0000000000000000000ORDS", "orders");
+        let payments = system(dir.path(), PAYMENTS, "payments");
+        let write = |system: &LocalSystem, text: &str| {
+            std::fs::create_dir_all(system.file.parent().unwrap()).unwrap();
+            std::fs::write(&system.file, text).unwrap();
+            system.refresh().unwrap();
+        };
+        let calls = |identity: &str| {
+            format!(
+                "consumes:\n  - {{ kind: http, identity: {identity}, target: {{ project: {PAYMENTS}, name: payments }} }}\n"
+            )
+        };
+        write(
+            &payments,
+            "provides:\n  - { kind: http, identity: POST /pay }\n",
+        );
+        write(&orders, &calls("POST /pay"));
+        // payments renames its route, then orders follows.
+        write(
+            &payments,
+            "provides:\n  - { kind: http, identity: POST /charges }\n",
+        );
+        write(&orders, &calls("POST /charges"));
+        let ask = |value: Value| read(from(value), &sources(&orders, &[&orders, &payments]));
+        let statuses = |value: Value| -> Vec<(String, String)> {
+            ask(value).unwrap()["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let text = |v: &Value| v.as_str().unwrap().to_owned();
+                    (text(&e["identity"]), text(&e["status"]))
+                })
+                .collect()
+        };
+        let edge = |identity: &str, status: &str| vec![(identity.to_owned(), status.to_owned())];
+
+        let history = ask(json!({"operation": "history", "system": "payments"})).unwrap();
+        assert_eq!(history["versions"], json!(["main"]));
+        let revisions = history["revisions"].as_array().unwrap();
+        assert_eq!(
+            revisions
+                .iter()
+                .map(|r| (r["revision"].as_u64().unwrap(), r["latest"] == true))
+                .collect::<Vec<_>>(),
+            [(2, true), (1, false)]
+        );
+        assert_eq!(
+            (&revisions[0]["added"], &revisions[0]["removed"]),
+            (&json!(1), &json!(1))
+        );
+        let page = ask(json!({"operation": "history", "system": "payments", "limit": 1})).unwrap();
+        assert_eq!(page["next"], 2);
+        let rest = ask(json!({"operation": "history", "system": "payments", "before": 2})).unwrap();
+        assert_eq!(rest["next"], Value::Null);
+        assert_eq!(rest["revisions"][0]["revision"], 1);
+
+        // Latest; between the two changes, when the call had drifted; and before either.
+        assert_eq!(
+            statuses(json!({"operation": "graph"})),
+            edge("POST /charges", "resolved")
+        );
+        let renamed = revisions[0]["recorded_at"].as_str().unwrap();
+        assert_eq!(
+            statuses(json!({"operation": "graph", "at": renamed})),
+            edge("POST /pay", "drift")
+        );
+        assert_eq!(
+            statuses(json!({"operation": "graph", "at": "2020-01-01"})),
+            []
+        );
+        assert_eq!(
+            statuses(json!({"operation": "providers", "revision": 1})),
+            edge("POST /pay", "resolved")
+        );
+        let impact = ask(
+            json!({"operation": "impact", "system": "payments", "kind": "http",
+            "identity": "POST /charges", "revision": 2}),
+        )
+        .unwrap();
+        assert_eq!(impact["systems"], json!([]));
+        assert_eq!(impact["as_of"], json!(renamed));
+        let first = ask(json!({"operation": "system", "system": "payments", "revision": 1}));
+        let first = first.unwrap();
+        assert_eq!(first["revision"]["revision"], 1);
+        assert_eq!(first["document"]["interfaces"][0]["identity"], "POST /pay");
+        let now = ask(json!({"operation": "system", "system": "payments"})).unwrap();
+        assert_eq!(now["revision"]["revision"], 2);
+        assert!(now.get("as_of").is_none());
+
+        let compared = ask(json!({"operation": "compare", "system": "payments"})).unwrap();
+        assert_eq!(
+            (&compared["from"]["revision"], &compared["to"]["revision"]),
+            (&json!(1), &json!(2))
+        );
+        assert_eq!(compared["changes"].as_array().unwrap().len(), 2);
+        let found = ask(json!({"operation": "search", "query": "post /pay"})).unwrap();
+        assert_eq!(found["total"], 2);
+        assert!(
+            found["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|h| h["current"] == false && h["removed"]["revision"] == 2)
+        );
+
+        let code = |value: Value| ask(value).unwrap_err().code;
+        assert_eq!(
+            code(json!({"operation": "system", "system": "payments", "revision": 9})),
+            "mesh_revision_not_found"
+        );
+        assert_eq!(
+            code(json!({"operation": "graph", "revision": 1})),
+            "revision_needs_system"
+        );
+        assert_eq!(
+            code(json!({"operation": "system", "revision": 1, "at": renamed})),
+            "at_not_allowed"
+        );
+        assert_eq!(
+            code(json!({"operation": "graph", "at": "soon"})),
+            "invalid_time"
+        );
+        assert_eq!(
+            code(json!({"operation": "file", "at": renamed})),
+            "mesh_file_is_current"
+        );
+    }
+
     #[test]
     fn strict_writes_lookup_read_and_delete() {
         let dir = tempfile::tempdir().unwrap();
@@ -851,8 +1362,7 @@ mod tests {
             )
         };
         let read_as = |system: &LocalSystem, value: Value| {
-            let (documents, registry) = state();
-            read(from(value), system, &documents, &registry)
+            read(from(value), &sources(system, &[&orders, &payments]))
         };
 
         // payments serves the route; orders calls it, naming payments by name.

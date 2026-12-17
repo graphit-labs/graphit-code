@@ -143,6 +143,36 @@ outside system registered in any mesh file and every resource.
 
 Saves through the MCP tools and the CLI must give evidence (file and line) for every interface and dependency; on the Mesh page it is optional.
 
+## History
+
+Nothing recorded is overwritten. Each change to a system's mesh in one version (branch) is a new
+**revision**, numbered from 1 and dated, and every earlier one stays readable. Reads answer for
+the latest revision unless they ask for another.
+
+| To | Tool operation | CLI | On the Mesh page |
+|---|---|---|---|
+| list a system's revisions with what each one added, changed and removed | `history` (`before`, `limit`) | `graphit mesh history` | a system's **History** tab |
+| compare two revisions (default: the last change) | `compare` (`revision` or `at`, `to_revision`) | `graphit mesh compare --from 3 --to 5` | *Compare with the latest* on a revision |
+| search the entries of every revision, current or removed | `search` (`query`, `system`, `kind`) | `graphit mesh search "POST /refunds"` | **History** in the toolbar |
+| see the whole mesh at a moment | `graph`, `system`, `consumers`, `providers`, `impact`, `outage`, `lookup` or `drift` with `at` | `graphit mesh graph --at 2026-11-30` | **History** in the toolbar, or *View the mesh then* on a revision |
+| see one system in a revision | `system`, `consumers`, `providers` or `impact` with `revision` | `graphit mesh system --revision 3` | |
+
+- `at` is an RFC 3339 time, or a date for the end of that day in UTC. The graph is resolved from
+  the revisions in force at that moment, so the statuses, impact and outage are those of then.
+- A search result says since when the entry was there, and, when it is gone, the revision that
+  removed it.
+- A past mesh is read-only: the Mesh page shows its date and leads back to the latest.
+- Only a change to what the file records adds a revision: a new commit with the same mesh does
+  not.
+
+There are two histories. **Locally**, each installation records a revision when it sees a
+checkout's `mesh.yaml` change (a save, an edit, a pull or a branch switch), so it starts when the
+project is first read here and is kept with the project's data on this machine. **On the
+Broker**, each push of a changed mesh by an indexing worker is a revision, with its commit, so
+it follows what was committed and indexed. It stays after a branch or its repository is
+deleted: the branch then ends in a revision marked as having left the mesh. The file's own
+history in Git is untouched by either.
+
 ## Resolution
 
 Each dependency becomes an edge from this system:
@@ -190,6 +220,9 @@ dependency still counts.
 {"operation": "impact", "kind": "http", "identity": "GET /orders/{}", "depth": 2}
 {"operation": "outage", "system": "resource:postgres://orders-db"}
 {"operation": "drift"}
+{"operation": "history", "system": "payments"}
+{"operation": "search", "query": "POST /refunds"}
+{"operation": "graph", "at": "2026-11-30"}
 {"side": "consumes", "kind": "http", "identity": "POST /refunds", "target": "payments",
  "evidence": [{"path": "src/refund.rs", "line": 42}], "note": "base URL from PAYMENTS_URL"}
 {"side": "external", "identity": "stripe", "name": "Stripe", "aliases": ["api.stripe.com"]}
@@ -216,6 +249,9 @@ Unmapped projects are drawn apart.
   to choose from or to confirm as different. A drifted or unresolved edge can be retargeted or
   removed. Entries saved here have origin `person`.
 
+- **History** opens the mesh at a chosen moment or searches every revision; a system's *History*
+  tab lists its revisions ([History](#history)).
+
 Signed in to a Broker, the same page shows the Broker's complete mesh, read-only. The Broker's
 admin UI has its own Mesh page.
 
@@ -227,6 +263,7 @@ Broker resolves the edges across every project and version it holds, recomputes 
 push, when a project leaves the catalogue and when a branch stops being indexed (deleted,
 retired or excluded, or its repository deleted), and serves `GET /v1/mesh`,
 `/v1/mesh/projects/{id}` and `/v1/mesh/impact` filtered by the caller's `mesh:read` grants (an
-outage and a lookup are computed from the graph the caller may read), which the Broker's
+outage and a lookup are computed from the graph the caller may read), with the
+[history](#history) under `/v1/mesh/projects/{id}/history`, `/compare` and `/v1/mesh/search`, which the Broker's
 administrators give per project like the other modules. Developer daemons do not push: the
 Broker's mesh follows what is committed and indexed.

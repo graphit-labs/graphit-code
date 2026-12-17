@@ -274,10 +274,7 @@ graphit hub install --provider company --producer <project-id> --type mcp --id t
 - **Sync** (`graphit hub sync`, and so `graphit init` and `graphit sync`) reinstalls the recorded
   versions, sync included.
 
-`hub install --global` puts the folder in Graphit's installation directory
-(`~/.graphit/mcp/<name>`) for every project on the machine; run `graphit mcp add <name>` in a
-project to register it with that project's agents. A config-only MCP artifact cannot be
-installed.
+A config-only MCP artifact cannot be installed.
 
 ## Required artifacts
 

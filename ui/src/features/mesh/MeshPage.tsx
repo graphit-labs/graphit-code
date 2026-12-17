@@ -13,6 +13,7 @@ import { errorMessage } from '@/lib/errors'
 import { RelationDialog } from './dialogs'
 import { buildElements, hiddenIds, impactHighlight, matchSystems, outageHighlight, type MeshFilters } from './elements'
 import { EdgePanel } from './EdgePanel'
+import { HistoryButton, PastBanner } from './History'
 import { ImpactCard } from './Impact'
 import { Issues } from './Issues'
 import { MeshGraph, type MeshSelection } from './MeshGraph'
@@ -42,12 +43,15 @@ export function MeshPage() {
   const mode: MeshVersionMode = params.get('mode') === 'all' ? 'all' : 'default'
   const kinds = list<MeshKind>(params.get('kinds'), MESH_KINDS)
   const statuses = list<EdgeStatus>(params.get('statuses'), EDGE_STATUSES)
-  const graph = useMeshGraph(mode)
+  // A past moment shows the whole mesh as it was then; without one, the latest.
+  const moment = params.get('at')
+  const at = moment && !Number.isNaN(Date.parse(moment)) ? moment : undefined
+  const graph = useMeshGraph(mode, at)
   // One overlay at a time: the impact of a contract change, or an outage.
   const [impactTarget, setImpact] = useState<ImpactTarget | null>(null)
   const [outageTarget, setOutage] = useState<OutageTarget | null>(null)
-  const impact = useMeshImpact(impactTarget ?? undefined)
-  const outage = useMeshOutage(outageTarget ?? undefined)
+  const impact = useMeshImpact(impactTarget ? { ...impactTarget, at } : undefined)
+  const outage = useMeshOutage(outageTarget ? { ...outageTarget, at } : undefined)
   const setImpactTarget = useCallback((target: ImpactTarget | null) => {
     setOutage(null)
     setImpact(target)
@@ -72,6 +76,15 @@ export function MeshPage() {
       )
     },
     [setParams],
+  )
+
+  const setAt = useCallback(
+    (next: string | null) => {
+      setImpactTarget(null)
+      setOutageTarget(null)
+      set({ at: next })
+    },
+    [set, setImpactTarget, setOutageTarget],
   )
 
   const restricted = t('mesh.restricted')
@@ -111,8 +124,9 @@ export function MeshPage() {
   const outageMarks = useMemo(() => (outageData ? outageHighlight(outageData) : null), [outageData])
   const scope = graph.data?.scope ?? 'local'
   // The project this page was opened for: invited to record its first relation while its mesh file is empty.
-  const own = scope === 'local' && project ? graph.data?.systems.find((s) => s.id === project.id && s.mapped) : undefined
-  const ownSelection: MeshWriteSelection | undefined = graph.data && scope === 'local' && project ? { project: project.id, ...(project.version ? { version: project.version } : {}) } : undefined
+  const editable = scope === 'local' && !at
+  const own = editable && project ? graph.data?.systems.find((s) => s.id === project.id && s.mapped) : undefined
+  const ownSelection: MeshWriteSelection | undefined = graph.data && editable && project ? { project: project.id, ...(project.version ? { version: project.version } : {}) } : undefined
   const [adding, setAdding] = useState(false)
   const find = useCallback((text: string) => (graph.data && elements ? matchSystems(graph.data, elements, text) : []), [graph.data, elements])
 
@@ -133,6 +147,7 @@ export function MeshPage() {
         }
       />
 
+      {at && <PastBanner at={at} onLatest={() => setAt(null)} />}
       {graph.isError && !graph.data ? (
         <ErrorState message={errorMessage(graph.error, t)} onRetry={() => void graph.refetch()} retrying={graph.isFetching} />
       ) : (
@@ -150,6 +165,18 @@ export function MeshPage() {
             onStatuses={(next) => set({ statuses: next.join(',') || null })}
             onClear={() => set({ kinds: null, statuses: null })}
             search={<SystemSearch find={find} onPick={(node) => onSelect({ type: 'system', key: node.key })} />}
+            history={
+              <HistoryButton
+                at={at}
+                onAt={setAt}
+                // A removed entry opens its system as it was when it last had it.
+                onOpenHit={(hit) => {
+                  setImpactTarget(null)
+                  setOutageTarget(null)
+                  set({ at: hit.current ? null : hit.last.recorded_at, system: hit.system.id, version: hit.version, edge: null })
+                }}
+              />
+            }
           />
           {graph.isPending ? (
             <div role="status" aria-label={t('common.loading')}>
@@ -159,7 +186,7 @@ export function MeshPage() {
             <div className="rounded-lg border bg-surface">
               <EmptyState
                 icon={<Network />}
-                title={t('mesh.empty.title')}
+                title={t(at ? 'mesh.history.emptyTitle' : 'mesh.empty.title')}
                 action={
                   ownSelection && (
                     <Button variant="primary" onClick={() => setAdding(true)}>
@@ -169,8 +196,8 @@ export function MeshPage() {
                   )
                 }
               >
-                <p>{t('mesh.empty.body')}</p>
-                <p className="mt-2">
+                <p>{t(at ? 'mesh.history.emptyBody' : 'mesh.empty.body')}</p>
+                <p className="mt-2" hidden={!!at}>
                   {t('mesh.empty.file')} <code className="rounded-sm bg-surface-2 px-1 font-mono text-xs text-fg">.graphit/mesh.yaml</code>
                 </p>
               </EmptyState>
@@ -210,6 +237,8 @@ export function MeshPage() {
                         onVersion={(v) => set({ version: v })}
                         currentProject={project?.id}
                         scope={scope}
+                        at={at}
+                        onAt={setAt}
                         onImpact={setImpactTarget}
                         onOutage={() => setOutageTarget({ project: selectedSystem.id, depth: outageTarget?.depth ?? OUTAGE_DEPTH })}
                         onClose={() => onSelect(null)}
@@ -217,7 +246,7 @@ export function MeshPage() {
                         onSelect={onSelect}
                       />
                     ) : selectedEdge ? (
-                      <EdgePanel edge={selectedEdge} elements={elements} onSelect={onSelect} scope={scope} />
+                      <EdgePanel edge={selectedEdge} elements={elements} onSelect={onSelect} scope={editable ? scope : 'broker'} />
                     ) : (
                       !impactTarget && !outageTarget && <NoSelection />
                     )}

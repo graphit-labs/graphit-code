@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { errorMessage } from '@/lib/errors'
 import { ContractsInUse } from './Contracts'
 import { endpointLabel, groupByKind, systemLabel, type MeshElements } from './elements'
+import { SystemHistory } from './History'
 import { MeshEditor } from './MeshEditor'
 import type { MeshSelection } from './MeshGraph'
 import { OutageButton } from './Outage'
@@ -33,6 +34,8 @@ export function SystemPanel({
   onVersion,
   currentProject,
   scope,
+  at,
+  onAt,
   onImpact,
   onOutage,
   onClose,
@@ -44,6 +47,9 @@ export function SystemPanel({
   onVersion: (version: string) => void
   currentProject: string | undefined
   scope: MeshScope
+  /** The past moment the page shows; nothing is edited there. */
+  at: string | undefined
+  onAt: (at: string | null) => void
   onImpact: (target: ImpactTarget) => void
   onOutage: () => void
   onClose: () => void
@@ -51,7 +57,7 @@ export function SystemPanel({
   const { t } = useTranslation()
   const anonymous = system.anonymous
   const unmapped = !anonymous && !system.mapped
-  const detail = useMeshSystem(anonymous || unmapped ? undefined : system.id, version ?? system.version ?? undefined)
+  const detail = useMeshSystem(anonymous || unmapped ? undefined : system.id, version ?? system.version ?? undefined, at)
   const title = systemLabel(system, t('mesh.restricted'))
 
   return (
@@ -128,8 +134,8 @@ export function SystemPanel({
             <ErrorState compact message={errorMessage(detail.error, t)} onRetry={() => void detail.refetch()} retrying={detail.isFetching} />
           ) : (
             <>
-              <Detail detail={detail.data} elements={elements} onSelect={onSelect} onImpact={onImpact} />
-              {scope === 'local' && detail.data.scope === 'local' && <MeshEditor selection={{ project: system.id, version: detail.data.document.version }} systemName={title} />}
+              <Detail detail={detail.data} elements={elements} onSelect={onSelect} onImpact={onImpact} onAt={onAt} />
+              {scope === 'local' && !at && detail.data.scope === 'local' && <MeshEditor selection={{ project: system.id, version: detail.data.document.version }} systemName={title} />}
             </>
           )}
         </div>
@@ -145,7 +151,7 @@ function outboundOf(elements: MeshElements, system: MeshSystem): MeshEdge[] {
   return elements.links.filter((link) => link.source === system.id).map((link) => link.edge)
 }
 
-function Detail({ detail, elements, onSelect, onImpact }: Shared & { detail: MeshSystemDetail; onImpact: (target: ImpactTarget) => void }) {
+function Detail({ detail, elements, onSelect, onImpact, onAt }: Shared & { detail: MeshSystemDetail; onImpact: (target: ImpactTarget) => void; onAt: (at: string | null) => void }) {
   const { t } = useTranslation()
   const { document } = detail
   const evidence = [...document.interfaces, ...document.dependencies].flatMap((item) => item.evidence.map((ev) => ({ item, ev })))
@@ -153,7 +159,7 @@ function Detail({ detail, elements, onSelect, onImpact }: Shared & { detail: Mes
     <>
       <ContractsInUse inbound={detail.inbound} elements={elements} onChange={(kind, identity) => onImpact({ project: document.project.id, version: document.version, kind, identity })} />
       <Tabs defaultValue="provides">
-        <TabsList aria-label={t('mesh.system.sections')} className="mb-3">
+        <TabsList aria-label={t('mesh.system.sections')} className="mb-3 flex-wrap">
           <TabsTrigger value="provides" className="px-2">
             {t('mesh.system.provides')} <Count n={document.interfaces.length} />
           </TabsTrigger>
@@ -165,6 +171,9 @@ function Detail({ detail, elements, onSelect, onImpact }: Shared & { detail: Mes
           </TabsTrigger>
           <TabsTrigger value="evidence" className="px-2">
             {t('mesh.system.evidence')} <Count n={evidence.length} />
+          </TabsTrigger>
+          <TabsTrigger value="history" className="px-2">
+            {t('mesh.history.tab')}
           </TabsTrigger>
         </TabsList>
 
@@ -260,6 +269,9 @@ function Detail({ detail, elements, onSelect, onImpact }: Shared & { detail: Mes
               ))}
             </ul>
           )}
+        </TabsContent>
+        <TabsContent value="history">
+          <SystemHistory project={document.project.id} version={document.version} shown={detail.revision?.revision} onAt={onAt} />
         </TabsContent>
       </Tabs>
     </>

@@ -1,0 +1,92 @@
+# Graphit service mesh of this system: what it provides and what it consumes from other
+# systems and resources. Agents keep it current as they work; see docs/guides/mesh.md.
+description: "Code graph, docs, memory, tasks and service mesh for coding agents: CLI, daemon, MCP server and web UI"
+consumes:
+- kind: http
+  identity: GET /v1/ai-keys
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-auth/src/broker/ai_keys.rs
+    line: 105
+- kind: http
+  identity: GET /v1/ai-key-secrets
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-auth/src/broker/ai_keys.rs
+    line: 109
+- kind: http
+  identity: PUT /v1/ai-keys/{}
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-auth/src/broker/ai_keys.rs
+    line: 226
+- kind: http
+  identity: DELETE /v1/ai-keys/{}
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-auth/src/broker/ai_keys.rs
+    line: 226
+- kind: http
+  identity: GET /v1/mesh
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-app/src/task_server/browser/mesh.rs
+    line: 275
+- kind: http
+  identity: GET /v1/mesh/projects/{}
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-app/src/task_server/browser/mesh.rs
+    line: 251
+- kind: http
+  identity: PUT /v1/mesh/projects/{}
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-app/src/indexing_worker/broker.rs
+    line: 124
+- kind: http
+  identity: GET /v1/mesh/projects/{}/history
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-app/src/task_server/browser/mesh.rs
+    line: 295
+- kind: http
+  identity: GET /v1/mesh/projects/{}/compare
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-app/src/task_server/browser/mesh.rs
+    line: 310
+- kind: http
+  identity: GET /v1/mesh/search
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-app/src/task_server/browser/mesh.rs
+    line: 324
+- kind: http
+  identity: GET /v1/mesh/impact
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-app/src/task_server/browser/mesh.rs
+    line: 335

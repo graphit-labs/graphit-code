@@ -86,6 +86,7 @@
     "search_unavailable": "A busca não está disponível agora.",
     "invalid_output": "A resposta do agente não veio no formato esperado; nada mudou.",
     "mesh_system_not_found": "Este sistema não está mais na malha. O projeto dele pode ter sido removido.",
+    "mesh_revision_not_found": "Essa revisão não está mais disponível. Recarregue o histórico.",
     "mesh_unavailable": "Não é possível ler a malha agora. Tente de novo em instantes.",
     "invalid_identity": "Essa identidade não combina com o tipo. Compare com o exemplo abaixo do campo.",
     "kind_required": "Escolha um tipo.",
@@ -110,7 +111,11 @@
     "evidence_required": "Diga onde no código ela é fornecida ou usada.",
     "invalid_mesh_file": "O .graphit/mesh.yaml tem um erro. Corrija à mão e tente de novo.",
     "mesh_file_unwritable": "O Graphit não conseguiu gravar .graphit/mesh.yaml. Verifique se o arquivo e a pasta permitem escrita.",
-    "mesh_file_local_only": "O arquivo da malha só pode ser editado nos projetos desta máquina."
+    "mesh_file_local_only": "O arquivo da malha só pode ser editado nos projetos desta máquina.",
+    "invalid_ai_key": "Isso não parece uma chave de API. Cole de novo, sem espaços.",
+    "ai_key_unreadable": "A sua chave de IA salva não pode mais ser lida. Remova e salve de novo.",
+    "ai_keys_unavailable": "Não foi possível ler as suas chaves de IA no Broker, então nada foi executado. Tente de novo em instantes.",
+    "ai_keys_server_refused": "O Broker recusou a credencial deste servidor, então as suas chaves de IA não podem ser lidas. Peça ao administrador do servidor para renová-la."
   },
   "nav": {
     "label": "Principal",
@@ -161,6 +166,32 @@
     "local": "Modo local, sem login",
     "broker": "Conectado via {{provider}}",
     "signOut": "Sair"
+  },
+  "aiKeys": {
+    "menu": "Chaves de IA",
+    "title": "Suas chaves de IA",
+    "description": "Com uma chave salva aqui, o agente a usa no lugar da chave deste servidor em tudo o que executa para você: Busca ao vivo, refinamento de respostas e os modelos oferecidos. As execuções de outras pessoas não a usam.",
+    "using": "{{agent}} usa a sua chave da {{provider}}.",
+    "usingServer": "{{agent}} usa a chave deste servidor, se houver uma.",
+    "agentTakesNone": "{{agent}} não aceita uma chave pessoal, então usa o acesso deste servidor.",
+    "saved": "Chaves salvas",
+    "notUsed": "{{agent}} não usa esta",
+    "provider": "Provedor",
+    "key": "Chave",
+    "stored": "Guardada cifrada no seu Broker. Só os últimos caracteres voltam a aparecer.",
+    "save": "Salvar chave",
+    "replace": "Trocar chave",
+    "remove": "Remover a chave da {{provider}}",
+    "noticeOwn": "Usa a sua chave da {{provider}}.",
+    "noticeServer": "Usa a chave de IA deste servidor.",
+    "change": "Trocar",
+    "useOwn": "Usar a sua",
+    "unavailable": {
+      "ai_keys_unsupported": "O seu Broker ainda não guarda chaves pessoais. É preciso o Graphit Broker 0.8.0 ou mais novo.",
+      "ai_keys_server_credential": "Este servidor não está conectado ao seu Broker com uma credencial de serviço e por isso não pode guardar chaves pessoais. Peça ao administrador para configurar uma.",
+      "ai_keys_server_not_allowed": "Este servidor não tem permissão para guardar chaves pessoais. Peça ao administrador do Broker para dar a capacidade ai_keys à identidade de serviço dele.",
+      "other": "Este servidor não pode guardar chaves pessoais agora."
+    }
   },
   "mock": {
     "title": "Servidor simulado",
@@ -1782,6 +1813,66 @@
       "target": "Usa",
       "same": "Ela já aponta para esse sistema.",
       "partial": "O novo alvo foi gravado, mas não foi possível remover a entrada antiga: {{reason}}"
+    },
+    "history": {
+      "button": "Histórico",
+      "title": "Histórico da malha",
+      "body": "Toda mudança na malha de um sistema fica guardada. Veja a malha inteira como era em um momento, ou encontre um registro que não está mais nela.",
+      "moment": "Mostrar a malha como era em",
+      "show": "Mostrar",
+      "search": "Buscar em todas as revisões",
+      "searchPlaceholder": "Uma rota, tópico, host, sistema ou nota",
+      "searchHelp": "Encontra o que está na malha agora e o que já foi removido dela.",
+      "results": "Registros encontrados",
+      "hits_one": "{{count}} registro",
+      "hits_other": "{{count}} registros, {{shown}} exibidos",
+      "noHits": "Nenhuma revisão tem isso.",
+      "current": "Na malha",
+      "gone": "Removido",
+      "since": "Desde",
+      "until": "removido",
+      "past": "Malha em {{date}}.",
+      "pastHelp": "Este é o passado: nada aqui pode ser editado.",
+      "latest": "Voltar para a mais recente",
+      "latestBadge": "Mais recente",
+      "emptyTitle": "Sem malha nesse momento",
+      "emptyBody": "Nenhum sistema havia registrado a malha até então.",
+      "tab": "Histórico",
+      "revisions": "Revisões",
+      "revision": "Revisão {{number}}",
+      "changesIn": "Mudanças na revisão {{number}}",
+      "sinceRevision": "Mudanças desde a revisão {{number}}",
+      "noChanges": "Nada mudou.",
+      "more_one": "e mais {{count}} mudança",
+      "more_other": "e mais {{count}} mudanças",
+      "older": "Revisões anteriores",
+      "view": "Ver a malha nesse momento",
+      "compare": "Comparar com a mais recente",
+      "retired": "Saiu da malha",
+      "fields": "Mudou: {{fields}}",
+      "change": {
+        "added": "Adicionado",
+        "changed": "Alterado",
+        "removed": "Removido"
+      },
+      "parts": {
+        "description": "Descrição",
+        "alias": "Apelido",
+        "external": "Sistema externo",
+        "interface": "Fornece",
+        "dependency": "Consome"
+      },
+      "field": {
+        "description": "texto",
+        "name": "nome",
+        "aliases": "apelidos",
+        "note": "nota",
+        "role": "papel",
+        "version": "versão",
+        "target": "destino",
+        "origin": "registrado por",
+        "evidence": "evidência"
+      }
     }
   }
 }

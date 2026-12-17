@@ -266,7 +266,17 @@ impl crate::answer_refine::ToolBridge for RefinementTools {
                     &bridge.ingress.executable,
                 )
                 .map_err(failed)?;
-            let (server, environment) = launch.prepare(original.snapshot(), &[]).map_err(failed)?;
+            let available = bridge
+                .tasks
+                .agent()
+                .map_err(failed)?
+                .ok_or_else(|| failed(io::ErrorKind::Unsupported.into()))?;
+            let inherited = available
+                .service()
+                .map_or(&[][..], |agent| agent.environment());
+            let (server, environment) = launch
+                .prepare(original.snapshot(), inherited)
+                .map_err(failed)?;
             let snapshot = bridge
                 .tasks
                 .record_snapshot()

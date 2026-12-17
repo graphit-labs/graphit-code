@@ -650,7 +650,7 @@
     },
     {
       "name": "graphit_mesh",
-      "description": "Service mesh, which you keep current: how this system and the others depend on each other across projects and versions (HTTP, gRPC, GraphQL, topics, internal packages, tables and resources: databases, caches, search, object stores, brokers). lookup (registered systems a name, alias, host or id may mean: run it before naming a system), file (this checkout's .graphit/mesh.yaml), graph (every system, resource, outside system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside system becomes unavailable) and drift (dependencies whose target does not list them, or whose target's mesh is not here). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
+      "description": "Service mesh, which you keep current: how this system and the others depend on each other across projects and versions (HTTP, gRPC, GraphQL, topics, internal packages, tables and resources: databases, caches, search, object stores, brokers). lookup (registered systems a name, alias, host or id may mean: run it before naming a system), file (this checkout's .graphit/mesh.yaml), graph (every system, resource, outside system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside system becomes unavailable) and drift (dependencies whose target does not list them, or whose target's mesh is not here). Every change is kept as a revision, so the past can be read too: history (a system's revisions with what each added, changed and removed), compare (what changed between two revisions), search (entries of any revision, with when they appeared and were removed) and `at` or `revision` on the other reads; without them the latest answers. Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
       "inputSchema": {
         "required": [
           "operation"
@@ -667,7 +667,10 @@
               "drift",
               "outage",
               "lookup",
-              "file"
+              "file",
+              "history",
+              "compare",
+              "search"
             ]
           },
           "MeshKind": {
@@ -716,7 +719,7 @@
             "$ref": "#/$defs/MeshOperation"
           },
           "system": {
-            "description": "A project id, name or alias; for outage also a resource or outside system id from the\ngraph (`resource:postgres://orders-db`, `external:stripe`). Omitted: the current project.",
+            "description": "A project id, name or alias; for outage also a resource or outside system id from the\ngraph (`resource:postgres://orders-db`, `external:stripe`). Omitted: the current project;\nfor search, every system.",
             "type": [
               "string",
               "null"
@@ -730,7 +733,7 @@
             ]
           },
           "kind": {
-            "description": "impact: required; consumers, providers, drift: a filter.",
+            "description": "impact: required; consumers, providers, drift, search: a filter.",
             "anyOf": [
               {
                 "$ref": "#/$defs/MeshKind"
@@ -768,7 +771,7 @@
             ]
           },
           "query": {
-            "description": "lookup: a name, alias, host or id; omitted lists every registered system.",
+            "description": "lookup: a name, alias, host or id; omitted lists every registered system. search:\nwords of an identity, target, name, note or description, or a route in any style.",
             "type": [
               "string",
               "null"
@@ -784,6 +787,49 @@
                 "type": "null"
               }
             ]
+          },
+          "at": {
+            "description": "Read the mesh as it was then: an RFC 3339 time, or a date for the end of that day\n(UTC). Omitted: the latest. Not for file, history and search.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "description": "system, consumers, providers, impact: the system's revision to read, with the others\nas they were when it was recorded. compare: the older revision (default: the one\nbefore `to_revision`).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "to_revision": {
+            "description": "compare: the newer revision (default: the latest).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "before": {
+            "description": "history: only revisions older than this one (the answer's `next`).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "limit": {
+            "description": "history: revisions to return (default 20, at most 100). search: entries (default 50,\nat most 200).",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
           },
           "project": {
             "type": [

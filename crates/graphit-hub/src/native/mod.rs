@@ -17,7 +17,7 @@ pub use content::{
 pub use document::{DocumentError, DocumentFormat, FieldValue, NativeDocument};
 pub use render::{
     ContentProvenance, NativeAgentRuntime, NativeToolGrant, RenderedContent, ToolAccess,
-    ToolGrants, readonly_shell, render_agent, render_agent_with_native_mcp,
+    ToolGrants, readonly_shell, render_agent, render_agent_text, render_agent_with_native_mcp,
     render_role_agent_with_mcp, render_skill,
 };
 pub use role::{Role, RoleCredentialReference, RoleReferenceError, RoleSource};

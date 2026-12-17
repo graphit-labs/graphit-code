@@ -55,6 +55,20 @@ A relation always points at a registered system, so the same system never appear
 
 `system` takes a project id, name or alias (omitted: the current project) and `version` its branch. Writes are available only to roles that hold them; elsewhere, report the change with its evidence.
 
+## Looking at the past
+
+A save or delete never overwrites what was recorded: each change to a system's mesh in one version is a **revision**, numbered from 1 and dated, and old ones stay readable. Every read answers for the latest revision unless you ask for another.
+
+| Need | Call |
+| --- | --- |
+| A system's revisions, newest first, with what each one added, changed and removed (`before` for the next page) | `{{ mcp_tool_mesh }}` `history` |
+| What changed between two revisions: from `revision` or `at` to `to_revision` (default: from the one before the last to the latest) | `{{ mcp_tool_mesh }}` `compare` |
+| Entries of every revision that match `query`, in every system or one, each with when it was first and last there and whether it still is | `{{ mcp_tool_mesh }}` `search` |
+| The whole mesh, a system, an impact or an outage as it was at a moment | any read with `at` (an RFC 3339 time, or a date for the end of that day) |
+| One system as it was in a revision | `system`, `consumers`, `providers` or `impact` with `revision` |
+
+Use it when a question is about before (`who called this route last month?`, `when did orders stop using Redis?`), when a relation you expected is missing (`search` says whether it was removed and when), and to explain a drift (`history` of the provider shows the revision that dropped the interface). An answer from the past describes the past: say its date, and check the latest before acting on it.
+
 ## Saving
 
 | Side | What | Example |

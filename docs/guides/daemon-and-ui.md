@@ -101,7 +101,9 @@ MCP can run the same job itself with the `live-search` prompt.
 
 The UI shows only what this daemon offers: Hub appears with a Broker account, Answers when the
 Answer module is on (refining them when the default agent can run), and Status
-shows indexing and models for local daemons. It works offline, in English and Brazilian Portuguese
+shows indexing and models for local daemons. With a Broker account, *AI keys* in
+the account menu saves [your own AI key](remote-sharing.md#each-persons-ai-key), which your runs
+then use instead of the server's. The UI works offline, in English and Brazilian Portuguese
 (*Preferences* in the header), in light and dark themes, and from phone to wide screens.
 
 ## Linux tray

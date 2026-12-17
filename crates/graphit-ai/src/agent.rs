@@ -14,7 +14,7 @@ use graphit_hub::{
     NativeBinding,
     agents::{ModelFormat, ModelList, Protocol},
 };
-use graphit_process::Limits;
+use graphit_process::{Isolation, Limits};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -76,6 +76,9 @@ pub struct Launch {
     pub tools: Option<Vec<String>>,
     /// A native agent profile or ACP mode to run (role runs).
     pub agent: Option<String>,
+    /// Runs for one of several people on a shared server: the process cannot read what other
+    /// runs or the daemon hold (see [`graphit_process::Isolation`]).
+    pub isolated: bool,
     pub limits: Limits,
 }
 
@@ -203,6 +206,17 @@ pub fn drivable() -> impl Iterator<Item = NativeBinding> {
     NativeBinding::with_driver()
 }
 
+/// The separation an isolated run of `binding` asks for.
+pub fn isolation(binding: NativeBinding, isolated: bool) -> Isolation {
+    if isolated {
+        Isolation::Domain {
+            mounts: binding.spec().driver.mounts,
+        }
+    } else {
+        Isolation::None
+    }
+}
+
 /// Run one prompt to the end of the agent's turn.
 pub async fn run(
     launch: &Launch,
@@ -284,12 +298,25 @@ pub async fn models(
     program: &Path,
     cwd: &Path,
     environment: &[(OsString, OsString)],
+    isolated: bool,
     limits: Limits,
     original: &SnapshotContext,
 ) -> io::Result<Vec<Model>> {
+    let isolation = isolation(binding, isolated);
     match binding.spec().driver.models {
         ModelList::Defaults(ids) => Ok(ids.iter().map(|id| Model::id(id)).collect()),
-        ModelList::Acp => acp::models(binding, program, cwd, environment, limits, original).await,
+        ModelList::Acp => {
+            acp::models(
+                binding,
+                program,
+                cwd,
+                environment,
+                isolation,
+                limits,
+                original,
+            )
+            .await
+        }
         ModelList::Command(argv, format) => {
             let request = graphit_process::Request {
                 program: program.to_owned(),
@@ -299,8 +326,9 @@ pub async fn models(
                 stdin: None,
                 limits,
             };
-            let outcome = graphit_process::run(
+            let outcome = graphit_process::run_isolated(
                 request,
+                isolation,
                 graphit_process::Retention::Full,
                 &mut graphit_process::IgnoreChunks,
                 original,

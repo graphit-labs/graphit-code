@@ -180,6 +180,8 @@ pub(crate) struct Launch {
     mcp: Option<McpServer>,
     tools: Option<Vec<String>>,
     bridge: Option<Box<dyn ToolBridge>>,
+    /// The Web user the agent runs for.
+    person: Option<crate::ai_keys::Person>,
     /// An empty working directory, removed with the launch.
     _scratch: Option<tempfile::TempDir>,
 }
@@ -199,13 +201,17 @@ impl Launch {
             mcp,
             tools: Some(crate::agent_service::read_only_tools()),
             bridge: None,
+            person: None,
             _scratch: scratch,
         })
     }
     /// The launch of Web Live, in an empty directory: the read tools Web Live has (the
     /// project's Knowledge, the user's Answers and search), each call admitted as the signed-in
     /// user through `bridge`.
-    pub(crate) fn bridged(bridge: Box<dyn ToolBridge>) -> io::Result<Self> {
+    pub(crate) fn bridged(
+        bridge: Box<dyn ToolBridge>,
+        person: crate::ai_keys::Person,
+    ) -> io::Result<Self> {
         let scratch = tempfile::tempdir()?;
         Ok(Self {
             cwd: scratch.path().to_owned(),
@@ -217,18 +223,20 @@ impl Launch {
                     .collect(),
             ),
             bridge: Some(bridge),
+            person: Some(person),
             _scratch: Some(scratch),
         })
     }
     /// No tools, in an empty directory: the agent works from the Answer in its job text. Web
     /// users refine this way when the daemon serves no Web Live tools.
-    pub(crate) fn isolated() -> io::Result<Self> {
+    pub(crate) fn isolated(person: crate::ai_keys::Person) -> io::Result<Self> {
         let scratch = tempfile::tempdir()?;
         Ok(Self {
             cwd: scratch.path().to_owned(),
             mcp: None,
             tools: Some(Vec::new()),
             bridge: None,
+            person: Some(person),
             _scratch: Some(scratch),
         })
     }
@@ -842,6 +850,7 @@ async fn refine(
     run.instructions = Some(work.instructions.clone());
     run.mcp = work.launch.mcp.clone();
     run.tools = work.launch.tools.clone();
+    run.person = work.launch.person.as_ref();
     let mut sink = Progress {
         job: Arc::clone(job),
     };

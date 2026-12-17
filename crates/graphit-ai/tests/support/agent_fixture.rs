@@ -93,6 +93,8 @@ fn codex() {
     let prompt = stdin();
     out(json!({"type": "thread.started", "thread_id": "x-1"}));
     out(json!({"type": "turn.started"}));
+    // Codex reports a dropped connection as an error and then carries on.
+    out(json!({"type": "error", "message": "Reconnecting... 2/5"}));
     out(
         json!({"type": "item.started", "item": {"id": "i1", "type": "mcp_tool_call", "server": "graphit", "tool": "memory_search", "arguments": {"text": "y"}}}),
     );

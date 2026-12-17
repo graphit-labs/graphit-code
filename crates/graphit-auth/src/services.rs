@@ -26,6 +26,8 @@ pub enum ServicePurpose {
     HubWrite,
     PresenceRead,
     PresencePublish,
+    /// Keeping signed-in people's AI keys on their Broker, as this installation.
+    AiKeys,
 }
 impl ServicePurpose {
     fn inference(self) -> bool {

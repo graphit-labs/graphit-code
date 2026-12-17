@@ -1,5 +1,5 @@
 import { keepPreviousData, queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, get, post } from './client'
+import { ApiError, get, post, send } from './client'
 import * as s from './schemas'
 import { useProject } from '@/app/project'
 
@@ -23,6 +23,25 @@ export const sessionQuery = queryOptions({
   // Signed out is an answer, not a failure: the sign-in page shows at once.
   retry: (count, error) => !(error instanceof ApiError && error.status === 401) && count < 3,
 })
+
+/** The signed-in person's AI keys; only Broker accounts have them. */
+export function useAiKeys(enabled = true) {
+  const broker = useCapabilities().data?.mode === 'broker'
+  return useQuery({ queryKey: ['ai-keys'], queryFn: ({ signal }) => get('/api/ai-keys', s.aiKeys, signal), enabled: broker && enabled })
+}
+
+export function useAiKeyActions() {
+  const client = useQueryClient()
+  const onSuccess = (keys: s.AiKeys) => {
+    client.setQueryData(['ai-keys'], keys)
+    // The models on offer depend on the key.
+    void client.invalidateQueries({ queryKey: ['live', 'catalog'] })
+  }
+  return {
+    save: useMutation({ mutationFn: ({ provider, key }: { provider: string; key: string }) => send('PUT', `/api/ai-keys/${provider}`, { key }, s.aiKeys), onSuccess }),
+    remove: useMutation({ mutationFn: (provider: string) => send('DELETE', `/api/ai-keys/${provider}`, {}, s.aiKeys), onSuccess }),
+  }
+}
 
 /** Local mode lists the daemon's projects; Broker mode, the projects the account may read. */
 export function projectsQuery(mode: s.Capabilities['mode'] | undefined) {

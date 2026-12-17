@@ -4616,6 +4616,7 @@ name = "graphit-process"
 version = "0.1.0"
 dependencies = [
  "graphit-core",
+ "landlock",
  "nix 0.31.3",
  "process-wrap",
  "secrecy",
@@ -6027,6 +6028,17 @@ dependencies = [
  "serde",
  "stop-words",
  "unicode-normalization",
+]
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8328,6 +8340,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
 dependencies = [
+ "serde",
  "zeroize",
 ]
 

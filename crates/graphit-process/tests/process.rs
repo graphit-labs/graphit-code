@@ -1,7 +1,8 @@
 use graphit_core::{file_io::SnapshotContext, file_lock::Cancellation};
 use graphit_process::{
-    Chunk, Counts, Failure, IgnoreChunks, IncrementalSink, InvalidRequest, Limits, Outcome, Reason,
-    Request, Retention, SinkFailure, Stage, Stream, run, run_inherited,
+    Chunk, Counts, Failure, IgnoreChunks, IncrementalSink, InvalidRequest, Isolation, Limits,
+    Outcome, Reason, Request, Retention, SinkFailure, Stage, Stream, run, run_inherited,
+    run_isolated, spawn_piped,
 };
 use secrecy::zeroize::Zeroizing;
 use std::{
@@ -383,4 +384,41 @@ async fn detached_child_survives_commit_and_cancel_stops_it() {
         nix::sys::signal::Signal::SIGKILL,
     )
     .unwrap();
+}
+
+/// One isolated child cannot read another's environment, nor this process'; its own still opens.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn isolated_children_cannot_read_each_other() {
+    let dir = TempDir::new().unwrap();
+    let domain = Isolation::Domain { mounts: false };
+    assert!(domain.enforced(), "this kernel has no Landlock");
+    let marker = dir.path().join("ready");
+    let secret = spawn_piped(
+        &request(dir.path(), &["ready", marker.to_str().unwrap()]),
+        domain,
+    )
+    .unwrap();
+    ready(&marker).await;
+    let other = secret.id().unwrap().to_string();
+    let parent = std::process::id().to_string();
+    let cancellation = Cancellation::default();
+    let context = original(&cancellation, Duration::from_secs(10));
+    let mut seen = Vec::new();
+    for isolation in [Isolation::None, domain] {
+        let outcome = run_isolated(
+            request(dir.path(), &["peek", &other, &parent, "self"]),
+            isolation,
+            Retention::Full,
+            &mut IgnoreChunks,
+            &context,
+        )
+        .await
+        .unwrap();
+        let output = outcome.transcript.unwrap();
+        seen.push(String::from_utf8(output.stdout().to_vec()).unwrap());
+    }
+    assert_eq!(seen, ["open\nopen\nopen\n", "denied\ndenied\nopen\n"]);
+    // The isolated child still stops on request.
+    assert!(secret.terminate().await.is_some());
 }

@@ -10,6 +10,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 pub(crate) mod agent_catalog;
 mod agent_service;
+mod ai_keys;
 mod answer_refine;
 pub mod ast_export_entry;
 mod ast_parser_resources;

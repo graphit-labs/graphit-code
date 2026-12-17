@@ -14,6 +14,7 @@ use std::sync::{
 };
 use tokio::net::TcpListener;
 
+mod ai_keys;
 #[cfg(target_os = "linux")]
 mod ast;
 #[cfg(target_os = "linux")]
@@ -66,6 +67,9 @@ struct Issuer {
     project_started: tokio::sync::Notify,
     release_project: tokio::sync::Notify,
     access_override: StdMutex<Option<String>>,
+    /// What `/v1/ai-keys` keeps, and whether this server may use it.
+    ai_keys: StdMutex<std::collections::BTreeMap<String, String>>,
+    ai_keys_grant: AtomicBool,
 }
 impl Issuer {
     fn jwt(&self, value: Value) -> String {
@@ -219,6 +223,8 @@ impl Fixture {
             project_started: tokio::sync::Notify::new(),
             release_project: tokio::sync::Notify::new(),
             access_override: StdMutex::new(None),
+            ai_keys: StdMutex::default(),
+            ai_keys_grant: AtomicBool::new(true),
         });
         let router = Router::new()
             .route("/.well-known/openid-configuration", get(oidc_metadata))
@@ -229,6 +235,7 @@ impl Fixture {
             .route("/userinfo", get(userinfo))
             .route("/revoke", post(revoke))
             .route("/v1/project/access/authorize", post(project_access))
+            .merge(ai_keys::router())
             .with_state(issuer.clone());
         let first = tokio::spawn(async move {
             axum::serve(issuer_listener, router).await.unwrap();

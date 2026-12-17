@@ -181,7 +181,13 @@ impl LiveSessionService {
         // agent offers it.
         run.agent = Some(&agent);
         if let Some(launch) = launch {
-            match launch.prepare(access.original().snapshot(), &[]) {
+            run.person = launch.person();
+            if let Some(instructions) = launch.instructions() {
+                // The agent has no native profile for it: its text leads the run instead.
+                run.agent = None;
+                run.instructions = Some(instructions.to_owned());
+            }
+            match launch.prepare(access.original().snapshot(), service.environment()) {
                 Ok((server, environment)) => {
                     run.mcp = Some(server);
                     run.environment = environment;

@@ -184,6 +184,32 @@ pub fn render_agent(
     render_agent_document(binding, descriptor, alias, grants, None, None, context)
 }
 
+/// An agent's text without a native profile, for hosts that take a run's instructions on the
+/// command line or in the prompt. It grants nothing: the run's access mode and its MCP server
+/// decide what the agent may do.
+pub fn render_agent_text(
+    binding: NativeBinding,
+    descriptor: &AgentDescriptor<'_>,
+    alias: Option<&str>,
+    context: &mut RenderContext<'_>,
+) -> Result<RenderedContent, ContentError> {
+    context.check()?;
+    let name = alias.unwrap_or(descriptor.name());
+    validate_name(name)?;
+    if let Some(alias) = alias {
+        context.input(alias.len())?;
+    }
+    context.string(descriptor.body(), 1)?;
+    finish(
+        binding,
+        name,
+        format!("agents/{name}.md"),
+        descriptor.input_fingerprint,
+        descriptor.body().as_bytes().to_vec(),
+        context,
+    )
+}
+
 /// Runtime data for a native profile. Hooks are embedded only by the Kiro schema.
 pub struct NativeAgentRuntime<'a> {
     pub mcp: &'a super::mcp_config::NativeMcpPlan,

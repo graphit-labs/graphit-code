@@ -7,6 +7,7 @@ import { ACTOR, ACTORS, PROJECT, ns } from './fixtures/ids'
 import { data, empty, fail, latency, projectOf, withActors } from './util'
 import { projectSelection, projects } from './fixtures/projects'
 import { sessions as seedSessions, tasks as seedTasks } from './fixtures/tasks'
+import { aiKeyHandlers, resetAiKeys } from './aiKeys'
 import { answerHandlers, resetAnswers } from './answers'
 import { docsHandlers } from './docs'
 import { hubHandlers, resetHub } from './hub'
@@ -37,6 +38,7 @@ export function resetMockDb() {
   resetLive()
   resetPresence()
   resetMesh()
+  resetAiKeys()
 }
 
 function sessionHead(s: (typeof db.sessions)[number]) {
@@ -443,6 +445,7 @@ export const handlers = [
   ),
 
   ...memoryHandlers,
+  ...aiKeyHandlers,
   ...answerHandlers,
   ...searchHandlers,
   ...docsHandlers,

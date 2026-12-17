@@ -41,8 +41,10 @@ impl TaskServer {
                 },
             ),
             catalog::MESH => {
-                // The Broker's mesh; `system` defaults to the selected project.
+                // The Broker's mesh; `system` defaults to the selected project, except for a
+                // search, which covers every system.
                 if !args.contains_key("system")
+                    && args.get("operation").and_then(Value::as_str) != Some("search")
                     && let Some(id) = selection().ok().and_then(|selected| selected.project_id)
                 {
                     args.insert("system".into(), id.to_string().into());

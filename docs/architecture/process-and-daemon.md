@@ -26,7 +26,7 @@ One router serves both listeners (`source_server::serve_composed`). Without `ui.
 listener serves everything. With it, `source_server/surface.rs` splits the routes: the MCP
 listener serves the machine surface (`/mcp`, `/admin/*` including `/admin/mcp` and the CLI's
 daemon, project, package and role routes, `/roles/*`, `/.well-known/*`, the native
-`/api/graphs/*`, `/api/tasks/native/*` and `/api/now/subscribe`) and the UI listener everything
+`/api/graphs/*`, `/api/tasks/native/*`, `/api/git/records` and `/api/now/subscribe`) and the UI listener everything
 else (pages, `/auth/*`, the browser `/api/*`, including a Live run's per-turn MCP bridge, which the
 run reaches on the UI listener); a route outside a listener's surface answers 404. The local UI's
 origin checks and the URL `graphit ui` opens use the UI listener's address.

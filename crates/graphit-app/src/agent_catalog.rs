@@ -222,7 +222,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         read_only: true,
         schema: schema::<input::Mesh>,
         parse: parse::<input::Mesh>,
-        description: "Service mesh, which you keep current: how this system and the others depend on each other across projects and versions (HTTP, gRPC, GraphQL, topics, internal packages, tables and resources: databases, caches, search, object stores, brokers). lookup (registered systems a name, alias, host or id may mean: run it before naming a system), file (this checkout's .graphit/mesh.yaml), graph (every system, resource, outside system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside system becomes unavailable) and drift (dependencies whose target does not list them, or whose target's mesh is not here). Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
+        description: "Service mesh, which you keep current: how this system and the others depend on each other across projects and versions (HTTP, gRPC, GraphQL, topics, internal packages, tables and resources: databases, caches, search, object stores, brokers). lookup (registered systems a name, alias, host or id may mean: run it before naming a system), file (this checkout's .graphit/mesh.yaml), graph (every system, resource, outside system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside system becomes unavailable) and drift (dependencies whose target does not list them, or whose target's mesh is not here). Every change is kept as a revision, so the past can be read too: history (a system's revisions with what each added, changed and removed), compare (what changed between two revisions), search (entries of any revision, with when they appeared and were removed) and `at` or `revision` on the other reads; without them the latest answers. Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
         surfaces: AGENTS,
     },
     Entry {
@@ -1197,6 +1197,9 @@ pub(crate) mod input {
         Outage,
         Lookup,
         File,
+        History,
+        Compare,
+        Search,
     }
     #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, clap::ValueEnum)]
     #[schemars(crate = "rmcp::schemars")]
@@ -1275,11 +1278,12 @@ pub(crate) mod input {
     pub(crate) struct Mesh {
         pub operation: MeshOperation,
         /// A project id, name or alias; for outage also a resource or outside system id from the
-        /// graph (`resource:postgres://orders-db`, `external:stripe`). Omitted: the current project.
+        /// graph (`resource:postgres://orders-db`, `external:stripe`). Omitted: the current project;
+        /// for search, every system.
         pub system: Option<String>,
         /// The system's version (branch); omitted: the current checkout's, or the system's default.
         pub version: Option<String>,
-        /// impact: required; consumers, providers, drift: a filter.
+        /// impact: required; consumers, providers, drift, search: a filter.
         pub kind: Option<MeshKind>,
         /// `GET /orders/{}`, `shop.v1.OrderService/*`, `kafka:orders.created`, `npm:left-pad`,
         /// `sql:orders`, `query.order`, `postgres://orders-db/orders`. impact: omitted means
@@ -1289,10 +1293,25 @@ pub(crate) mod input {
         pub depth: Option<usize>,
         /// graph: each system's default version (default) or all versions.
         pub versions: Option<MeshVersions>,
-        /// lookup: a name, alias, host or id; omitted lists every registered system.
+        /// lookup: a name, alias, host or id; omitted lists every registered system. search:
+        /// words of an identity, target, name, note or description, or a route in any style.
         pub query: Option<String>,
         /// lookup: only projects, resources or outside systems.
         pub node: Option<MeshNode>,
+        /// Read the mesh as it was then: an RFC 3339 time, or a date for the end of that day
+        /// (UTC). Omitted: the latest. Not for file, history and search.
+        pub at: Option<String>,
+        /// system, consumers, providers, impact: the system's revision to read, with the others
+        /// as they were when it was recorded. compare: the older revision (default: the one
+        /// before `to_revision`).
+        pub revision: Option<u64>,
+        /// compare: the newer revision (default: the latest).
+        pub to_revision: Option<u64>,
+        /// history: only revisions older than this one (the answer's `next`).
+        pub before: Option<u64>,
+        /// history: revisions to return (default 20, at most 100). search: entries (default 50,
+        /// at most 200).
+        pub limit: Option<usize>,
         pub project: Project,
     }
     #[derive(Deserialize, JsonSchema)]

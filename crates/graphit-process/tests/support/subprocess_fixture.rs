@@ -52,6 +52,20 @@ fn main() {
             write_sequence(io::stdout(), count);
             err.join().unwrap();
         }
+        // Whether each named process' environment is readable from this child.
+        "peek" => {
+            for pid in &args[1..] {
+                let path = format!("/proc/{}/environ", pid.to_str().unwrap());
+                println!(
+                    "{}",
+                    if fs::read(path).is_ok() {
+                        "open"
+                    } else {
+                        "denied"
+                    }
+                );
+            }
+        }
         "ready" => {
             fs::write(&args[1], b"ready").unwrap();
             thread::sleep(Duration::from_secs(15));

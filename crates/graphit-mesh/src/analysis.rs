@@ -110,6 +110,7 @@ pub fn impact(
     Some(Impact {
         format: IMPACT_FORMAT.to_owned(),
         scope: graph.scope,
+        as_of: graph.as_of.clone(),
         origin: origin.clone(),
         kind,
         identity: identity.to_owned(),
@@ -170,6 +171,7 @@ pub fn outage(graph: &MeshGraph, system: &str, max_depth: usize) -> Option<Outag
     Some(Outage {
         format: OUTAGE_FORMAT.to_owned(),
         scope: graph.scope,
+        as_of: graph.as_of.clone(),
         edges: path_edges(graph, systems.iter().map(|s| &s.path)),
         origin,
         systems,
@@ -234,6 +236,7 @@ mod tests {
         MeshGraph {
             format: GRAPH_FORMAT.into(),
             scope: Scope::Local,
+            as_of: None,
             systems: vec![
                 system("web", p),
                 system("orders", p),

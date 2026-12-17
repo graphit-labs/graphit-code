@@ -273,6 +273,7 @@ pub(crate) async fn execute_with_program(
                     mcp: Some(mcp),
                     tools: None,
                     agent: Some(name.clone()),
+                    isolated: false,
                     limits: crate::agent_service::AgentService::limits(),
                 };
                 agent::run(&launch, &prompt, original.snapshot(), &mut |_| Ok(()))

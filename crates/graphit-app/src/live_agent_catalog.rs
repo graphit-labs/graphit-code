@@ -102,13 +102,14 @@ async fn binding(
     binding: NativeBinding,
     available: Option<&AgentAvailability>,
     cwd: &std::path::Path,
+    person: Option<&crate::ai_keys::Person>,
 ) -> Binding {
     let agent = match available {
         Some(available) if available.info().binding == binding => available.info(),
         Some(_) | None => AgentAvailability::Unavailable(Unavailable::NotInstalled(binding)).info(),
     };
     let models = match available.and_then(AgentAvailability::service) {
-        Some(service) if agent.available => service.models(cwd).await.unwrap_or_default(),
+        Some(service) if agent.available => service.models(cwd, person).await.unwrap_or_default(),
         _ => Vec::new(),
     };
     Binding { agent, models }
@@ -261,15 +262,24 @@ pub(crate) async fn read(
     let agent = tasks
         .agent()
         .map_err(|error| failure(Failure::Physical(error)))?;
-    let capability = binding(
+    // Without the person's keys their models are unknown; the server's would mislead.
+    let (person, errors) = match tasks.person(principal, backend, original).await {
+        Ok(person) => (Some(person), Vec::new()),
+        Err(error) => (None, vec![error.code().to_owned()]),
+    };
+    let mut capability = binding(
         resources.policy.binding,
         agent.as_deref(),
         &std::env::temp_dir(),
+        person.as_ref(),
     )
     .await;
+    if person.is_none() {
+        capability.models.clear();
+    }
     let mut catalog = Catalog {
         entries: Vec::new(),
-        errors: Vec::new(),
+        errors,
         projects: Vec::new(),
         bindings: vec![capability],
     };
@@ -538,16 +548,16 @@ mod tests {
                 .unwrap();
         let empty = tempfile::tempdir().unwrap();
         assert!(
-            binding(NativeBinding::KiroV3, Some(&available), empty.path())
+            binding(NativeBinding::KiroV3, Some(&available), empty.path(), None)
                 .await
                 .agent
                 .available
         );
-        let other = binding(NativeBinding::Codex, Some(&available), empty.path()).await;
+        let other = binding(NativeBinding::Codex, Some(&available), empty.path(), None).await;
         assert!(!other.agent.available);
         assert_eq!(other.agent.unavailable, Some("agent_not_installed"));
         assert!(
-            !binding(NativeBinding::KiroV3, None, empty.path())
+            !binding(NativeBinding::KiroV3, None, empty.path(), None)
                 .await
                 .agent
                 .available

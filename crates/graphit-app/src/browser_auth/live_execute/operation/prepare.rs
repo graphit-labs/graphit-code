@@ -491,22 +491,29 @@ pub(super) async fn execute<'a>(
         .tasks
         .live_configuration(None, original.snapshot())
         .map_err(io_failure)?;
-    let mcp = NativeServerSpec {
-        name: installation.brand().key().into(),
-        transport: NativeServerTransport::Stdio {
-            command: installation.brand().binary_name().into(),
-            args: vec!["mcp".into(), "--stdio".into(), "--live-user".into()],
-            env: Default::default(),
-            env_vars: crate::project_hook_install::client::mcp_environment_variables(
-                installation.brand(),
-                session.binding,
-            )
-            .map_err(io_failure)?,
-            cwd: None,
-        },
-    }
-    .plan(session.binding)
-    .map_err(|cause| io_failure(io::Error::new(io::ErrorKind::InvalidInput, cause)))?;
+    // Only Kiro runs a read-only profile with exact MCP grants; the other agents get the Hub
+    // agent as the run's instructions, and their driver enforces read-only.
+    let profile = if session.binding == graphit_hub::NativeBinding::KiroV3 {
+        let plan = NativeServerSpec {
+            name: installation.brand().key().into(),
+            transport: NativeServerTransport::Stdio {
+                command: installation.brand().binary_name().into(),
+                args: vec!["mcp".into(), "--stdio".into(), "--live-user".into()],
+                env: Default::default(),
+                env_vars: crate::project_hook_install::client::mcp_environment_variables(
+                    installation.brand(),
+                    session.binding,
+                )
+                .map_err(io_failure)?,
+                cwd: None,
+            },
+        }
+        .plan(session.binding)
+        .map_err(|cause| io_failure(io::Error::new(io::ErrorKind::InvalidInput, cause)))?;
+        Some(plan)
+    } else {
+        None
+    };
     let brand = installation.brand().key();
     let knowledge_tools = [
         crate::live_agent_tools::PROJECTS,
@@ -606,7 +613,8 @@ pub(super) async fn execute<'a>(
                     .render_agent(
                         body,
                         &rules,
-                        &mcp,
+                        session.binding,
+                        profile.as_ref(),
                         !ast_contexts.is_empty(),
                         &policy,
                         instructions,
@@ -718,6 +726,13 @@ pub(super) async fn execute<'a>(
             .recheck(registry, session.binding)
             .map_err(io_failure)?;
     }
+    let instructions_text = match (&profile, &rendered[0]) {
+        (None, Some(agent)) => Some(
+            String::from_utf8(agent.bytes.clone())
+                .map_err(|cause| io_failure(io::Error::new(io::ErrorKind::InvalidData, cause)))?,
+        ),
+        _ => None,
+    };
     // Native files now own the rendered bytes; keep authority and pins, release text buffers.
     drop(artifacts);
     drop(rendered);
@@ -755,6 +770,11 @@ pub(super) async fn execute<'a>(
             .await
             .map_err(io_failure)?
     };
+    let person = routes
+        .tasks
+        .person(principal, &routes.backend, original)
+        .await
+        .map_err(Error::Keys)?;
     let launch = route
         .launch(
             principal,
@@ -763,7 +783,9 @@ pub(super) async fn execute<'a>(
             &installation,
             &routes.executable,
         )
-        .map_err(io_failure)?;
+        .map_err(io_failure)?
+        .with_person(person)
+        .with_instructions(instructions_text);
     let model = routes.tasks.memory_model().map_err(io_failure)?;
     if !prepared_sources() {
         return Err(denied());

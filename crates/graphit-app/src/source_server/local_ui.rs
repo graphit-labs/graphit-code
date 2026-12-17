@@ -341,9 +341,8 @@ async fn execute(
                 }
             }
             "/api/mesh" | "/api/mesh/system" | "/api/mesh/impact" | "/api/mesh/outage"
-            | "/api/mesh/lookup" | "/api/mesh/file" => {
-                mesh(ui, &path, request.uri(), original).await
-            }
+            | "/api/mesh/lookup" | "/api/mesh/file" | "/api/mesh/history" | "/api/mesh/compare"
+            | "/api/mesh/search" => mesh(ui, &path, request.uri(), original).await,
             _ => failure(StatusCode::NOT_FOUND, "unknown_operation"),
         };
     }
@@ -665,8 +664,7 @@ async fn execute(
     }
 }
 
-/// `GET /api/mesh`, `/api/mesh/system`, `/api/mesh/impact`, `/api/mesh/outage`,
-/// `/api/mesh/lookup` and `/api/mesh/file`: the local mesh, resolved over the local projects;
+/// `GET /api/mesh` and its reads below it: the local mesh, resolved over the local projects;
 /// `project` names the system (an id or name), not the selection, except for `file`.
 async fn mesh(
     ui: &LocalUi,
@@ -674,51 +672,28 @@ async fn mesh(
     uri: &axum::http::Uri,
     original: &RequestContext<'_>,
 ) -> Response {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Query {
-        project: Option<String>,
-        version: Option<String>,
-        kind: Option<String>,
-        identity: Option<String>,
-        depth: Option<usize>,
-        query: Option<String>,
-        node: Option<String>,
-    }
-    let Ok(axum::extract::Query(query)) = axum::extract::Query::<Query>::try_from_uri(uri) else {
-        return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
+    let invalid = || failure(StatusCode::BAD_REQUEST, "invalid_arguments");
+    let Ok(axum::extract::Query(query)) =
+        axum::extract::Query::<crate::mesh_local::HttpQuery>::try_from_uri(uri)
+    else {
+        return invalid();
+    };
+    let Some(input) = query.input(path) else {
+        return failure(StatusCode::NOT_FOUND, "unknown_operation");
     };
     let mut selection = crate::task_server::request::Selection::default();
-    let input = match path {
-        // The page filters kinds itself; `version` chooses default or every version.
-        "/api/mesh" => json!({"operation": "graph", "versions": query.version}),
-        "/api/mesh/system" => {
-            json!({"operation": "system", "system": query.project, "version": query.version})
-        }
-        "/api/mesh/outage" => {
-            json!({"operation": "outage", "system": query.project, "depth": query.depth})
-        }
-        "/api/mesh/lookup" => {
-            json!({"operation": "lookup", "query": query.query, "node": query.node})
-        }
-        // The mesh file of the named project's checkout, so the selection names it.
-        "/api/mesh/file" => {
-            let Some(id) = query
-                .project
-                .as_deref()
-                .and_then(|p| serde_json::from_value(json!(p)).ok())
-            else {
-                return failure(StatusCode::BAD_REQUEST, "invalid_arguments");
-            };
-            selection.project_id = Some(id);
-            selection.project_version = query.version.clone();
-            json!({"operation": "file"})
-        }
-        _ => json!({
-            "operation": "impact", "system": query.project, "version": query.version,
-            "kind": query.kind, "identity": query.identity, "depth": query.depth,
-        }),
-    };
+    // The mesh file of the named project's checkout, so the selection names it.
+    if path == "/api/mesh/file" {
+        let Some(id) = query
+            .project
+            .as_deref()
+            .and_then(|p| serde_json::from_value(json!(p)).ok())
+        else {
+            return invalid();
+        };
+        selection.project_id = Some(id);
+        selection.project_version = query.version.clone();
+    }
     let Some(caller) = runtime_caller(ui, &mut None, original) else {
         return failure(StatusCode::UNAUTHORIZED, "runtime_unavailable");
     };

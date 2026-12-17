@@ -482,7 +482,9 @@ async fn check(context: Context<'_>, name: &str, arguments: &[String]) -> Result
     };
     let mut run = Run::read_only(root);
     run.environment = vec![(guard.into(), "1".into())];
-    let launch = service.launch(run);
+    let launch = service
+        .launch(run)
+        .map_err(|e| fail("the default agent", &e))?;
     let deadline = Instant::now() + Duration::from_secs(timeout);
     let snapshot = SnapshotContext::new(deadline, cancellation.clone());
     let outcome = graphit_ai::agent::run(&launch, &prompt, &snapshot, &mut |_| Ok(()))

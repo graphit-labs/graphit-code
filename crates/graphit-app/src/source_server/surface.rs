@@ -1,6 +1,6 @@
 //! Which routes each listener serves when the web UI has its own (`ui.port`): the MCP listener
-//! serves the machine surface (MCP, the CLI's control routes, role tools, the native graph,
-//! task and Now routes and OAuth metadata), the UI listener everything else (pages, `/auth`
+//! serves the machine surface (MCP, the CLI's and the Git hooks' routes, role tools, the native
+//! graph, task and Now routes and OAuth metadata), the UI listener everything else (pages, `/auth`
 //! and the browser APIs). Both answer the probes. Without `ui.port` one listener serves all.
 use axum::{
     Router,
@@ -49,6 +49,7 @@ fn machine(path: &str) -> bool {
         || under("/api/graphs")
         || under("/api/tasks/native")
         || path == "/api/now/subscribe"
+        || path == crate::git_records::ROUTE
 }
 
 #[cfg(test)]
@@ -68,6 +69,16 @@ mod tests {
             "/api/graphs/project/query",
             "/api/tasks/native/get",
             "/api/now/subscribe",
+            // What the CLI and the Git hooks call on the discovered (MCP) address.
+            crate::admin_auth::ROUTE,
+            crate::daemon_control::ROUTE,
+            crate::foreground_project_control::ROUTE,
+            crate::git_records::ROUTE,
+            crate::managed_roles::http::ROUTE,
+            crate::managed_roles::http::RUN_ROUTE,
+            crate::native_install_http::ROUTE,
+            crate::project_coordinator_install::ROUTE,
+            crate::project_hook_install::ROUTE,
         ] {
             assert!(serves(Surface::Machine, path), "{path}");
             assert!(!serves(Surface::Browser, path), "{path}");
