@@ -223,7 +223,7 @@ impl TaskServer {
 
     /// `mesh_read` for a signed-in Broker user: the Broker's complete mesh, as that user may
     /// see it. Consumers, providers and drift are narrowed here from the system and graph reads.
-    pub(super) async fn broker_mesh(
+    pub(crate) async fn broker_mesh(
         &self,
         input: Option<Value>,
         principal: &Principal,

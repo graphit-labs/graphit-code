@@ -90,3 +90,23 @@ consumes:
   evidence:
   - path: crates/graphit-app/src/task_server/browser/mesh.rs
     line: 335
+- kind: http
+  identity: GET /v1/usage/policy
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-auth/src/instruction_overrides.rs
+    line: 88
+  note: >-
+    The daemon reads which usage categories the Broker keeps and whether counts
+    name people
+- kind: http
+  identity: POST /v1/usage/events
+  target:
+    project: 01M1YEAE1WYMWG9KJKV1XQC4T4
+    name: graphit-broker
+  evidence:
+  - path: crates/graphit-auth/src/instruction_overrides.rs
+    line: 107
+  note: The daemon sends its hourly usage counts to the Broker

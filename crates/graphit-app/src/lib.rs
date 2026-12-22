@@ -108,6 +108,7 @@ pub mod task_server;
 pub mod tray_entry;
 pub mod ui_entry;
 mod unified_search;
+mod usage;
 
 pub mod admin_auth;
 pub mod auth_active;

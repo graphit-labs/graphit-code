@@ -223,7 +223,7 @@ pub(crate) static ENTRIES: &[Entry] = &[
         schema: schema::<input::Mesh>,
         parse: parse::<input::Mesh>,
         description: "Service mesh, which you keep current: how this system and the others depend on each other across projects and versions (HTTP, gRPC, GraphQL, topics, internal packages, tables and resources: databases, caches, search, object stores, brokers). lookup (registered systems a name, alias, host or id may mean: run it before naming a system), file (this checkout's .graphit/mesh.yaml), graph (every system, resource, outside system and edge), system (one system's interfaces, dependencies and edges), consumers and providers (inbound and outbound edges, narrowed by kind and identity), impact (systems that break if an interface changes, transitively, with where each consumer uses it), outage (systems down or degraded if a system, resource or outside system becomes unavailable) and drift (dependencies whose target does not list them, or whose target's mesh is not here). Every change is kept as a revision, so the past can be read too: history (a system's revisions with what each added, changed and removed), compare (what changed between two revisions), search (entries of any revision, with when they appeared and were removed) and `at` or `revision` on the other reads; without them the latest answers. Check impact before changing an interface another system uses, and outage before taking a system or resource down.",
-        surfaces: AGENTS,
+        surfaces: ALL,
     },
     Entry {
         name: MESH_SAVE,
@@ -1891,6 +1891,7 @@ mod tests {
                 "ast_schema",
                 "ast_source",
                 "ast_reach",
+                "mesh",
                 "knowledge_search",
                 "knowledge_get",
                 "knowledge_list",

@@ -408,6 +408,9 @@ impl WebCredentials {
     pub fn subject(&self) -> &str {
         &self.subject
     }
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
     pub fn profile_claims(&self) -> Option<&super::super::VerifiedNativeProfileClaims> {
         self.profile.as_ref()
     }

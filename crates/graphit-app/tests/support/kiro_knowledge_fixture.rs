@@ -108,8 +108,8 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
         .map(|value| serde_json::from_str::<serde_json::Value>(&value))
         .transpose()
         .map_err(Error::into_internal_error)?;
-    // Live tools list in catalogue order: search, AST (when selected), Knowledge, Answers,
-    // projects.
+    // Live tools list in catalogue order: search, AST (when selected), mesh, Knowledge,
+    // Answers, projects.
     let mut expected = vec!["graphit_search"];
     if ast_context.is_some() {
         expected.extend([
@@ -121,6 +121,7 @@ async fn check_live_http(cwd: &Path) -> Result<(), Error> {
         ]);
     }
     expected.extend([
+        "graphit_mesh",
         "graphit_knowledge_search",
         "graphit_knowledge_get",
         "graphit_knowledge_list",

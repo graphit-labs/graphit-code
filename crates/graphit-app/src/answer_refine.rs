@@ -768,6 +768,20 @@ async fn run(job: Arc<Job>, mut work: Work) {
     });
     let bridge = work.launch.bridge.take();
     let outcome = refine(&job, &work, bridge).await;
+    crate::usage::record(
+        crate::usage::Category::Web,
+        "answer_refine",
+        "",
+        match &outcome {
+            Ok(_) => crate::usage::Outcome::Ok,
+            Err(failure) if event_code(failure) == FailureCode::Cancelled => {
+                crate::usage::Outcome::Cancelled
+            }
+            Err(_) => crate::usage::Outcome::Error,
+        },
+        None,
+        work.principal.identity().map(crate::usage::Person::of),
+    );
     match &outcome {
         Ok(refined) => {
             job.push(EventData::Refined {

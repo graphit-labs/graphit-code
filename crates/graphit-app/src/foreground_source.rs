@@ -161,6 +161,8 @@ pub struct ForegroundSource {
     ui_listener: Option<BoundListener>,
     record: Option<DiscoveryRecord>,
     policy: HubResourcePolicy,
+    /// `broker.allow_loopback_http`, for the usage reports.
+    broker_loopback: bool,
 }
 
 fn number(policy: &HubResourcePolicy, setting: ResourceSetting) -> io::Result<usize> {
@@ -1871,12 +1873,13 @@ impl ForegroundSource {
         };
         // Configuration may gain an active Native profile after startup. The
         // shared owner is lazy: construction performs no discovery or JWT I/O.
+        let broker_loopback = config
+            .get::<bool>(&ConfigKey::new("broker.allow_loopback_http")?)?
+            .unwrap_or(false);
         let broker_verifiers = Some(Arc::new(BrokerVerifierCache::new(
             inventory_network_limits(&policy)?,
             crate::admin_auth::verifier_limits(policy.content()),
-            config
-                .get::<bool>(&ConfigKey::new("broker.allow_loopback_http")?)?
-                .unwrap_or(false),
+            broker_loopback,
             None,
             &[],
         )));
@@ -1913,6 +1916,7 @@ impl ForegroundSource {
             ui_listener: None,
             record: None,
             policy,
+            broker_loopback,
         };
         let configured = (|| -> io::Result<()> {
             // With no Broker configured the local provider is the active one: a fresh
@@ -2387,6 +2391,17 @@ impl ForegroundSource {
             let (status, body) = response(StatusCode::OK, phase, Option::<String>::None);
             return (status, body, None);
         }
+        crate::usage::record(
+            crate::usage::Category::Project,
+            "project_register",
+            "",
+            crate::usage::Outcome::Ok,
+            Some((
+                &project_id.to_string(),
+                selected_version.as_deref().unwrap_or(version.as_str()),
+            )),
+            None,
+        );
         let (status, body) = response(StatusCode::OK, "complete", broker_effect);
         (status, body, None)
     }
@@ -2853,6 +2868,11 @@ impl ForegroundSource {
                 None
             }
         };
+        // With a Broker provider, usage counts go to it every few minutes (`usage`).
+        let usage_stop = CancellationToken::new();
+        let usage = self
+            .usage_reporter(&server)
+            .map(|reporter| tokio::spawn(reporter.run(usage_stop.clone())));
         // Signing in or out, or switching provider, changes the installation's embedding space:
         // reselect the models, which republishes them and rescans every project so each module
         // re-embeds what is not in the new space (see `embedding_selection`).
@@ -3048,6 +3068,11 @@ impl ForegroundSource {
         if let Some(downloads) = downloads {
             let _ = downloads.await;
         }
+        // The last report is bounded by its request timeout.
+        usage_stop.cancel();
+        if let Some(usage) = usage {
+            let _ = usage.await;
+        }
         {
             use std::io::Write;
             let _ = writeln!(
@@ -3074,6 +3099,25 @@ impl ForegroundSource {
                 Err(failure)
             }
         }
+    }
+
+    /// The usage reporter; none for a daemon without an installation owner.
+    fn usage_reporter(&self, server: &SourceServer) -> Option<crate::usage::Reporter> {
+        let graphit_core::artifact_store::StoreOwner::Installation { installation_id } =
+            self.auth.installation().owner()
+        else {
+            return None;
+        };
+        Some(crate::usage::Reporter {
+            auth: Arc::clone(&self.auth),
+            installation_id: installation_id.as_str().to_owned(),
+            projects: server.live_projects(),
+            content: self.policy.content(),
+            allow_loopback_http: self.broker_loopback,
+            started_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| i64::try_from(elapsed.as_secs()).unwrap_or(0)),
+        })
     }
 
     /// The daemon's one place for the local provider's model downloads; none without the

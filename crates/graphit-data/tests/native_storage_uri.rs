@@ -116,13 +116,6 @@ fn native_scopes_preserve_project_installation_and_literal_user_identity() {
             },
             format!("v1/projects/{project}/hub/metadata"),
         ),
-        (
-            NativeStorageScope::ProjectHub {
-                project,
-                corpus: ProjectHubCorpus::Events,
-            },
-            format!("v1/projects/{project}/hub/events"),
-        ),
     ] {
         assert_eq!(
             object_location("graphit-tests", "", scope, "document.json")

@@ -271,6 +271,17 @@ impl LiveSessionService {
             persisted: false,
             answer,
         };
+        crate::usage::record(
+            crate::usage::Category::Web,
+            "live_turn",
+            service.binding().as_str(),
+            crate::usage::Outcome::of_turn(&terminal.outcome),
+            Some((
+                project.project_id.as_str(),
+                project.project_version.as_str(),
+            )),
+            access.principal().identity().map(crate::usage::Person::of),
+        );
         self.finish_turn(access, id, &slot, &mut custody, terminal, native)
     }
     fn finish_turn(

@@ -72,10 +72,24 @@ them.
 | agent instructions (`/v1/agent-instructions`) | the deployment's instruction templates, `{templates}` |
 | people's AI keys (`/v1/ai-keys`, `/v1/ai-key-secrets`) | a signed-in person's own AI provider keys, kept encrypted by the Broker |
 | identity (`GET /v1/identity`) | who a bearer names; checks a service credential at sign-in |
+| usage (`GET /v1/usage/policy`, `POST /v1/usage/events`) | what the Broker keeps of usage, then this installation's hourly usage counts (`graphit-app/src/usage.rs`) |
 
 A service credential reaches every route above except project access (per-user, JWT only): its
 service identity needs a Broker grant for what the installation uses (`embeddings`, `rerank`,
 `hub`, storage, `presence:read`, `presence:publish`, `ai_keys`).
+
+**Usage.** With a Broker provider the daemon counts, per hour and in memory, its own start and
+stop, project registrations and indexing runs, every MCP tool call (by tool and outcome, on the
+`/mcp` and role tool servers), web UI calls (`POST /api/...`, by route) and Live search turns and
+Answer refinements. Every 5 minutes, and
+when it stops, it reads the Broker's usage policy and sends what the policy keeps with the
+installation principal's Broker credential, as one report per 5000 counts with a fresh ULID batch
+id; on failure the counts stay for the next send, at most 5000 kinds. The policy names the
+categories to count and whether counts name a person: a shared server names the person a web
+call or Live turn was for (from the caller's Broker identity), and a personal installation's
+counts are the signed-in person's. A Broker that answers 404 takes no usage: counting stops and
+what was counted is dropped. With the local provider nothing is counted or sent. Counts carry
+tool and agent names, never arguments, prompts or content.
 
 **People's AI keys.** These routes take two credentials at once: this installation's service
 credential in `Authorization` (`ServicePurpose::AiKeys`) and the signed-in person's access token

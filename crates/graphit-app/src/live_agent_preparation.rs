@@ -435,16 +435,20 @@ impl CapturedHubText {
             read_only: true,
             allows_shell: false,
             // Host approval is confined to the actual readonly MCP catalog.
-            tools: std::iter::once(&crate::live_agent_tools::SEARCH_ALL)
-                .chain(knowledge_tools.iter())
-                .chain(crate::live_agent_tools::ANSWERS.iter())
-                .chain(ast_tools.iter())
-                .copied()
-                .map(|name| NativeToolGrant {
-                    name: format!("@{}/{name}", mcp.entry()[1]),
-                    access: ToolAccess::Read,
-                })
-                .collect(),
+            tools: [
+                crate::live_agent_tools::SEARCH_ALL,
+                crate::live_agent_tools::MESH,
+            ]
+            .iter()
+            .chain(knowledge_tools.iter())
+            .chain(crate::live_agent_tools::ANSWERS.iter())
+            .chain(ast_tools.iter())
+            .copied()
+            .map(|name| NativeToolGrant {
+                name: format!("@{}/{name}", mcp.entry()[1]),
+                access: ToolAccess::Read,
+            })
+            .collect(),
         };
         let rendered = render_agent_with_native_mcp(
             binding,

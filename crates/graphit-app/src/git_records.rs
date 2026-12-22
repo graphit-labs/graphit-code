@@ -378,9 +378,8 @@ fn event(
                     })
                 })
                 .collect::<io::Result<Vec<_>>>()?;
-            if updates.is_empty() {
-                return Err(invalid());
-            }
+            // Git also commits empty transactions (a fetch that moved nothing): they change
+            // no record, so they are accepted and dispatch nothing.
             Ok(GitRecordEvent::ReferenceTransaction { updates })
         }
         _ => Err(invalid()),
@@ -594,6 +593,8 @@ mod tests {
         };
         for update in [
             format!("{zero} {head} HEAD\n"),
+            // A fetch that moved nothing commits an empty transaction.
+            String::new(),
             format!("{zero} {head} ORIG_HEAD\n"),
             format!("{head} {head} HEAD\n"),
             format!("{zero} {zero} AUTO_MERGE\n"),
@@ -666,6 +667,10 @@ mod tests {
         assert!(
             matches!(event("reference-transaction", &["committed".into()], symbolic.as_bytes(), 1024).unwrap(),
             GitRecordEvent::ReferenceTransaction { updates } if updates[0].new == "ref:refs/heads/feature")
+        );
+        assert!(
+            matches!(event("reference-transaction", &["committed".into()], &b""[..], 1024).unwrap(),
+            GitRecordEvent::ReferenceTransaction { updates } if updates.is_empty())
         );
         let pseudo = format!("{} {b} CHERRY_PICK_HEAD\n", "0".repeat(40));
         assert!(

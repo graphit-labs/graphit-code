@@ -15,6 +15,7 @@ Every system has the same modules, and good answers combine them:
 - Memory (`graphit_memory_*`): decisions, conventions and corrections agents and people saved; `scope: user` reads the user's personal memories.
 - Tasks and sessions (`graphit_task_*`): the work that changed the code, with progress, notes and next steps; references link records to each other.
 - Answers (`graphit_answer_search`, `graphit_answer_get`): explanations the user kept from earlier questions; search them before researching a question again, then confirm them against the code.
+- Service mesh (`graphit_mesh`): how the systems depend on each other (HTTP, gRPC, GraphQL, topics, packages, tables, databases and other resources, outside systems): who consumes an interface, what a change (`impact`) or an outage (`outage`) affects. Every change is kept, so `history`, `compare`, `search` and `at` or `revision` answer what it looked like before and when it changed; without them the latest answers.
 
 For example: find the code, then the decision in Memory or Knowledge that explains it, then the task or session that changed it. Compare systems when the question spans them.
 

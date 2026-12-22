@@ -962,6 +962,7 @@ impl ServerHandler for RoleToolServer {
         let read_only = crate::agent_catalog::find(brand, Surface::Role, &call.name)
             .is_some_and(|entry| entry.read_only);
         let incoming = context.ct.clone();
+        let tool = call.name.to_string();
         let Some(parts) = context.extensions.get::<Parts>() else {
             return Ok(crate::mcp_output::toon(
                 failed("role_credential_required"),
@@ -987,6 +988,14 @@ impl ServerHandler for RoleToolServer {
                 "stopped"
             });
         }
+        crate::usage::record(
+            crate::usage::Category::Mcp,
+            if hook { "hook" } else { "tool_call" },
+            &tool,
+            crate::usage::Outcome::of(result.is_error != Some(true)),
+            None,
+            None,
+        );
         if hook {
             // Session hooks deliver the exact instruction text expected by the agent adapter.
             return Ok(result.into());

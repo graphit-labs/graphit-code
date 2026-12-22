@@ -27,6 +27,8 @@ pub(crate) const GET: &str = "graphit_knowledge_get";
 pub(crate) const SEARCH: &str = "graphit_knowledge_search";
 /// The one search over every source the run may read.
 pub(crate) const SEARCH_ALL: &str = "graphit_search";
+/// The service mesh as the asker may read it, read-only.
+pub(crate) const MESH: &str = "graphit_mesh";
 /// The asker's saved Answers, read-only.
 pub(crate) const ANSWERS: [&str; 2] = ["graphit_answer_search", "graphit_answer_get"];
 
@@ -402,6 +404,9 @@ async fn call_entry(
     ) {
         return answer(context, stored, entry.name, args).await;
     }
+    if entry.name == crate::agent_catalog::MESH {
+        return mesh(context, stored, args).await;
+    }
     if is_ast_tool(&name) {
         let selection = match project {
             Some(project) => context.project(&project, "ast")?,
@@ -575,6 +580,31 @@ async fn answer(
     Ok(crate::mcp_output::typed(value))
 }
 
+/// The Broker's service mesh as the signed-in user may see it, with their own grants
+/// (`mesh:read`), the same read the Mesh page makes; the past too (`at`, `revision`, history,
+/// compare and search). The checkout's file is not a Live read.
+async fn mesh(
+    context: &CallContext<'_>,
+    stored: Option<&ReadContextsSnapshot>,
+    args: Args,
+) -> Result<CallToolResult, Error> {
+    let mut value = Box::pin(context.resources.server.broker_mesh(
+        Some(Value::Object(args)),
+        context.principal,
+        context.backend,
+        context.original,
+    ))
+    .await
+    .map_err(|failure| invalid(failure.task_code().unwrap_or("mesh_unavailable")))?;
+    context.recheck(stored)?;
+    crate::task_server::browser::codec::check_response(
+        &value,
+        context.resources.policy.content.max_output_bytes,
+    )?;
+    crate::agent_catalog::encode_cursors(&mut value);
+    Ok(crate::mcp_output::typed(value))
+}
+
 /// `search` for the Live run: the session project's Knowledge and selected code, and the
 /// asker's own and the project's shared Answers. Memory and Task are not Live tools, so those
 /// legs are reported as skipped.
@@ -649,12 +679,12 @@ mod tests {
     fn live_catalog_requires_exact_known_sets() {
         let base = catalog();
         let complete = potential_catalog();
-        assert_eq!(base.len(), 7);
-        assert_eq!(complete.len(), 12);
+        assert_eq!(base.len(), 8);
+        assert_eq!(complete.len(), 13);
         let names = |tools: &[Tool]| tools.iter().map(|t| t.name.to_string()).collect::<Vec<_>>();
         let complete_names = names(&complete);
         assert!(catalog_from_names(complete_names.iter().rev().map(String::as_str)).is_some());
-        assert!(catalog_from_names(complete_names.iter().take(11).map(String::as_str)).is_none());
+        assert!(catalog_from_names(complete_names.iter().take(12).map(String::as_str)).is_none());
         let mut duplicate = names(&base);
         duplicate[3] = duplicate[0].clone();
         assert!(catalog_from_names(duplicate.iter().map(String::as_str)).is_none());

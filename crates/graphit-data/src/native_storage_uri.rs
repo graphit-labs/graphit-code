@@ -36,7 +36,6 @@ pub enum GlobalHubCorpus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectHubCorpus {
     Metadata,
-    Events,
 }
 
 #[derive(Clone, Copy)]
@@ -81,7 +80,6 @@ impl NativeStorageScope<'_> {
                 "v1/projects/{project}/hub/{}",
                 match corpus {
                     ProjectHubCorpus::Metadata => "metadata",
-                    ProjectHubCorpus::Events => "events",
                 }
             ),
         }

@@ -306,7 +306,7 @@ async fn ast_case(
         let phase = async {
             let mut native = ().serve((read, write)).await.unwrap();
             let tools = native.peer().list_all_tools().await.unwrap();
-            assert_eq!(tools.len(), 12);
+            assert_eq!(tools.len(), 13);
             if matches!(end, End::Incoming) {
                 for (tool, input) in [
                     ("graphit_ast_schema", json!({"project":selector(&selected)})),
@@ -582,7 +582,7 @@ async fn ast_case(
                     .unwrap()
                     .push("knowledge".into());
                 let separate = client(&uri, &bearer, &web).await;
-                assert_eq!(separate.peer().list_all_tools().await.unwrap().len(), 12);
+                assert_eq!(separate.peer().list_all_tools().await.unwrap().len(), 13);
                 value(
                     separate
                         .peer()

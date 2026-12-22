@@ -79,6 +79,13 @@ impl ReadFailure {
     pub(crate) fn answer(error: crate::foreground_answers::Failure) -> Self {
         Self(Kind::Answer(error))
     }
+    /// The code of a refusal the reader can act on (a mesh read's), or `None` for the rest.
+    pub(crate) fn task_code(&self) -> Option<&'static str> {
+        match &self.0 {
+            Kind::Task(failure) => Some(failure.code),
+            _ => None,
+        }
+    }
 }
 impl IntoResponse for ReadFailure {
     fn into_response(self) -> Response {

@@ -39,6 +39,7 @@ pub(crate) struct BatchObservation {
     control: Arc<IndexControl>,
     key: SupervisionKey,
     ticket: u64,
+    rescan: bool,
     finished: bool,
 }
 impl BatchObservation {
@@ -48,6 +49,14 @@ impl BatchObservation {
 }
 impl Drop for BatchObservation {
     fn drop(&mut self) {
+        crate::usage::record(
+            crate::usage::Category::Project,
+            "index",
+            if self.rescan { "full" } else { "incremental" },
+            crate::usage::Outcome::of(self.finished),
+            Some((&self.key.id.to_string(), &self.key.version)),
+            None,
+        );
         if let Ok(mut data) = self.control.state.lock() {
             let value = data.observations.entry(self.key.clone()).or_default();
             value.running = false;
@@ -160,6 +169,7 @@ impl IndexControl {
             control: Arc::clone(self),
             key: key.clone(),
             ticket,
+            rescan,
             finished: false,
         }
     }

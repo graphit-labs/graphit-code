@@ -410,6 +410,17 @@ impl LiveLocal {
                 if let Some(link) = saved {
                     state.push(Some(&turn), link.into());
                 }
+                crate::usage::record(
+                    crate::usage::Category::Web,
+                    "live_turn",
+                    session.binding.as_str(),
+                    crate::usage::Outcome::of_turn(&outcome),
+                    Some((
+                        session.project.project_id.as_str(),
+                        session.project.project_version.as_str(),
+                    )),
+                    None,
+                );
                 state.push(
                     Some(&turn),
                     EventData::TurnDone {

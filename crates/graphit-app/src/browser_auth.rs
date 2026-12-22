@@ -359,7 +359,10 @@ impl BrowserAuth {
                 source,
             ))
             .merge(live_page::router(self.clone(), server, backend));
-        router
+        router.route_layer(axum::middleware::from_fn_with_state(
+            self.clone(),
+            count_api_call,
+        ))
     }
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     pub(crate) fn live_execution_router(
@@ -950,4 +953,53 @@ async fn providers(State(service): State<BrowserAuth>) -> Response {
         .collect();
     providers.sort_unstable();
     private_response(Json(serde_json::json!({"providers":providers})).into_response())
+}
+
+/// Counts each web UI API call (POST `/api/...`, by route, not agent MCP bridges or event
+/// streams) for the Broker's usage dashboard, as the signed-in person.
+async fn count_api_call(
+    State(service): State<BrowserAuth>,
+    jar: CookieJar,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let route = (request.method() == axum::http::Method::POST && crate::usage::counting())
+        .then(|| {
+            request
+                .extensions()
+                .get::<axum::extract::MatchedPath>()
+                .map(|path| path.as_str().to_owned())
+        })
+        .flatten()
+        .filter(|path| {
+            path.starts_with("/api/") && !path.ends_with("/mcp") && !path.ends_with("/events")
+        });
+    let response = next.run(request).await;
+    if let Some(route) = route {
+        let person = service.0.usage_person(&jar).await;
+        crate::usage::record(
+            crate::usage::Category::Web,
+            "api_call",
+            &route["/api/".len()..],
+            crate::usage::Outcome::of(response.status().is_success()),
+            None,
+            person,
+        );
+    }
+    response
+}
+impl Shared {
+    /// The person signed in with `jar`'s session, as the Broker names them.
+    async fn usage_person(&self, jar: &CookieJar) -> Option<crate::usage::Person> {
+        let (_, entry) = self.session(jar).await.ok()?;
+        let credentials = entry.credentials.lock().await;
+        Some(crate::usage::Person {
+            issuer: credentials.issuer().to_owned(),
+            subject: credentials.subject().to_owned(),
+            name: credentials
+                .profile_claims()
+                .map(|claims| claims.username().to_owned())
+                .unwrap_or_default(),
+        })
+    }
 }

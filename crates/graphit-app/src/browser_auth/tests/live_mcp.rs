@@ -813,6 +813,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 .collect::<Vec<_>>(),
             vec![
                 live_agent_tools::SEARCH_ALL,
+                live_agent_tools::MESH,
                 live_agent_tools::SEARCH,
                 live_agent_tools::GET,
                 live_agent_tools::LIST,
@@ -997,7 +998,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
         let native_client = ().serve((native_read, native_write)).await.unwrap();
         assert_eq!(
             native_client.peer().list_all_tools().await.unwrap().len(),
-            7
+            8
         );
         value(
             native_client
@@ -1053,7 +1054,7 @@ async fn selected_sources_and_identity_changes(scenario: KnowledgeScenario) {
                 .is_error,
             Some(true)
         );
-        assert_eq!(connection.peer().list_all_tools().await.unwrap().len(), 7);
+        assert_eq!(connection.peer().list_all_tools().await.unwrap().len(), 8);
         assert_eq!(
             connection
                 .peer()

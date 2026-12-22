@@ -79,6 +79,14 @@ Identity providers, roles and storage are configured on the Broker.
 its [required Hub artifacts](hub.md#required-artifacts), which every project keeps installed and
 cannot remove. Both are cached for when the Broker is unreachable.
 
+With a Broker (0.9.0 or newer) the daemon also reports usage to it every few minutes and when it
+stops, for the Broker console's Usage page: its start and stop, the projects it serves and their
+indexing, MCP tool calls by tool, web UI calls by route, and Live search turns and Answer
+refinements, counted per hour. The Broker's usage settings decide which of these are kept and
+whether they name the person; the daemon sends nothing else, and never tool arguments, prompts or
+content. An older Broker takes no usage and the daemon stops counting. With the local provider
+nothing is counted or sent.
+
 ## Web UI with Broker sign-in
 
 With a Broker configured, the web UI signs people in through that Broker, and the Broker's

@@ -182,8 +182,9 @@ The helper agents run on a filtered set of the same tools; their `graphit_search
 the Tracker role has it. Roles keep project Answers only and cannot share. **Live search** gives
 its agent the read-only tools: on a local daemon every read-only Root tool (AST, Knowledge,
 Memory, Answers, Task and sessions, references, projects, Hub reads) for the chosen projects; with
-a Broker account, `graphit_search`, AST search/query/schema/source, Knowledge search/get/list, Answer search/get
-(the asker's own) and `graphit_projects`, scoped to the selected Hub contexts, installed or
-published.
+a Broker account, `graphit_search`, AST search/query/schema/source, `graphit_mesh` (the Broker's
+mesh as the asker may read it with `mesh:read`, now or at a past moment), Knowledge
+search/get/list, Answer search/get (the asker's own) and `graphit_projects`, scoped to the
+selected Hub contexts, installed or published.
 
 The same operations are available from the [CLI](../reference/cli.md).

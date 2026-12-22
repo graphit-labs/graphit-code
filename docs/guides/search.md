@@ -136,7 +136,7 @@ The filters live in the page's address, so a search can be bookmarked or shared.
 |---|---|
 | `graphit search`, the `graphit_search` tool of `graphit mcp` and `/mcp` | every kind, project and personal |
 | Helper agents (Scout, Tracker, Scribe) | the kinds their role may read, in the run's project only |
-| Live search with a Broker account | the selected project's Knowledge, your Answers and the shared ones, and the selected code |
+| Live search with a Broker account | the selected project's Knowledge, your Answers and the shared ones, and the selected code (the service mesh through `graphit_mesh`) |
 | `POST /api/search` of the web UI, local and Broker | every kind you may read |
 
 ## Search modes and models

@@ -1631,6 +1631,53 @@ fn admin_tool(name: String) -> Tool {
 }
 
 /// The verified Broker user of a web MCP request, if any.
+/// Counts one MCP tool call for the Broker's usage dashboard.
+fn record_call(
+    tool: &str,
+    ok: bool,
+    project: Option<&(String, String)>,
+    person: Option<crate::usage::Person>,
+) {
+    crate::usage::record(
+        crate::usage::Category::Mcp,
+        "tool_call",
+        tool,
+        crate::usage::Outcome::of(ok),
+        project.map(|(id, version)| (id.as_str(), version.as_str())),
+        person,
+    );
+}
+
+impl SourceServer {
+    /// The project version a tool call is for: its `project` argument, else the current one.
+    fn usage_project(
+        &self,
+        args: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Option<(String, String)> {
+        let snapshot = self.0.live_projects.snapshot().ok()?;
+        let index = match args
+            .and_then(|args| args.get("project"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some(project) => match crate::agent_catalog::resolve_project(
+                project,
+                &snapshot.projects,
+                snapshot.current,
+            )
+            .ok()?
+            {
+                crate::agent_catalog::Target::Local(index) => index,
+                crate::agent_catalog::Target::Context { id, version } => {
+                    return Some((id, version));
+                }
+            },
+            None => snapshot.current?,
+        };
+        let (_, id, version) = snapshot.projects.get(index)?;
+        Some((id.to_string(), version.version().to_owned()))
+    }
+}
+
 fn broker_caller(context: &McpRequestContext<RoleServer>) -> Option<mcp_oauth::BrokerCaller> {
     context
         .extensions
@@ -1748,18 +1795,32 @@ impl ServerHandler for SourceServer {
         };
         // Web MCP clients signed in through the Broker use the web UI's Broker-mode path.
         // Boxed: the module paths it can take make a large future.
+        let usage_project = self.usage_project(call.arguments.as_ref());
         if let Some(caller) = broker_caller(&context) {
             let arguments = call.arguments.unwrap_or_default();
-            let result =
+            let result: CallToolResult =
                 Box::pin(self.call_broker(entry.name, arguments, &caller, context.ct.clone()))
                     .await;
+            record_call(
+                entry.name,
+                result.is_error != Some(true),
+                usage_project.as_ref(),
+                Some(crate::usage::Person::of(&caller.identity)),
+            );
             return deliver(result.into(), max);
         }
         let cancel = context.ct.clone();
         let deadline = Instant::now() + self.0.policy.timeout;
         let response = self
             .call_entry(entry, call.arguments.unwrap_or_default(), context)
-            .await?;
+            .await;
+        record_call(
+            entry.name,
+            matches!(&response, Ok(CallToolResponse::Complete(result)) if result.is_error != Some(true)),
+            usage_project.as_ref(),
+            None,
+        );
+        let response = response?;
         if let CallToolResponse::Complete(result) = &response
             && result.is_error != Some(true)
             && entry.read_only
