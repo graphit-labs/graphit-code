@@ -70,7 +70,7 @@ them.
 | presence (`/v1/realtime` WebSocket) | the Now live activity view |
 | inventory (`PUT /v1/instances/<id>/inventory`) | publishes this installation's project inventory; 204 confirms |
 | agent instructions (`/v1/agent-instructions`) | the deployment's instruction templates, `{templates}` |
-| people's AI keys (`/v1/ai-keys`, `/v1/ai-key-secrets`) | a signed-in person's own AI provider keys, kept encrypted by the Broker |
+| people's AI credentials (`/v1/ai-keys`, `/v1/ai-key-secrets`) | a signed-in person's own AI credentials (API key, subscription token or login file, one per provider), kept encrypted by the Broker |
 | identity (`GET /v1/identity`) | who a bearer names; checks a service credential at sign-in |
 | usage (`GET /v1/usage/policy`, `POST /v1/usage/events`) | what the Broker keeps of usage, then this installation's hourly usage counts (`graphit-app/src/usage.rs`) |
 
@@ -91,17 +91,24 @@ counts are the signed-in person's. A Broker that answers 404 takes no usage: cou
 what was counted is dropped. With the local provider nothing is counted or sent. Counts carry
 tool and agent names, never arguments, prompts or content.
 
-**People's AI keys.** These routes take two credentials at once: this installation's service
-credential in `Authorization` (`ServicePurpose::AiKeys`) and the signed-in person's access token
-in `X-Graphit-User-Token` (`crates/graphit-auth/src/broker/ai_keys.rs`). A web MCP connector holds
-a person's token too, and it alone must not read the key. `TaskServer::person` reads the keys once
-per run (`crates/graphit-app/src/ai_keys.rs`); `Person::apply` drops the server's AI credentials
-from the run's environment and sets the person's, by the facts each agent declares in
-`crates/graphit-hub/src/agents.rs` (`AI_PROVIDERS`, `KeySupport`, `server_credential`). A run
-without a `Person` (local Live, Dream, hooks, roles) keeps the installation's environment. A
-server that is not set up (an older Broker, no service credential, no `ai_keys`) has no keys; any
-other failure stops the run. Runs with a `Person` are also isolated from each other
-(`crates/graphit-process/src/isolation.rs`).
+**People's AI credentials.** These routes take two credentials at once: this installation's
+service credential in `Authorization` (`ServicePurpose::AiKeys`) and the signed-in person's
+access token in `X-Graphit-User-Token` (`crates/graphit-auth/src/broker/ai_keys.rs`). A web MCP
+connector holds a person's token too, and it alone must not read them. Each credential has a
+`kind`: `api_key`, `subscription_token` or `auth_file`. `TaskServer::person` reads them once per
+run (`crates/graphit-app/src/ai_keys.rs`). What each agent takes, and where, is declared in
+`crates/graphit-hub/src/agents.rs`: `KeySupport::accepts` lists (provider, kind, variable or
+login file), `StoredLogin` names a data directory to swap for the person's, and
+`server_credential` the variables to drop. `Person::apply` drops the server's AI credentials and
+sets the person's; a login file goes through `RunFiles`, a per-run directory (0700, file 0600)
+in memory where the system has one, removed at the end after a rewritten file is saved back
+(`AiKeys::save`; the person's runs that use a login file hold a per-person lock, so one copy
+is in use at a time). When the person saved credentials and the
+agent takes none, `Unusable` (`ai_credential_unusable`) refuses the run, the model list and
+Answer refinement. A run without a `Person` (local Live, Dream, hooks, roles) keeps the
+installation's environment. A server that is not set up (an older Broker, no service
+credential, no `ai_keys`) has no credentials; any other failure stops the run. Runs with a
+`Person` are also isolated from each other (`crates/graphit-process/src/isolation.rs`).
 
 **Embedding space.** `space_id` is the lowercase hex SHA-256 the client already uses as its
 vector id (`crates/graphit-app/src/embedding_metadata.rs`, over the model, model revision, recipe
@@ -132,7 +139,7 @@ exchanges, and the JSON shape is the contract. graphit-code's view lives next to
 - Inventory (`PUT /v1/instances/<id>/inventory`): `crates/graphit-daemon/src/broker_inventory.rs`.
 - Discovery, JWKS, OAuth and project access: `crates/graphit-auth/src/broker*`.
 - Embeddings and rerank: `crates/graphit-ai/src/graphit_embedding.rs` and `graphit_rerank.rs`.
-- People's AI keys: `crates/graphit-auth/src/broker/ai_keys.rs`.
+- People's AI credentials: `crates/graphit-auth/src/broker/ai_keys.rs`, applied in `crates/graphit-app/src/ai_keys.rs`.
 - S3 credentials: `crates/graphit-app/src/native_storage_credentials.rs`; Hub catalog:
   `crates/graphit-app/src/remote_hub_catalog.rs`; instruction templates:
   `crates/graphit-app/src/instruction_overrides.rs` (a cache of an older shape counts as none).

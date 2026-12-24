@@ -203,3 +203,203 @@ fn plugins_and_hook_files_run_the_hook_command_for_every_injecting_event() {
         }
     }
 }
+
+/// Render an agent's global install with a fixed context: hooks select the project from the
+/// session's folder, so they carry no `--project-dir`.
+fn rendered_global(binding: NativeBinding, home: &Path, plugin: &Path) -> Vec<HostFile> {
+    let hook_argv = move |event: HookEvent| {
+        [
+            "graphit",
+            "_session-hook",
+            "--engine",
+            binding.as_str(),
+            "--event",
+            event.as_str(),
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let args = ["mcp".to_owned(), "--stdio".to_owned()];
+    let roles = roles();
+    let context = Context {
+        brand: "graphit",
+        mcp_command: "graphit",
+        mcp_args: &args,
+        mcp_env_vars: &[],
+        hook_argv: &hook_argv,
+        mandates: "# graphit\n\nFollow the Graphit mandates.\n",
+        roles: &roles,
+        timeout_secs: 30,
+        kimi_home: Some(home.join(".kimi-code")),
+        claude_import: None,
+    };
+    let global = crate::agents::global::global(binding).unwrap();
+    let env = |_: &str| None;
+    let root = global.resolve_root(&env, home, plugin);
+    let skills = [Skill {
+        name: "graphit-memory".into(),
+        description: "Memory: what the project learns.".into(),
+        body: "Read the full guide with graphit_module_skill.".into(),
+    }];
+    render_global(
+        binding.spec(),
+        &context,
+        &global,
+        &root,
+        home,
+        &skills,
+        "1.2.3",
+    )
+}
+
+#[test]
+fn every_global_install_stays_in_the_users_configuration_and_removes_cleanly() {
+    for binding in NativeBinding::ALL {
+        let Some(global) = crate::agents::global::global(binding) else {
+            assert_eq!(binding, NativeBinding::Hermes);
+            continue;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let plugin = home.path().join(".graphit/agents").join(binding.as_str());
+        let files = rendered_global(binding, home.path(), &plugin);
+        assert!(!files.is_empty(), "{binding}");
+        for file in &files {
+            assert!(
+                file.path().starts_with(home.path()),
+                "{binding}: {}",
+                file.path().display()
+            );
+        }
+        let text = format!("{files:?}");
+        assert!(!text.contains("--project-dir"), "{binding}");
+        if global.mcp.is_some() {
+            assert!(
+                text.contains("\"mcp\", \"--stdio\"")
+                    || text.contains("mcp --stdio")
+                    || text.contains("\"--stdio\""),
+                "{binding}: no MCP entry"
+            );
+        }
+        if global.instructions.is_some() {
+            assert!(
+                text.contains("Follow the Graphit mandates"),
+                "{binding}: no instructions"
+            );
+        }
+        if global.skills.is_some() {
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f.path().ends_with("graphit-memory/SKILL.md")),
+                "{binding}"
+            );
+        }
+        // A user's own settings in a shared file survive install and removal.
+        let shared = files.iter().find_map(|file| match file {
+            HostFile::Keys {
+                path,
+                format: Format::Json,
+                ..
+            } => Some(path.clone()),
+            _ => None,
+        });
+        if let Some(path) = &shared {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "{\"theme\": \"dark\"}\n").unwrap();
+        }
+        let state_file = home.path().join(".graphit/hosts.json");
+        let owner = format!("{binding}@global");
+        let run = |files: &[HostFile]| {
+            let mut local = State::default();
+            let mut global = State::load(&state_file).unwrap();
+            let report = apply::install(
+                home.path(),
+                "graphit",
+                [binding.as_str(), &owner],
+                files,
+                &mut [&mut local, &mut global],
+            )
+            .unwrap();
+            global.save().unwrap();
+            report
+        };
+        let first = run(&files);
+        assert!(first.conflicts.is_empty(), "{binding}: {first:?}");
+        assert!(
+            run(&files).changed.is_empty(),
+            "{binding} rewrote on the second install"
+        );
+        let mut local = State::default();
+        let mut state = State::load(&state_file).unwrap();
+        apply::remove(
+            home.path(),
+            "graphit",
+            [binding.as_str(), &owner],
+            &mut [&mut local, &mut state],
+        )
+        .unwrap();
+        state.save().unwrap();
+        let left = tree(home.path(), &[]);
+        match &shared {
+            Some(path) => {
+                let relative = path.strip_prefix(home.path()).unwrap();
+                assert_eq!(left.keys().collect::<Vec<_>>(), vec![relative], "{binding}");
+                assert!(left[relative].contains("dark"), "{binding}");
+            }
+            None => assert!(left.is_empty(), "{binding} left {:?}", left.keys()),
+        }
+    }
+}
+
+#[test]
+fn the_claude_plugin_is_a_local_marketplace_with_hooks_mcp_roles_and_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin = home.path().join(".graphit/agents/claude");
+    let files = rendered_global(NativeBinding::Claude, home.path(), &plugin);
+    let paths: Vec<_> = files
+        .iter()
+        .map(|f| f.path().strip_prefix(&plugin).unwrap().to_owned())
+        .collect();
+    for expected in [
+        ".claude-plugin/marketplace.json",
+        "graphit/.claude-plugin/plugin.json",
+        "graphit/.mcp.json",
+        "graphit/hooks/hooks.json",
+        "graphit/agents/graphit-scout.md",
+        "graphit/skills/graphit-memory/SKILL.md",
+    ] {
+        assert!(
+            paths.iter().any(|p| p == Path::new(expected)),
+            "missing {expected}: {paths:?}"
+        );
+    }
+    let mut local = State::default();
+    let mut global = State::load(&home.path().join("hosts.json")).unwrap();
+    apply::install(
+        home.path(),
+        "graphit",
+        ["claude", "claude@global"],
+        &files,
+        &mut [&mut local, &mut global],
+    )
+    .unwrap();
+    let hooks: Value =
+        serde_json::from_str(&fs::read_to_string(plugin.join("graphit/hooks/hooks.json")).unwrap())
+            .unwrap();
+    let start = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        start,
+        "graphit _session-hook --engine claude --event SessionStart"
+    );
+    let mcp: Value =
+        serde_json::from_str(&fs::read_to_string(plugin.join("graphit/.mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(mcp["mcpServers"]["graphit"]["command"], "graphit");
+    let market: Value = serde_json::from_str(
+        &fs::read_to_string(plugin.join(".claude-plugin/marketplace.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(market["plugins"][0]["source"], "./graphit");
+}

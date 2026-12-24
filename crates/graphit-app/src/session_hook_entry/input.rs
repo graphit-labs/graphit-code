@@ -176,13 +176,9 @@ pub(super) fn decode_with(
         ],
     );
     if let Some(session) = session {
-        let project = arguments
-            .project_dir
-            .as_deref()
-            .map(Path::display)
-            .map(|path| path.to_string())
-            .unwrap_or_default();
-        let base = format!("{host}|{project}|{session}|{}", hook.native);
+        // Keyed by the host session, not the folder: a project's hook and a global install's
+        // hook of the same agent (which sees the session's subfolder) inject once between them.
+        let base = format!("{host}|{session}|{}", hook.native);
         arguments.host.claim = match hook.dedupe {
             Dedupe::Window => {
                 // Separate prompts, compactions and resumes are separate events.
@@ -194,7 +190,7 @@ pub(super) fn decode_with(
             Dedupe::Turn(field) => text(&payload, &[field])
                 .map(|turn| Claim::new(Dedupe::Session, format!("{base}|{turn}"))),
             Dedupe::Content => {
-                arguments.host.content = Some(format!("{host}|{project}|{session}"));
+                arguments.host.content = Some(format!("{host}|{session}"));
                 None
             }
         };

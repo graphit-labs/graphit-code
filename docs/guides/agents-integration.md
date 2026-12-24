@@ -27,9 +27,10 @@ hook entries, and the files it creates; the rest of each file is kept as is. If 
 Graphit-owned piece, `sync` reports a conflict and leaves your edit alone. Unchanged files are not
 rewritten, so agents that re-approve changed hooks (Codex) ask again only when the hooks change.
 
-Nothing goes to an agent's home configuration (`~/.claude`, `~/.codex`, …): every piece above
-lives in the project, so each project carries its own integration. The one exception is Kimi
-Code, whose hooks exist only in its global configuration (see [Known limits](#known-limits)).
+A project integration sends nothing to an agent's home configuration (`~/.claude`,
+`~/.codex`, …): every piece above lives in the project, so each project carries its own
+integration. The exceptions are Kimi Code's hooks, which exist only in its global configuration
+(see [Known limits](#known-limits)), and a [global install](#global-install), which you ask for.
 The coordinator text is built into `graphit`; no separate copy ships beside it.
 
 Several agents can share a project: run `init` or `sync` once per agent, on one machine or on
@@ -40,6 +41,59 @@ The integration is per project and per agent. Separately, each machine has one *
 (the global `agent`), which Graphit itself runs headless for work no agent session drives:
 [Live search, Dream and role runs](#headless-runs-live-search-dream-and-role-runs). It is
 also what `init` and `sync` use when `--agent` is omitted.
+
+## Global install
+
+`graphit init --global --agent <name>` installs the agent's integration in your user
+configuration instead of a project, so every session of that agent, in any folder, gets the
+mandates, the MCP server, the context hooks or plugin, the helper agents and the module skills.
+No project is needed, and the agent becomes your default agent when none is set.
+
+- In a folder that is a Graphit project, the hooks inject that project's context, as a project
+  integration would. Elsewhere they inject the coordinator mandates once per session and the
+  tools answer with `project` or the projects `graphit_projects` lists.
+- A project integration of the same agent still works beside it: the context is injected once per
+  session between the two, and the agents that let a project MCP entry override a user one use
+  the project's.
+- The skills are light: each one names the module and points at `graphit_module_skill`, which
+  renders the full guide for the session's project.
+- `graphit sync`, `graphit init` and every daemon start (so every `self-update`) refresh what a
+  global install carries. Graphit owns only its blocks, keys, entries and files: your own
+  settings in a shared file are kept, and a piece you edited is reported and left alone.
+- `graphit remove --global --agent <name>` removes it; `graphit uninstall` removes every global
+  install.
+
+| Agent | Where | Notes |
+|---|---|---|
+| Claude Code | a plugin in Graphit's local marketplace (`~/.graphit/agents/claude`), installed with `claude plugin install graphit@graphit --scope user` | Claude loads it in place, so a refresh only rewrites files. A plugin carries no CLAUDE.md: the session-start hook and the MCP server instructions carry the mandates |
+| OpenAI Codex | `$CODEX_HOME` (`~/.codex`): `AGENTS.md`, `config.toml`, `hooks.json`, `agents/`; skills in `~/.agents/skills` | trust the Graphit hooks once in `/hooks` |
+| GitHub Copilot | `$COPILOT_HOME` (`~/.copilot`): `copilot-instructions.md`, `mcp-config.json`, `hooks/graphit.json`, `agents/`, `skills/` | |
+| Cursor | `~/.cursor`: `mcp.json`, `hooks.json`, `agents/`, `skills/` | user rules live in Cursor's settings only; the hooks carry the mandates |
+| Antigravity | `~/.gemini/AGENTS.md` and `~/.gemini/config/` (`mcp_config.json`, `hooks.json`, `agents/`, `skills/`) | |
+| Kiro | `$KIRO_HOME` (`~/.kiro`): `steering/AGENTS.md`, `settings/mcp.json`, `skills/` | Kiro runs Graphit's hooks only in a project's `graphit-coordinator` agent |
+| OpenCode | `~/.config/opencode`: `AGENTS.md`, `opencode.json`, `plugins/graphit.js`, `agents/`, `skills/` | |
+| Qwen Code | `$QWEN_HOME` (`~/.qwen`): `QWEN.md`, `settings.json`, `agents/`, `skills/` | |
+| Kimi Code | `$KIMI_CODE_HOME` (`~/.kimi-code`): `AGENTS.md`, `mcp.json`, `config.toml` hooks, `skills/` | |
+| Factory Droid | `~/.factory`: `AGENTS.md`, `mcp.json`, `settings.json`, `droids/`, `skills/` | |
+| Devin | `~/.config/devin`: `AGENTS.md`, `mcp_config.json`, `agents/`, `skills/` | no documented global hooks file: AGENTS.md carries the mandates |
+| Grok Build | `$GROK_HOME` (`~/.grok`): `config.toml`, `hooks/graphit.json`, `agents/`, `skills/` | |
+| Cline | `~/.cline`: `rules/graphit.md`, `data/settings/cline_mcp_settings.json`, `hooks/`, `agents/`, `skills/` | the MCP server needs no one-time step here |
+| Kilo Code | `~/.config/kilo`: `kilo.json`, `plugin/graphit.js`, `agents/`; skills in `~/.kilo/skills` | its plugin carries the mandates |
+| Mistral Vibe | `$VIBE_HOME` (`~/.vibe`): `AGENTS.md`, `config.toml`, `hooks.toml`, `agents/`, `skills/` | |
+| Augment Auggie | `~/.augment`: `rules/graphit.md`, `settings.json`, `agents/`, `skills/` | |
+| JetBrains Junie | `$JUNIE_HOME` (`~/.junie`): `AGENTS.md`, `mcp/mcp.json`, `agents/`, `skills/` | |
+| Amp | `~/.config/amp`: `AGENTS.md`, `settings.json`, `plugins/graphit.ts`, `skills/` | |
+| goose | `~/.config/goose/AGENTS.md`, the `~/.agents/plugins/graphit` hooks and `~/.agents/skills` | add the MCP extension once with `goose configure` |
+| Pi | `$PI_CODING_AGENT_DIR` (`~/.pi/agent`): `AGENTS.md`, `mcp.json`, `extensions/graphit.ts`, `skills/` | |
+| Qoder | `$QODER_CONFIG_DIR` (`~/.qoder`): `AGENTS.md`, `settings.json`, `agents/`, `skills/` | |
+| CodeBuddy | `~/.codebuddy`: `CODEBUDDY.md`, `.mcp.json`, `settings.json`, `agents/`, `skills/` | review the Graphit hooks once in `/hooks` |
+| Zed | `~/.config/zed`: `AGENTS.md`, `settings.json`; skills in `~/.agents/skills` | |
+| Warp | `~/.agents/AGENTS.md`, `~/.warp/.mcp.json`, `~/.agents/skills` | the Warp CLI reads only its own MCP file |
+| Crush | `~/.config/crush`: `CRUSH.md`, `crush.json`, `skills/` | |
+| JetBrains AI Assistant / Air | `~/.jetbrains/mcp/mcp.json` | AI Assistant still needs the server added in its settings |
+
+`XDG_CONFIG_HOME` moves the `~/.config` directories. Hermes Agent documents no global
+instruction file and keeps MCP servers in YAML, so it has no global install.
 
 ## Context injection, best channel first
 

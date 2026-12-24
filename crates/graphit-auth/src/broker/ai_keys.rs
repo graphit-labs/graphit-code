@@ -1,36 +1,38 @@
-//! People's own AI provider keys, kept encrypted by the Broker they signed in to
-//! (`/v1/ai-keys`, broker `broker-presence/src/ai_keys.rs`).
+//! People's own AI credentials (API keys, subscription tokens and login files), kept encrypted
+//! by the Broker they signed in to (`/v1/ai-keys`, broker `broker-presence/src/ai_keys.rs`).
 //!
 //! The Broker wants two credentials together: this installation's service credential, whose
 //! identity holds the `ai_keys` capability, and the person's own access token.
 use super::project_access::BrokerProjectAccess;
 use crate::{Principal, RoleIssuer, ServiceBinding, ServiceMode, ServicePurpose};
 use graphit_http::client::{NetworkRequest, NetworkRequestContext};
-use graphit_hub::policy::RequestContext;
+use graphit_hub::{agents::CredentialKind, policy::RequestContext};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use secrecy::{SecretString, zeroize::Zeroizing};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const USER_TOKEN: HeaderName = HeaderName::from_static("x-graphit-user-token");
 
-/// A saved key as its owner sees it: never the key.
+/// A saved credential as its owner sees it: never the secret.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AiKeyView {
     pub provider: String,
-    /// The key's last characters.
+    pub kind: CredentialKind,
+    /// The key's or token's last characters; for a login file, the end of its SHA-256.
     pub hint: String,
     pub updated_at: String,
 }
-/// A person's key for one provider.
+/// A person's credential for one provider or agent account.
 #[derive(Clone, Deserialize)]
 pub struct AiKey {
     pub provider: String,
+    pub kind: CredentialKind,
     pub key: SecretString,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AiKeysError {
-    /// The Broker is older than 0.8.0.
+    /// The Broker is older than 0.10.0, which keeps the kind of each credential.
     Unsupported,
     /// This installation has no service credential for the Broker.
     ServerCredential,
@@ -69,14 +71,16 @@ impl AiKeysError {
 impl std::fmt::Display for AiKeysError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Unsupported => "this Broker keeps no AI keys (it needs Graphit Broker 0.8.0)",
+            Self::Unsupported => {
+                "this Broker keeps no AI credentials of every kind (it needs Graphit Broker 0.10.0)"
+            }
             Self::ServerCredential => {
                 "this server is not signed in to the Broker with a service credential"
             }
             Self::ServerRefused => "the Broker refused this server's service credential",
             Self::ServerNotAllowed => "this server's service identity lacks `ai_keys`",
-            Self::Unreadable => "the saved AI key cannot be decrypted; save it again",
-            Self::InvalidKey => "not a valid AI key",
+            Self::Unreadable => "the saved AI credential cannot be decrypted; save it again",
+            Self::InvalidKey => "not a valid credential of that kind",
             Self::User => "the Broker refused the person's token",
             Self::Unavailable => "AI keys are unavailable",
         })
@@ -90,6 +94,7 @@ struct Keys<T> {
 }
 #[derive(Serialize)]
 struct Save<'a> {
+    kind: CredentialKind,
     key: &'a str,
 }
 
@@ -111,10 +116,11 @@ impl AiKeys<'_> {
     pub async fn save(
         &self,
         provider: &str,
+        kind: CredentialKind,
         key: &str,
         original: &RequestContext<'_>,
     ) -> Result<(), AiKeysError> {
-        let body = serde_json::to_vec(&Save { key }).map_err(|_| AiKeysError::InvalidKey)?;
+        let body = serde_json::to_vec(&Save { kind, key }).map_err(|_| AiKeysError::InvalidKey)?;
         self.call(
             Method::PUT,
             &key_path(provider)?,
@@ -140,9 +146,10 @@ impl AiKeys<'_> {
         original: &RequestContext<'_>,
     ) -> Result<Vec<T>, AiKeysError> {
         let body = self.call(Method::GET, path, &[], original).await?;
+        // A Broker before 0.10.0 answers without each credential's kind.
         serde_json::from_slice::<Keys<T>>(&body)
             .map(|keys| keys.keys)
-            .map_err(|_| AiKeysError::Unavailable)
+            .map_err(|_| AiKeysError::Unsupported)
     }
     async fn call(
         &self,

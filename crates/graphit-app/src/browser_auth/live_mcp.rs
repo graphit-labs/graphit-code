@@ -654,7 +654,7 @@ pub(crate) struct LiveMcpLaunch<'a> {
 impl LiveMcpLaunch<'_> {
     /// The turn runs with `person`'s own AI keys.
     pub(crate) fn with_person(mut self, person: crate::ai_keys::Person) -> Self {
-        self.private.extend(person.secrets().map(str::to_owned));
+        self.private.extend(person.secrets());
         self.person = Some(person);
         self
     }

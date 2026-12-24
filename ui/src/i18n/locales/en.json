@@ -112,10 +112,11 @@
     "invalid_mesh_file": ".graphit/mesh.yaml has an error. Fix it by hand, then retry.",
     "mesh_file_unwritable": "Graphit couldn't write .graphit/mesh.yaml. Check that the file and its folder are writable.",
     "mesh_file_local_only": "A mesh file can be edited only for this machine's projects.",
-    "invalid_ai_key": "That doesn't look like an API key. Paste it again without spaces.",
-    "ai_key_unreadable": "Your saved AI key can't be read anymore. Remove it and save it again.",
-    "ai_keys_unavailable": "Your AI keys couldn't be read from the Broker, so nothing ran. Retry in a moment.",
-    "ai_keys_server_refused": "The Broker refused this server's credential, so your AI keys can't be read. Ask the server's administrator to renew it."
+    "invalid_ai_key": "That doesn't look like a credential of this kind. Paste it again; a login file must be the whole JSON file.",
+    "ai_key_unreadable": "Your saved AI credential can't be read anymore. Remove it and save it again.",
+    "ai_keys_unavailable": "Your AI credentials couldn't be read from the Broker, so nothing ran. Retry in a moment.",
+    "ai_keys_server_refused": "The Broker refused this server's credential, so your AI keys can't be read. Ask the server's administrator to renew it.",
+    "ai_credential_unusable": "The agent can't use the AI credentials you saved, so nothing ran. Open AI keys to save one it takes, or remove yours to use this server's."
   },
   "nav": {
     "label": "Main",
@@ -170,27 +171,89 @@
   "aiKeys": {
     "menu": "AI keys",
     "title": "Your AI keys",
-    "description": "When you save a key here, the agent uses it instead of this server's key in everything it runs for you: Live search, Answer refinement and the models on offer. Nobody else's runs use it.",
-    "using": "{{agent}} runs with your {{provider}} key.",
-    "usingServer": "{{agent}} uses this server's key, if it has one.",
-    "agentTakesNone": "{{agent}} can't run with a personal key, so it uses this server's sign-in.",
-    "saved": "Saved keys",
+    "description": "Save your own AI credential here: an API key, your agent subscription's token or its login file. The agent then uses it instead of this server's in everything it runs for you: Live search, Answer refinement and the models on offer. Nobody else's runs use it.",
+    "using": "{{agent}} runs with your {{provider}} {{kind}}.",
+    "usingServer": "{{agent}} uses this server's credential, if it has one.",
+    "agentTakesNone": "{{agent}} documents no way to run headless with a personal credential, so it uses this server's sign-in.",
+    "noSubscription": "{{agent}} documents no headless way to use a subscription, so it takes only API keys here.",
+    "refused": "{{agent}} can't use the credentials you saved, so your runs stop instead of using this server's. Save one it takes, or remove yours.",
+    "saved": "Saved credentials",
     "notUsed": "{{agent}} can't use it",
-    "provider": "Provider",
-    "key": "Key",
-    "stored": "Stored encrypted on your Broker. Only its last characters are ever shown again.",
-    "save": "Save key",
-    "replace": "Replace key",
-    "remove": "Remove the {{provider}} key",
-    "noticeOwn": "Runs with your {{provider}} key.",
-    "noticeServer": "Runs with this server's AI key.",
+    "provider": "Provider or agent",
+    "kind": "Kind",
+    "kinds": {
+      "api_key": "API key",
+      "subscription_token": "subscription token",
+      "auth_file": "login file"
+    },
+    "secret": {
+      "api_key": "API key",
+      "subscription_token": "Token",
+      "auth_file": "Login file"
+    },
+    "how": {
+      "default": {
+        "api_key": "Create an API key in the provider's console and paste it here.",
+        "subscription_token": "Create a token for your account with this provider and paste it here.",
+        "auth_file": "Sign in with the agent on your computer and paste the whole login file it keeps."
+      },
+      "anthropic": {
+        "api_key": "Create one at console.anthropic.com, under API keys. Billed by use.",
+        "subscription_token": "On your computer, run `claude setup-token`, sign in with your Claude plan (Pro, Max, Team or Enterprise) and paste the token it prints. It lasts a year."
+      },
+      "openai": {
+        "api_key": "Create one at platform.openai.com, under API keys. Billed by use.",
+        "subscription_token": "A ChatGPT Business or Enterprise access token, which a workspace admin creates at chatgpt.com/admin/access-tokens.",
+        "auth_file": "On your computer, run `codex login` with your ChatGPT plan, then paste the whole file ~/.codex/auth.json. Codex renews it as it runs, and Graphit saves the renewed file back."
+      },
+      "github": {
+        "subscription_token": "A fine-grained personal access token with the Copilot Requests permission, from github.com/settings/personal-access-tokens. Classic tokens (ghp_) don't work."
+      },
+      "kiro": {
+        "subscription_token": "Create an API key at app.kiro.dev, under API Keys (Kiro Pro or higher). It uses your plan's credits."
+      },
+      "factory": {
+        "subscription_token": "Create an API key at app.factory.ai/settings/api-keys."
+      },
+      "augment": {
+        "auth_file": "On your computer, run `auggie login`, then `auggie token print`, and paste the JSON it prints."
+      },
+      "junie": {
+        "api_key": "Create one at junie.jetbrains.com/cli. Billed by use."
+      },
+      "amp": {
+        "subscription_token": "Copy your access token from ampcode.com, under Settings."
+      },
+      "qoder": {
+        "subscription_token": "Create a personal access token at qoder.com/account/integrations."
+      },
+      "devin": {
+        "subscription_token": "A Windsurf API key from your Devin or Windsurf Enterprise administrator."
+      },
+      "mistral": {
+        "api_key": "Create one at console.mistral.ai, under API keys. Billed by use.",
+        "subscription_token": "Create a Vibe CLI key at chat.mistral.ai, under Code > Extensions. It uses your Le Chat plan."
+      }
+    },
+    "takenBy": "Used by: {{agents}}.",
+    "terms": {
+      "anthropic": "Anthropic's terms apply to using a Claude plan this way."
+    },
+    "stored": "Stored encrypted on your Broker. Only its last 4 characters are ever shown again.",
+    "storedFile": "Stored encrypted on your Broker. Only the end of its fingerprint is ever shown again.",
+    "save": "Save",
+    "replace": "Replace",
+    "remove": "Remove the {{provider}} credential",
+    "noticeOwn": "Runs with your {{provider}} {{kind}}.",
+    "noticeServer": "Runs with this server's AI credential.",
+    "noticeRefused": "{{agent}} can't use your saved credentials, so nothing runs.",
     "change": "Change",
     "useOwn": "Use your own",
     "unavailable": {
-      "ai_keys_unsupported": "Your Broker can't keep personal keys yet. It needs Graphit Broker 0.8.0 or newer.",
-      "ai_keys_server_credential": "This server isn't signed in to your Broker with a service credential, so it can't keep personal keys. Ask its administrator to add one.",
-      "ai_keys_server_not_allowed": "This server isn't allowed to keep personal keys. Ask the Broker administrator to give its service identity the ai_keys capability.",
-      "other": "This server can't keep personal keys right now."
+      "ai_keys_unsupported": "Your Broker can't keep these credentials yet. It needs Graphit Broker 0.10.0 or newer.",
+      "ai_keys_server_credential": "This server isn't signed in to your Broker with a service credential, so it can't keep personal credentials. Ask its administrator to add one.",
+      "ai_keys_server_not_allowed": "This server isn't allowed to keep personal credentials. Ask the Broker administrator to give its service identity the ai_keys capability.",
+      "other": "This server can't keep personal credentials right now."
     }
   },
   "mock": {

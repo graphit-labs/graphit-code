@@ -237,29 +237,61 @@ live in the Broker's bucket under `v1/projects/<id>/corpora/`.
 
 ### Each person's AI key
 
-On a shared server, each person who signs in through the Broker can save their own AI provider
-key in the web UI: account menu → **AI keys** (also linked next to the model in Live search). From
-then on every agent run made for them uses it: Live search, Answer refinement and the list of
-models. It always wins over the key in the container's environment, which may not exist; nobody
-else's runs use it. Removing it goes back to the server's key.
+On a shared server, each person who signs in through the Broker can save their own AI
+credential in the web UI: account menu → **AI keys** (also linked next to the model in Live
+search). It can be a provider API key or the credential of their own agent subscription, so a
+Claude, ChatGPT, GitHub Copilot or other plan works without a pay-per-use API account. From then
+on every agent run made for them uses it: Live search, Answer refinement and the list of models.
+It always wins over the credentials in the container's environment, which may not exist; nobody
+else's runs use it. Removing it goes back to the server's.
 
-**Setup.** Graphit Broker 0.8.1 or newer, the server signed in with a service credential, and
+**Kinds.** Each saved credential is one of three kinds, one per provider:
+
+| Kind | What it is | Agents that take it |
+|---|---|---|
+| API key | a provider's pay-per-use key | Claude Code (Anthropic), Codex (OpenAI), OpenCode and Kilo (any provider they support), Mistral Vibe, JetBrains Junie |
+| Subscription token | a long-lived token of the person's own plan | Claude Code: `claude setup-token` (`CLAUDE_CODE_OAUTH_TOKEN`); Codex: a ChatGPT Business or Enterprise access token (`CODEX_ACCESS_TOKEN`); Copilot CLI: a fine-grained GitHub token with the Copilot Requests permission (`COPILOT_GITHUB_TOKEN`); Kiro (`KIRO_API_KEY`); Factory Droid (`FACTORY_API_KEY`); Devin for Terminal (`WINDSURF_API_KEY`); Mistral Vibe (a Vibe CLI key from Le Chat); Amp (`AMP_API_KEY`); Qoder (`QODER_PERSONAL_ACCESS_TOKEN`) |
+| Login file | the file an agent writes when you sign in | Codex: the `auth.json` of `codex login` with ChatGPT; Auggie: the JSON `auggie token print` shows |
+
+The dialog lists only what the configured agent or another supported agent documents for a
+headless run, with how to get each one. Agents with no documented headless subscription login
+(Cursor, Antigravity, Gemini CLI, Qwen Code, Kimi Code, Grok, Cline, goose, Pi, Hermes,
+CodeBuddy, Zed, Warp, Crush, JetBrains AI Assistant) take API keys only, or none. Using a Claude
+subscription token on a server you run for others is subject to Anthropic's terms for Claude
+Code, which the dialog points out.
+
+**Setup.** Graphit Broker 0.10.0 or newer, the server signed in with a service credential, and
 `ai_keys` in its service identity's grant. Until then the dialog says what is missing and everyone
-keeps using the server's key. Web Live search itself is off until the server's browser settings
-turn it on: `GRAPHIT_TASK__BROWSER='{"public_origin":"https://graphit.example.com","live_search":true}'`.
+keeps using the server's credentials. Web Live search itself is off until the server's browser
+settings turn it on:
+`GRAPHIT_TASK__BROWSER='{"public_origin":"https://graphit.example.com","live_search":true}'`.
 
-**Where the key is kept.** On the Broker, in its database, encrypted with AES-256-GCM under a key
+**Where it is kept.** On the Broker, in its database, encrypted with AES-256-GCM under a key
 derived from the Broker's `auth.pepper` and bound to that person and provider. Reading it takes
 two credentials together: the server's service credential and the person's own signed-in token.
-The browser sends it once and only gets its last 4 characters back. This server asks for it when
-a run starts, holds it in memory, gives it to that one agent process and writes it nowhere.
+The browser sends it once and only gets its kind and last 4 characters back (for a login file,
+the last 4 characters of its SHA-256). This server asks for it when a run starts and holds it in
+memory. A variable goes to that one agent process; a login file is written, mode 0600, to a
+directory made for that run alone (under `$XDG_RUNTIME_DIR` or `/dev/shm`, which live in
+memory, else the temporary directory) and deleted when the run ends. An agent that refreshes its
+login (Codex rotates the refresh token) gets the new file saved back to the Broker first, and the
+person's runs that use a login file take turns. Agent output that repeats a credential is masked.
 
-**What the run gets.** When the person has a key the configured agent can use, the agent process
-gets none of the server's AI credentials: no `*_API_KEY` of any provider, no `AWS_*`, no
-Bedrock, Vertex or Copilot settings. Addresses such as `ANTHROPIC_BASE_URL` stay, so a company
-gateway still applies, and it then receives people's keys. With only keys for providers the agent
-cannot use, the run uses the server's. If the Broker cannot answer, the run fails and says so; it
-never falls back to the shared key.
+**What the run gets.** When the person has a credential the configured agent can use, the agent
+process gets none of the server's AI credentials: no `*_API_KEY` of any provider, no
+`CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_ACCESS_TOKEN`, GitHub or Copilot token, no `AWS_*`, no Bedrock
+or Vertex settings, and agents that keep a sign-in on disk (Kiro, OpenCode) see the person's
+own data directory instead of the server's. Addresses such as `ANTHROPIC_BASE_URL` stay, so a
+company gateway still applies, and it then receives people's credentials. With a subscription,
+the model list is the one that subscription allows. If the person saved credentials and the
+configured agent can use none of them, the run is refused with a message that names the agent
+and what it takes; it never falls back to the server's. If the Broker cannot answer, the run
+fails and says so.
+
+Agent processes run apart from each other with Landlock where the kernel has it: a run cannot
+write into another run's directory. Landlock here does not restrict reads, so the per-run
+directory's mode (only the server's user) and its short life are what keep a login file to its
+run; treat everyone who can run code as the server's user as able to read it.
 
 | Agent | Keys it takes |
 |---|---|

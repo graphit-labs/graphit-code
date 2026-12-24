@@ -37,6 +37,8 @@ pub(super) enum Error {
     Session(Failure),
     Live(live::Error),
     Keys(graphit_auth::broker::ai_keys::AiKeysError),
+    /// The person saved AI credentials and the configured agent takes none of them.
+    Unusable(crate::ai_keys::Unusable),
 }
 impl From<Failure> for Error {
     fn from(value: Failure) -> Self {
@@ -49,6 +51,11 @@ impl IntoResponse for Error {
             Self::Session(error) => error.into_response(),
             Self::Live(error) => error.into_response(),
             Self::Keys(error) => super::ai_keys::KeyFailure(error).into_response(),
+            Self::Unusable(error) => (
+                StatusCode::CONFLICT,
+                Json(json!({"error":{"code":crate::ai_keys::Unusable::CODE,"message":error.to_string()}})),
+            )
+                .into_response(),
         }
     }
 }

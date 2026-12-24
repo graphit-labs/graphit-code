@@ -254,3 +254,48 @@ pub async fn call(
     output.flush()?;
     original.snapshot().check()
 }
+
+/// The context of a global install's hook in a folder that is no Graphit project: the
+/// coordinator mandates once per session, nothing on later prompts. Nothing here needs the
+/// daemon or a project.
+pub fn outside_project(
+    installation: &InstallationPaths,
+    arguments: &Arguments,
+    policy: &HubResourcePolicy,
+    original: &RequestContext<'_>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let (binding, event) = (arguments.engine, arguments.event);
+    let delivers = event.accepts_context(binding).map_err(io::Error::other)?
+        && !matches!(event, HookEvent::UserPromptSubmit);
+    let limit = policy.content().max_output_bytes;
+    let context = graphit_runtime::OutputContext::new(
+        graphit_runtime::OutputLimits {
+            max_context_bytes: limit,
+            max_output_bytes: limit,
+        },
+        original.snapshot(),
+    )
+    .map_err(io::Error::other)?;
+    let mandates;
+    let message = if delivers {
+        mandates = crate::global_install::mandates(installation.brand(), original.snapshot())?;
+        graphit_runtime::OutputMessage::Context(&mandates)
+    } else {
+        graphit_runtime::OutputMessage::Quiet
+    };
+    let encoded = graphit_runtime::encode(binding, event, message, &context)
+        .map_err(io::Error::other)?
+        .into_bytes();
+    if delivers
+        && let Some(claim) = arguments
+            .host
+            .content_claim(&String::from_utf8_lossy(&encoded))
+        && !dedupe::claim(&installation.root().join("hook-claims"), &claim)
+    {
+        return original.snapshot().check();
+    }
+    output.write_all(&encoded)?;
+    output.flush()?;
+    original.snapshot().check()
+}

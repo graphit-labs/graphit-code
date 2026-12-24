@@ -125,7 +125,7 @@ fn render(target: &Target<'_>, original: &SnapshotContext) -> io::Result<Vec<Hos
     Ok(files::render(spec, &context))
 }
 
-fn limits() -> InstructionLimits {
+pub(crate) fn limits() -> InstructionLimits {
     let n = |value| NonZeroUsize::new(value).expect("nonzero");
     InstructionLimits {
         max_templates: n(64),

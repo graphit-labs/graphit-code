@@ -102,6 +102,23 @@ it created; `MINIO_IMAGE` reuses a local image with `minio` and `mc` instead of 
 BROKER_BIN=…/graphit-broker GRAPHIT_BIN=target/debug/graphit scripts/check-answers-broker.sh
 ```
 
+`scripts/check-ai-credentials-broker.sh` checks each person's own AI credential: MinIO and Dex
+(the company IdP) in `gt-aic-*` containers, a Broker that signs people in through Dex, a daemon
+with no AI credential at all (scratch HOME, every AI variable removed) and the real `claude` and
+`codex` from PATH. alice saves a Claude subscription token and bob a Codex login file; with
+Claude Code configured alice's Answer refinement runs with her token and nothing else, bob's is
+refused with `ai_credential_unusable`, and with Codex the reverse, bob's login file sitting in a
+0700 per-run directory that is gone after the run. It reads each agent process's environment
+while it runs, checks the sandbox (`NoNewPrivs`), and that no credential reaches a log, the disk,
+a browser response or the Broker's database in clear. Real credentials prove a subscription
+answers; without them a synthetic credential of the same shape is refused by the provider (a 401),
+which still proves whose credential each run used:
+
+```bash
+BROKER_BIN=…/graphit-broker GRAPHIT_BIN=target/debug/graphit \
+  ALICE_CLAUDE_TOKEN="$(cat claude-token)" BOB_CODEX_AUTH=…/auth.json scripts/check-ai-credentials-broker.sh
+```
+
 ## Updating generated files
 
 - MCP schemas: `GRAPHIT_UPDATE_MCP_SCHEMAS=1` with the

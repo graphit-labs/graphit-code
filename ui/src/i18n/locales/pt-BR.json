@@ -112,10 +112,11 @@
     "invalid_mesh_file": "O .graphit/mesh.yaml tem um erro. Corrija à mão e tente de novo.",
     "mesh_file_unwritable": "O Graphit não conseguiu gravar .graphit/mesh.yaml. Verifique se o arquivo e a pasta permitem escrita.",
     "mesh_file_local_only": "O arquivo da malha só pode ser editado nos projetos desta máquina.",
-    "invalid_ai_key": "Isso não parece uma chave de API. Cole de novo, sem espaços.",
-    "ai_key_unreadable": "A sua chave de IA salva não pode mais ser lida. Remova e salve de novo.",
-    "ai_keys_unavailable": "Não foi possível ler as suas chaves de IA no Broker, então nada foi executado. Tente de novo em instantes.",
-    "ai_keys_server_refused": "O Broker recusou a credencial deste servidor, então as suas chaves de IA não podem ser lidas. Peça ao administrador do servidor para renová-la."
+    "invalid_ai_key": "Isso não parece uma credencial deste tipo. Cole de novo; um arquivo de login precisa ser o arquivo JSON inteiro.",
+    "ai_key_unreadable": "A sua credencial de IA salva não pode mais ser lida. Remova e salve de novo.",
+    "ai_keys_unavailable": "As suas credenciais de IA não puderam ser lidas do Broker, então nada rodou. Tente de novo em instantes.",
+    "ai_keys_server_refused": "O Broker recusou a credencial deste servidor, então as suas chaves de IA não podem ser lidas. Peça ao administrador do servidor para renová-la.",
+    "ai_credential_unusable": "O agente não aceita as credenciais de IA que você salvou, então nada rodou. Abra Chaves de IA para salvar uma que ele aceite, ou remova as suas para usar as deste servidor."
   },
   "nav": {
     "label": "Principal",
@@ -170,27 +171,89 @@
   "aiKeys": {
     "menu": "Chaves de IA",
     "title": "Suas chaves de IA",
-    "description": "Com uma chave salva aqui, o agente a usa no lugar da chave deste servidor em tudo o que executa para você: Busca ao vivo, refinamento de respostas e os modelos oferecidos. As execuções de outras pessoas não a usam.",
-    "using": "{{agent}} usa a sua chave da {{provider}}.",
-    "usingServer": "{{agent}} usa a chave deste servidor, se houver uma.",
-    "agentTakesNone": "{{agent}} não aceita uma chave pessoal, então usa o acesso deste servidor.",
-    "saved": "Chaves salvas",
+    "description": "Salve aqui a sua própria credencial de IA: uma chave de API, o token da assinatura do seu agente ou o arquivo de login dele. O agente passa a usá-la no lugar da deste servidor em tudo o que executa para você: Busca ao vivo, refinamento de respostas e os modelos oferecidos. As execuções de outras pessoas não a usam.",
+    "using": "{{agent}} usa a sua credencial: {{provider}}, {{kind}}.",
+    "usingServer": "{{agent}} usa a credencial deste servidor, se houver uma.",
+    "agentTakesNone": "{{agent}} não documenta como rodar sem interação com uma credencial pessoal, então usa o acesso deste servidor.",
+    "noSubscription": "{{agent}} não documenta como usar uma assinatura sem interação, então aqui aceita só chaves de API.",
+    "refused": "{{agent}} não aceita as credenciais que você salvou, então as suas execuções param em vez de usar as deste servidor. Salve uma que ele aceite ou remova as suas.",
+    "saved": "Credenciais salvas",
     "notUsed": "{{agent}} não usa esta",
-    "provider": "Provedor",
-    "key": "Chave",
-    "stored": "Guardada cifrada no seu Broker. Só os últimos caracteres voltam a aparecer.",
-    "save": "Salvar chave",
-    "replace": "Trocar chave",
-    "remove": "Remover a chave da {{provider}}",
-    "noticeOwn": "Usa a sua chave da {{provider}}.",
-    "noticeServer": "Usa a chave de IA deste servidor.",
+    "provider": "Provedor ou agente",
+    "kind": "Tipo",
+    "kinds": {
+      "api_key": "chave de API",
+      "subscription_token": "token de assinatura",
+      "auth_file": "arquivo de login"
+    },
+    "secret": {
+      "api_key": "Chave de API",
+      "subscription_token": "Token",
+      "auth_file": "Arquivo de login"
+    },
+    "how": {
+      "default": {
+        "api_key": "Crie uma chave de API no console do provedor e cole aqui.",
+        "subscription_token": "Crie um token da sua conta neste provedor e cole aqui.",
+        "auth_file": "Entre com o agente no seu computador e cole o arquivo de login inteiro que ele guarda."
+      },
+      "anthropic": {
+        "api_key": "Crie uma em console.anthropic.com, em API keys. Cobrada por uso.",
+        "subscription_token": "No seu computador, rode `claude setup-token`, entre com o seu plano Claude (Pro, Max, Team ou Enterprise) e cole o token que ele mostra. Ele vale por um ano."
+      },
+      "openai": {
+        "api_key": "Crie uma em platform.openai.com, em API keys. Cobrada por uso.",
+        "subscription_token": "Um token de acesso do ChatGPT Business ou Enterprise, que um administrador do workspace cria em chatgpt.com/admin/access-tokens.",
+        "auth_file": "No seu computador, rode `codex login` com o seu plano ChatGPT e cole o arquivo inteiro ~/.codex/auth.json. O Codex renova esse arquivo enquanto roda, e o Graphit guarda o arquivo renovado."
+      },
+      "github": {
+        "subscription_token": "Um token de acesso pessoal refinado (fine-grained) com a permissão Copilot Requests, criado em github.com/settings/personal-access-tokens. Tokens clássicos (ghp_) não funcionam."
+      },
+      "kiro": {
+        "subscription_token": "Crie uma chave de API em app.kiro.dev, em API Keys (Kiro Pro ou superior). Ela usa os créditos do seu plano."
+      },
+      "factory": {
+        "subscription_token": "Crie uma chave de API em app.factory.ai/settings/api-keys."
+      },
+      "augment": {
+        "auth_file": "No seu computador, rode `auggie login`, depois `auggie token print`, e cole o JSON que ele mostra."
+      },
+      "junie": {
+        "api_key": "Crie uma em junie.jetbrains.com/cli. Cobrada por uso."
+      },
+      "amp": {
+        "subscription_token": "Copie o seu token de acesso em ampcode.com, em Settings."
+      },
+      "qoder": {
+        "subscription_token": "Crie um token de acesso pessoal em qoder.com/account/integrations."
+      },
+      "devin": {
+        "subscription_token": "Uma chave de API do Windsurf, dada pelo administrador do Devin ou do Windsurf Enterprise."
+      },
+      "mistral": {
+        "api_key": "Crie uma em console.mistral.ai, em API keys. Cobrada por uso.",
+        "subscription_token": "Crie uma chave do Vibe CLI em chat.mistral.ai, em Code > Extensions. Ela usa o seu plano do Le Chat."
+      }
+    },
+    "takenBy": "Usado por: {{agents}}.",
+    "terms": {
+      "anthropic": "Os termos da Anthropic se aplicam ao uso de um plano Claude desta forma."
+    },
+    "stored": "Guardado cifrado no seu Broker. Só os 4 últimos caracteres voltam a aparecer.",
+    "storedFile": "Guardado cifrado no seu Broker. Só o fim da impressão digital dele volta a aparecer.",
+    "save": "Salvar",
+    "replace": "Trocar",
+    "remove": "Remover a credencial: {{provider}}",
+    "noticeOwn": "Usa a sua credencial: {{provider}}, {{kind}}.",
+    "noticeServer": "Usa a credencial de IA deste servidor.",
+    "noticeRefused": "{{agent}} não aceita as suas credenciais salvas, então nada roda.",
     "change": "Trocar",
     "useOwn": "Usar a sua",
     "unavailable": {
-      "ai_keys_unsupported": "O seu Broker ainda não guarda chaves pessoais. É preciso o Graphit Broker 0.8.0 ou mais novo.",
-      "ai_keys_server_credential": "Este servidor não está conectado ao seu Broker com uma credencial de serviço e por isso não pode guardar chaves pessoais. Peça ao administrador para configurar uma.",
-      "ai_keys_server_not_allowed": "Este servidor não tem permissão para guardar chaves pessoais. Peça ao administrador do Broker para dar a capacidade ai_keys à identidade de serviço dele.",
-      "other": "Este servidor não pode guardar chaves pessoais agora."
+      "ai_keys_unsupported": "O seu Broker ainda não guarda estas credenciais. É preciso o Graphit Broker 0.10.0 ou mais novo.",
+      "ai_keys_server_credential": "Este servidor não está conectado ao seu Broker com uma credencial de serviço e por isso não pode guardar credenciais pessoais. Peça ao administrador para configurar uma.",
+      "ai_keys_server_not_allowed": "Este servidor não tem permissão para guardar credenciais pessoais. Peça ao administrador do Broker para dar a capacidade ai_keys à identidade de serviço dele.",
+      "other": "Este servidor não pode guardar credenciais pessoais agora."
     }
   },
   "mock": {

@@ -4,6 +4,7 @@
 //! does not document a detail, the entry picks the safest option and says so in a comment.
 pub mod apply;
 pub mod files;
+pub mod global;
 
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -382,12 +383,13 @@ pub enum ModelFormat {
     PiTable,
 }
 
-/// A provider whose key a person may bring for their own runs.
+/// A provider or agent account whose credential a person may bring for their own runs.
 #[derive(Debug, Eq, PartialEq)]
 pub struct AiProvider {
     pub id: &'static str,
     pub name: &'static str,
-    /// The variables agents read its key from.
+    /// The variables agents read its API key or token from. A run with a person's own
+    /// credential gets none of the server's.
     pub variables: &'static [&'static str],
 }
 pub static AI_PROVIDERS: &[AiProvider] = &[
@@ -409,6 +411,10 @@ pub static AI_PROVIDERS: &[AiProvider] = &[
     ai("xai", "xAI", &["XAI_API_KEY"]),
     ai("deepseek", "DeepSeek", &["DEEPSEEK_API_KEY"]),
     ai("github", "GitHub Copilot", &["COPILOT_GITHUB_TOKEN"]),
+    ai("kiro", "Kiro", &["KIRO_API_KEY"]),
+    ai("factory", "Factory", &["FACTORY_API_KEY"]),
+    ai("augment", "Augment", &["AUGMENT_SESSION_AUTH"]),
+    ai("junie", "JetBrains Junie", &["JUNIE_API_KEY"]),
     ai("amp", "Amp", &["AMP_API_KEY"]),
     ai("qoder", "Qoder", &["QODER_PERSONAL_ACCESS_TOKEN"]),
     ai("devin", "Devin", &["WINDSURF_API_KEY"]),
@@ -425,46 +431,129 @@ const fn ai(
     }
 }
 
-/// How an agent takes a person's own key so that it wins over what the server has.
+/// What a person's credential is. The Broker stores it with the credential
+/// (`ai_credentials.kind`); each agent says which kinds it takes and where.
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    /// A provider's pay-per-use API key.
+    ApiKey,
+    /// A token tied to the person's subscription or account with the agent's maker
+    /// (`claude setup-token`, a GitHub token with Copilot Requests, a Kiro API key).
+    SubscriptionToken,
+    /// The JSON login an agent keeps after its owner signs in (Codex's `auth.json`), or the
+    /// session it prints (`auggie token print`).
+    AuthFile,
+}
+impl CredentialKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiKey => "api_key",
+            Self::SubscriptionToken => "subscription_token",
+            Self::AuthFile => "auth_file",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::ApiKey, Self::SubscriptionToken, Self::AuthFile]
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
+    }
+}
+
+/// Where an agent reads one credential.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Takes {
+    /// The provider's [`AiProvider::variables`].
+    ProviderVariables,
+    /// This variable holds the secret.
+    Variable(&'static str),
+    /// The secret is the file `name` in a directory made for the run alone, which the
+    /// variable `directory` names. The directory lives in memory where the system has a place
+    /// for it and is deleted when the run ends; what the agent rewrote in the file (a refreshed
+    /// login) is saved back to the person's Broker first.
+    File {
+        directory: &'static str,
+        name: &'static str,
+        /// Subdirectories the agent keeps between runs (its sessions), linked to the person's
+        /// own lasting directory so a later turn can resume.
+        keep: &'static [&'static str],
+        /// A file written beside it, such as settings that make the agent use the file.
+        config: Option<(&'static str, &'static str)>,
+    },
+}
+
+/// One kind of credential from one provider an agent takes, and where.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Accepts {
+    /// An [`AI_PROVIDERS`] id.
+    pub provider: &'static str,
+    pub kind: CredentialKind,
+    pub takes: Takes,
+}
+const fn api(provider: &'static str) -> Accepts {
+    Accepts {
+        provider,
+        kind: CredentialKind::ApiKey,
+        takes: Takes::ProviderVariables,
+    }
+}
+const fn token(provider: &'static str, variable: &'static str) -> Accepts {
+    Accepts {
+        provider,
+        kind: CredentialKind::SubscriptionToken,
+        takes: Takes::Variable(variable),
+    }
+}
+
+/// How an agent takes a person's own credentials so that they win over what the server has.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeySupport {
-    /// [`AI_PROVIDERS`] ids; empty when the agent cannot be given a key reliably.
-    pub providers: &'static [&'static str],
-    /// Set with a person's key, so nothing the server stored or configured wins over it.
+    /// What it takes; empty when it documents no way to be given a credential headless.
+    pub accepts: &'static [Accepts],
+    /// Set with a person's credential, so nothing the server stored or configured wins over it.
     pub env: &'static [(&'static str, &'static str)],
     pub login: StoredLogin,
 }
-/// What the agent does with a login stored on the server while a key variable is set.
+impl KeySupport {
+    /// Where the agent takes `kind` from `provider`, if it does.
+    pub fn takes(&self, provider: &str, kind: CredentialKind) -> Option<Takes> {
+        self.accepts
+            .iter()
+            .find(|accepts| accepts.provider == provider && accepts.kind == kind)
+            .map(|accepts| accepts.takes)
+    }
+}
+/// What the agent does with a login stored on the server while a person's credential is set.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StoredLogin {
-    /// The variable wins.
+    /// The credential wins.
     Loses,
     /// The login wins, and lives in the directory this variable moves.
     Directory(&'static str),
-    /// The login wins unless this variable carries `{"<provider>":{"type":"api","key":…}}`.
+    /// The login wins unless this variable carries `{"<provider>":{"type":"api","key":…}}`
+    /// (API keys only).
     Json(&'static str),
 }
 const NO_KEYS: KeySupport = KeySupport {
-    providers: &[],
+    accepts: &[],
     env: &[],
     login: StoredLogin::Loses,
 };
-const fn keys(providers: &'static [&'static str]) -> KeySupport {
-    KeySupport {
-        providers,
-        ..NO_KEYS
-    }
+const fn keys(accepts: &'static [Accepts]) -> KeySupport {
+    KeySupport { accepts, ..NO_KEYS }
 }
-/// Providers agents with a provider choice read under the same variable names.
-const ANY_PROVIDER: &[&str] = &[
-    "anthropic",
-    "openai",
-    "google",
-    "openrouter",
-    "mistral",
-    "groq",
-    "xai",
-    "deepseek",
+/// API keys of the providers agents with a provider choice read under the same variable names.
+const ANY_PROVIDER: &[Accepts] = &[
+    api("anthropic"),
+    api("openai"),
+    api("google"),
+    api("openrouter"),
+    api("mistral"),
+    api("groq"),
+    api("xai"),
+    api("deepseek"),
 ];
 
 /// Variables that carry or select a credential for an AI provider. A run with a person's own
@@ -479,23 +568,30 @@ const SERVER_CREDENTIALS: &[&str] = &[
     "ANTHROPIC_PROFILE",
     "ANTHROPIC_TOKEN",
     "AZURE_API_KEY",
+    "BAILIAN_CODING_PLAN_API_KEY",
     "AZURE_OPENAI_API_KEY",
     "CEREBRAS_API_KEY",
+    "CLINE_API_KEY",
     "CODEX_ACCESS_TOKEN",
+    "CODEBUDDY_API_KEY",
+    "CODEBUDDY_AUTH_TOKEN",
     "COHERE_API_KEY",
     "COPILOT_PROVIDERS_CONFIG",
     "CURSOR_API_KEY",
     "CURSOR_AUTH_TOKEN",
     "CURSOR_REFRESH_TOKEN",
     "CURSOR_TOKEN_COMMAND",
-    "FACTORY_API_KEY",
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GOOGLE_GENAI_USE_VERTEXAI",
     "HF_TOKEN",
+    "HYPER_API_KEY",
+    "JUNIE_SERVICE_ACCOUNT_ID",
+    "JUNIE_SERVICE_ACCOUNT_SECRET",
     "KILO_API_KEY",
     "KILO_AUTH_CONTENT",
+    "KIMI_MODEL_API_KEY",
     "MOONSHOT_API_KEY",
     "OPENAI_CUSTOM_HEADERS",
     "OPENAI_FEDERATION_RULE_ID",
@@ -504,7 +600,9 @@ const SERVER_CREDENTIALS: &[&str] = &[
     "OPENAI_WORKLOAD_IDENTITY_CONTEXT",
     "OPENCODE_API_KEY",
     "PERPLEXITY_API_KEY",
+    "QODER_SERVICE_ACCOUNT_KEY",
     "TOGETHER_API_KEY",
+    "WARP_API_KEY",
     "ZAI_API_KEY",
 ];
 const SERVER_CREDENTIAL_PREFIXES: &[&str] = &[
@@ -684,7 +782,11 @@ pub static CLAUDE: AgentSpec = AgentSpec {
             // Keeps provider variables in settings files from replacing the key or sending it
             // to another host.
             env: &[("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1")],
-            ..keys(&["anthropic"])
+            // `claude setup-token` prints a one-year token for the person's Claude plan.
+            ..keys(&[
+                api("anthropic"),
+                token("anthropic", "CLAUDE_CODE_OAUTH_TOKEN"),
+            ])
         },
         ..NO_DRIVER
     },
@@ -721,7 +823,26 @@ pub static CODEX: AgentSpec = AgentSpec {
         argv: &["exec", "--json", "--skip-git-repo-check"],
         models: ModelList::Command(&["debug", "models"], ModelFormat::CodexJson),
         mounts: true,
-        keys: keys(&["openai"]),
+        keys: keys(&[
+            api("openai"),
+            // A ChatGPT Business or Enterprise access token.
+            token("openai", "CODEX_ACCESS_TOKEN"),
+            // The `auth.json` of a ChatGPT sign-in (`codex login`). Codex refreshes it and
+            // rotates its refresh token, so the run's copy is saved back.
+            Accepts {
+                provider: "openai",
+                kind: CredentialKind::AuthFile,
+                takes: Takes::File {
+                    directory: "CODEX_HOME",
+                    name: "auth.json",
+                    keep: &["sessions"],
+                    config: Some((
+                        "config.toml",
+                        "cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\n",
+                    )),
+                },
+            },
+        ]),
         ..NO_DRIVER
     },
 };
@@ -758,7 +879,8 @@ pub static COPILOT: AgentSpec = AgentSpec {
         "Context is injected at session and subagent start only; Copilot drops per-prompt hook output.",
     ],
     driver: Driver {
-        keys: keys(&["github"]),
+        // A fine-grained token with Copilot Requests, or one from `copilot login`.
+        keys: keys(&[token("github", "COPILOT_GITHUB_TOKEN")]),
         ..acp(&["--acp"])
     },
 };
@@ -880,7 +1002,15 @@ pub static KIRO: AgentSpec = AgentSpec {
     ],
     // `--v3` is for interactive sessions; ACP takes the engine option. V3 rejects `--agent`,
     // `--model` and the trust options on `acp`: model and consent go through ACP itself.
-    driver: acp(&["acp", "--agent-engine=v3"]),
+    driver: Driver {
+        // A Kiro API key draws on the person's Kiro plan. A login stored on the server would
+        // win over it, so their runs keep Kiro's data (its login and sessions) apart.
+        keys: KeySupport {
+            login: StoredLogin::Directory("XDG_DATA_HOME"),
+            ..keys(&[token("kiro", "KIRO_API_KEY")])
+        },
+        ..acp(&["acp", "--agent-engine=v3"])
+    },
 };
 
 pub static OPENCODE: AgentSpec = AgentSpec {
@@ -995,7 +1125,11 @@ pub static DROID: AgentSpec = AgentSpec {
         "Trust the folder when the Droid TUI asks; `droid exec` runs project hooks without asking.",
     ],
     limits: &[],
-    driver: acp(&["exec", "--output-format", "acp"]),
+    driver: Driver {
+        // A Factory API key wins over a stored login and uses the person's Factory plan.
+        keys: keys(&[token("factory", "FACTORY_API_KEY")]),
+        ..acp(&["exec", "--output-format", "acp"])
+    },
 };
 
 pub static DEVIN: AgentSpec = AgentSpec {
@@ -1025,7 +1159,7 @@ pub static DEVIN: AgentSpec = AgentSpec {
     driver: Driver {
         // A global option: `-p` and ACP fail in an untrusted directory without it.
         trust: &["--respect-workspace-trust", "false"],
-        keys: keys(&["devin"]),
+        keys: keys(&[token("devin", "WINDSURF_API_KEY")]),
         ..acp(&["acp"])
     },
 };
@@ -1181,7 +1315,8 @@ pub static VIBE: AgentSpec = AgentSpec {
         program: Some("vibe-acp"),
         keys: KeySupport {
             env: &[("VIBE_AUTH_MECHANISM", "api_key")],
-            ..keys(&["mistral"])
+            // A Vibe CLI key from Le Chat uses the person's Mistral plan.
+            ..keys(&[api("mistral"), token("mistral", "MISTRAL_API_KEY")])
         },
         ..acp(&[])
     },
@@ -1222,7 +1357,15 @@ pub static AUGGIE: AgentSpec = AgentSpec {
     limits: &[
         "Context arrives after the first tool call of a session. Project settings apply to the CLI only, not the IDE extension.",
     ],
-    driver: acp(&["--acp"]),
+    driver: Driver {
+        // The session JSON `auggie token print` shows.
+        keys: keys(&[Accepts {
+            provider: "augment",
+            kind: CredentialKind::AuthFile,
+            takes: Takes::Variable("AUGMENT_SESSION_AUTH"),
+        }]),
+        ..acp(&["--acp"])
+    },
 };
 
 pub static JUNIE: AgentSpec = AgentSpec {
@@ -1244,7 +1387,15 @@ pub static JUNIE: AgentSpec = AgentSpec {
     limits: &[
         "No context hooks: AGENTS.md tells Junie to load Graphit context. A `.junie/AGENTS.md` file hides the root AGENTS.md.",
     ],
-    driver: acp(&["--acp", "true"]),
+    driver: Driver {
+        // A Junie key from junie.jetbrains.com/cli, billed by use.
+        keys: keys(&[Accepts {
+            provider: "junie",
+            kind: CredentialKind::ApiKey,
+            takes: Takes::Variable("JUNIE_API_KEY"),
+        }]),
+        ..acp(&["--acp", "true"])
+    },
 };
 
 pub static AMP: AgentSpec = AgentSpec {
@@ -1276,7 +1427,7 @@ pub static AMP: AgentSpec = AgentSpec {
         argv: &["-x", "--stream-json"],
         // No listing command is documented; the agent's own default is always offered.
         models: ModelList::Defaults(&[]),
-        keys: keys(&["amp"]),
+        keys: keys(&[token("amp", "AMP_API_KEY")]),
         ..NO_DRIVER
     },
 };
@@ -1375,7 +1526,7 @@ pub static QODER: AgentSpec = AgentSpec {
     trust: &[],
     limits: &["File locations follow Claude Code's layout; Qoder does not document every path."],
     driver: Driver {
-        keys: keys(&["qoder"]),
+        keys: keys(&[token("qoder", "QODER_PERSONAL_ACCESS_TOKEN")]),
         ..acp(&["--acp"])
     },
 };

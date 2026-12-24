@@ -246,7 +246,7 @@ impl TaskServer {
         &self,
         arguments: Arguments,
         web: &Principal,
-        backend: &BrokerProjectAccess,
+        backend: &Arc<BrokerProjectAccess>,
         tools: Option<RefineTools>,
         original: &RequestContext<'_>,
     ) -> Result<Arc<crate::answer_refine::Job>, Failure> {
@@ -286,6 +286,17 @@ impl TaskServer {
         let person = self.person(web, backend, original).await.map_err(|error| {
             Failure::new(StatusCode::SERVICE_UNAVAILABLE, error.code()).with(error.to_string())
         })?;
+        if let Some(refused) = self
+            .agent()
+            .ok()
+            .flatten()
+            .and_then(|agent| person.refused(agent.info().binding))
+        {
+            return Err(
+                Failure::new(StatusCode::CONFLICT, crate::ai_keys::Unusable::CODE)
+                    .with(refused.to_string()),
+            );
+        }
         let launch = match tools.zip(read) {
             Some((tools, project)) => crate::answer_refine::Launch::bridged(tools(project), person),
             None => crate::answer_refine::Launch::isolated(person),

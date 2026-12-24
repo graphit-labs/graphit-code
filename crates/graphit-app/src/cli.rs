@@ -8,6 +8,7 @@ use graphit_core::{
     project_inventory::{GlobalProjectInventory, ProjectInventorySnapshot},
     project_paths::{InstallationPaths, ProjectPaths},
 };
+use graphit_hub::NativeBinding;
 use graphit_hub::policy::{HubResourcePolicy, RESOURCE_LIMITS, ResourceSetting};
 use std::io::Write as _;
 use std::{
@@ -1466,6 +1467,18 @@ fn dispatch(
 
     match command {
         Command::Sync(arguments) => {
+            for (agent, result) in
+                graphit_app::global_install::refresh(&installation, original.snapshot())?
+            {
+                match result {
+                    Err(error) => eprintln!("graphit: global {agent} integration: {error}"),
+                    Ok(outcome) if !outcome.conflicts.is_empty() => eprintln!(
+                        "graphit: global {agent} integration: edited files left alone: {:?}",
+                        outcome.conflicts
+                    ),
+                    Ok(_) => (),
+                }
+            }
             let prepared = graphit_app::sync_entry::prepare(
                 arguments,
                 &config,
@@ -2303,6 +2316,9 @@ fn init_dispatch(
     let policy = HubResourcePolicy::resolve(&config)?;
     let cancel = cancellation()?;
     let original = policy.request_context(Instant::now(), &cancel)?;
+    if input.global {
+        return init_global(input.agent, installation, &config, &original);
+    }
     let requested = installation.start_directory().join(&input.project_dir);
     let project = if input.project_dir == std::path::Path::new(".") {
         ProjectPaths::discover(requested, installation)?
@@ -2483,6 +2499,7 @@ fn init_dispatch(
         }
         match delivery {
             Ok(status) => {
+                outcome["global"] = global_refresh(installation, original.snapshot());
                 outcome["status"] = "ok".into();
                 let spec = configured.agent.spec();
                 // One-time steps only the user can take: trust prompts, approvals, logins.
@@ -2502,6 +2519,89 @@ fn init_dispatch(
     writeln!(output)?;
     output.flush()?;
     result
+}
+
+/// `init --global`: install the agent's integration in the user's configuration. With no
+/// default agent configured yet, this agent becomes it.
+fn init_global(
+    agent: Option<NativeBinding>,
+    installation: &InstallationPaths,
+    config: &ConfigSnapshot,
+    original: &graphit_hub::policy::RequestContext<'_>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let agent = match agent {
+        Some(agent) => agent,
+        None => graphit_app::daemon_launcher::configured_agent(config)?,
+    };
+    let key = ConfigKey::new("agent")?;
+    let store = ConfigStore::global(installation)?;
+    if store.load()?.get::<String>(&key)?.is_none() {
+        store.set(
+            key,
+            serde_json::Value::String(agent.as_str().into()),
+            original
+                .remaining()?
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?,
+            original.cancellation(),
+        )?;
+    }
+    let result = graphit_app::global_install::install(installation, agent, original.snapshot());
+    let outcome = match &result {
+        Ok(installed) => serde_json::json!({
+            "status": if installed.conflicts.is_empty() { "ok" } else { "conflicts" },
+            "operation": "init",
+            "scope": "global",
+            "agent": agent.as_str(),
+            "global": installed,
+            "next_steps": global_next_steps(agent),
+        }),
+        Err(error) => serde_json::json!({
+            "status": "error",
+            "operation": "init",
+            "scope": "global",
+            "agent": agent.as_str(),
+            "error": error.to_string(),
+        }),
+    };
+    let mut output = presentation::stdout();
+    serde_json::to_writer(&mut output, &outcome)?;
+    writeln!(output)?;
+    output.flush()?;
+    result?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One-time steps a global install still needs; project trust steps do not apply.
+fn global_next_steps(agent: NativeBinding) -> Vec<&'static str> {
+    match agent {
+        NativeBinding::Codex => vec!["Trust the Graphit hooks once in Codex's /hooks."],
+        NativeBinding::CodeBuddy => vec!["Review the Graphit hooks once in CodeBuddy's /hooks."],
+        NativeBinding::Cursor | NativeBinding::Antigravity => {
+            vec!["Approve the graphit MCP tools the first time the agent asks."]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Refresh every global install; failures are reported, not fatal.
+fn global_refresh(
+    installation: &InstallationPaths,
+    original: &graphit_core::file_io::SnapshotContext,
+) -> serde_json::Value {
+    match graphit_app::global_install::refresh(installation, original) {
+        Ok(results) => serde_json::Value::Array(
+            results
+                .into_iter()
+                .map(|(agent, result)| match result {
+                    Ok(outcome) => serde_json::json!(outcome),
+                    Err(error) => {
+                        serde_json::json!({"agent": agent.as_str(), "error": error.to_string()})
+                    }
+                })
+                .collect(),
+        ),
+        Err(error) => serde_json::json!({"error": error.to_string()}),
+    }
 }
 
 fn lifecycle_dispatch(
@@ -2859,6 +2959,9 @@ async fn run_session_hook(
     version: Option<&str>,
     cwd: &std::path::Path,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    // A global install's hook names no project: it takes the session's folder, which may be
+    // no Graphit project at all.
+    let global = arguments.project_dir.is_none();
     if let Some(selected) = arguments.project_dir.as_deref()
         && !selected.is_absolute()
     {
@@ -2874,10 +2977,30 @@ async fn run_session_hook(
         // Another config already injected this context, or the host drops this event.
         return Ok(ExitCode::SUCCESS);
     }
-    let project = ProjectPaths::discover(
+    let project = match ProjectPaths::discover(
         arguments.project_dir.as_deref().unwrap_or(cwd),
         installation,
-    )?;
+    )
+    .and_then(|project| {
+        // A folder Graphit never initialized has no project identity.
+        match graphit_core::project_identity::ProjectIdentityStore::at(&project).load()? {
+            Some(_) => Ok(project),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
+    }) {
+        Ok(project) => project,
+        Err(error) if global && error.kind() == io::ErrorKind::NotFound => {
+            graphit_app::session_hook_entry::outside_project(
+                installation,
+                &arguments,
+                policy,
+                original,
+                &mut io::stdout().lock(),
+            )?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(error) => return Err(error.into()),
+    };
     arguments.project_dir = Some(project.root().to_owned());
     // Hook files carry no version: a role hook takes the one its run pinned, other hooks
     // resolve it from the current checkout, as other commands do.
@@ -3439,6 +3562,19 @@ fn managed_daemon_dispatch(
     )?
     .load(original.snapshot())?;
     let selections = daemon_selections(installation, None, &inventory)?;
+    // A new release refreshes what global installs carry (the plugin version, the mandates).
+    if let Ok(results) = graphit_app::global_install::refresh(installation, original.snapshot()) {
+        for (agent, result) in results {
+            match result {
+                Err(error) => eprintln!("Graphit daemon: global {agent} integration: {error}"),
+                Ok(outcome) if !outcome.conflicts.is_empty() => eprintln!(
+                    "Graphit daemon: global {agent} integration: edited files left alone: {:?}",
+                    outcome.conflicts
+                ),
+                Ok(_) => (),
+            }
+        }
+    }
     let runtime = daemon_runtime()?;
     match run_foreground_daemon(
         installation,

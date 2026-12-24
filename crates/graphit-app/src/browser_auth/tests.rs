@@ -68,7 +68,8 @@ struct Issuer {
     release_project: tokio::sync::Notify,
     access_override: StdMutex<Option<String>>,
     /// What `/v1/ai-keys` keeps, and whether this server may use it.
-    ai_keys: StdMutex<std::collections::BTreeMap<String, String>>,
+    /// Provider to (kind, secret).
+    ai_keys: StdMutex<std::collections::BTreeMap<String, (String, String)>>,
     ai_keys_grant: AtomicBool,
 }
 impl Issuer {

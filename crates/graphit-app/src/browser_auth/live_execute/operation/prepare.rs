@@ -775,6 +775,9 @@ pub(super) async fn execute<'a>(
         .person(principal, &routes.backend, original)
         .await
         .map_err(Error::Keys)?;
+    if let Some(refused) = person.refused(session.binding) {
+        return Err(Error::Unusable(refused));
+    }
     let launch = route
         .launch(
             principal,

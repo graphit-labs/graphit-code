@@ -63,13 +63,18 @@ export const authSession = z.object({
 })
 export type AuthSession = z.infer<typeof authSession>
 
-// GET /api/ai-keys (Broker accounts): the person's own AI keys, never the keys themselves.
+// GET /api/ai-keys (Broker accounts): the person's own AI credentials, never the secrets.
+export const credentialKind = z.enum(['api_key', 'subscription_token', 'auth_file'])
+export type CredentialKind = z.infer<typeof credentialKind>
+const credential = z.object({ provider: z.string(), kind: credentialKind })
 export const aiKeys = z.object({
-  /** The configured agent and the providers whose keys it can run with. */
-  agent: z.object({ binding: z.string(), name: z.string(), providers: z.array(z.string()) }).nullable(),
+  /** The configured agent and the credentials it can run with. */
+  agent: z.object({ binding: z.string(), name: z.string(), accepts: z.array(credential) }).nullable(),
   providers: z.array(z.object({ id: z.string(), name: z.string() })),
-  keys: z.array(z.object({ provider: z.string(), hint: z.string(), updated_at: z.string() })),
-  /** Why this server cannot keep keys. */
+  /** Every credential some agent takes, with the agents that take it. */
+  choices: z.array(credential.extend({ agents: z.array(z.string()) })),
+  keys: z.array(credential.extend({ hint: z.string(), updated_at: z.string() })),
+  /** Why this server cannot keep credentials. */
   unavailable: z.string().nullable(),
 })
 export type AiKeys = z.infer<typeof aiKeys>

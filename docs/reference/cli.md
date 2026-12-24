@@ -27,20 +27,22 @@ context `id@version` (default: the current checkout). Errors go to stderr, as
 | Command | Does |
 |---|---|
 | `init [--agent A] [--project-dir D] [--name N] [--project-id ID] [--broker URL [--broker-provider P] [--device \| --service-credential-file F]]` | prepare the project, start the daemon, install agent A's integration in the project (once per agent; omitted: the default agent, OpenCode when none); the local provider is active unless `--broker` replaces it: it signs in to the Broker and makes it the installation's one provider (no local models) |
-| `sync [--agent A] [--project-dir D]` | reconcile Hub artifacts, skills, helper agents, Git and agent hooks, MCP config in the project |
+| `init --global [--agent A]` | install agent A's integration in your user configuration instead of a project, so every session of A in any folder gets it ([Global install](../guides/agents-integration.md#global-install)); no project is needed |
+| `sync [--agent A] [--project-dir D]` | reconcile Hub artifacts, skills, helper agents, Git and agent hooks, MCP config in the project, and refresh every global install |
 | `remove [--agent A] [--project-dir D]` | remove the project integration, or one agent's |
-| `uninstall` | stop and remove the user installation and its local data |
+| `remove --global --agent A` | remove agent A's global install: what Graphit wrote, nothing else |
+| `uninstall` | stop and remove the user installation, its global installs and its local data |
 | `self-update` | install the latest release and resume the daemon |
 | `config set\|get\|list\|unset [--global]` | read and write settings ([Configuration](../guides/configuration.md)) |
 | `models [status]` | the selected local models and the daemon's automatic download of them (progress, last error, next retry) |
 | `models install embeddinggemma2\|bge-reranker-v2-m3 [--file F]`, `models select <manifest>` | install a local model by hand (the daemon downloads them by itself while the local provider is active), or select another manifest |
 
-Agents: `codex`, `claude`, `cursor`, `kiro-v3`, `opencode`, `antigravity`, `qwen`, `kimi`.
+Agents: every `--agent` name in [Agent integration](../guides/agents-integration.md#supported-agents).
 
-Agent integration is always per project: `init` and `sync` write only inside the project (and
-Graphit's own installation directory), never an agent's home configuration such as
-`~/.claude` or `~/.codex` (Kimi Code's hooks are the one exception; see
-[Agent integration](../guides/agents-integration.md#known-limits)).
+A project integration writes only inside the project (and Graphit's own installation
+directory). Only `init --global` writes an agent's user configuration (`~/.codex`,
+`~/.config/opencode`, …; for Claude Code a plugin), and Kimi Code's hooks, which exist only
+there; see [Agent integration](../guides/agents-integration.md#global-install).
 
 ## Agent integration
 

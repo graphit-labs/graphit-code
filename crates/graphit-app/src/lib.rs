@@ -48,6 +48,7 @@ mod foreground_ui;
 mod foreground_user_memory;
 pub mod git_hook_commands;
 pub mod git_records;
+pub mod global_install;
 pub mod graph_server;
 pub mod hook_run;
 pub(crate) mod host_install;

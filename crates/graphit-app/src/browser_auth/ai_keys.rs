@@ -1,6 +1,6 @@
-//! A signed-in user's own AI keys: `GET /api/ai-keys` (what is saved and what the agent can
-//! use), `PUT` and `DELETE /api/ai-keys/{provider}`. Keys go to the user's Broker and never
-//! come back to the browser.
+//! A signed-in user's own AI credentials: `GET /api/ai-keys` (what is saved, what each agent
+//! takes and what the configured agent can use), `PUT` and `DELETE /api/ai-keys/{provider}`.
+//! Credentials go to the user's Broker and never come back to the browser.
 use super::answer::caller;
 use super::*;
 use crate::task_server::TaskServer;
@@ -9,11 +9,15 @@ use graphit_auth::broker::{
     ai_keys::{AiKeys, AiKeysError},
     project_access::BrokerProjectAccess,
 };
-use graphit_hub::{agents::AI_PROVIDERS, policy::RequestContext};
+use graphit_hub::{
+    NativeBinding,
+    agents::{AI_PROVIDERS, CredentialKind},
+    policy::RequestContext,
+};
 use secrecy::{ExposeSecret, SecretString};
 
-/// The Broker takes keys of at most 4 KiB.
-const MAX_BODY_BYTES: usize = 8 * 1024;
+/// The Broker takes login files of at most 64 KiB; JSON escaping may double them.
+const MAX_BODY_BYTES: usize = 130 * 1024;
 
 #[derive(Clone)]
 struct Routes {
@@ -62,12 +66,26 @@ pub(super) struct KeyFailure(pub(super) AiKeysError);
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Save {
+    kind: CredentialKind,
     key: SecretString,
 }
 enum Operation {
     List,
-    Save(String, SecretString),
+    Save(String, CredentialKind, SecretString),
     Delete(String),
+}
+
+/// Whether some agent takes `kind` from `provider`, so a person can save it.
+fn taken(provider: &str, kind: CredentialKind) -> bool {
+    NativeBinding::with_driver()
+        .any(|binding| binding.spec().driver.keys.takes(provider, kind).is_some())
+}
+/// A secret of `kind` as it is saved: a login file must be the JSON object the agent wrote.
+fn valid(kind: CredentialKind, secret: &str) -> bool {
+    !secret.is_empty()
+        && (kind != CredentialKind::AuthFile
+            || serde_json::from_str::<serde_json::Value>(secret)
+                .is_ok_and(|value| value.as_object().is_some_and(|object| !object.is_empty())))
 }
 
 async fn list(state: State<Routes>, jar: CookieJar, headers: HeaderMap) -> Response {
@@ -81,10 +99,10 @@ async fn save(
     body: Result<Json<Save>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     // The rejection's text could quote the key.
-    let Ok(Json(Save { key })) = body else {
+    let Ok(Json(Save { kind, key })) = body else {
         return KeyFailure(AiKeysError::InvalidKey).into_response();
     };
-    run(state, jar, headers, Operation::Save(provider, key)).await
+    run(state, jar, headers, Operation::Save(provider, kind, key)).await
 }
 async fn delete(
     state: State<Routes>,
@@ -128,12 +146,12 @@ async fn run(
         };
         let refused = |error| Box::new(KeyFailure(error).into_response());
         match operation {
-            Operation::Save(provider, key) => {
+            Operation::Save(provider, kind, key) => {
                 let key = key.expose_secret().trim();
-                if key.is_empty() {
+                if !taken(&provider, kind) || !valid(kind, key) {
                     return Err(refused(AiKeysError::InvalidKey));
                 }
-                keys.save(&provider, key, &original)
+                keys.save(&provider, kind, key, &original)
                     .await
                     .map_err(refused)?;
             }
@@ -155,20 +173,43 @@ async fn run(
             .flatten()
             .map(|agent| agent.info())
             .map(|agent| {
-                json!({
-                    "binding": agent.binding,
-                    "name": agent.name,
-                    "providers": agent.binding.spec().driver.keys.providers,
-                })
+                let accepts: Vec<_> = agent
+                    .binding
+                    .spec()
+                    .driver
+                    .keys
+                    .accepts
+                    .iter()
+                    .map(|accepts| json!({"provider": accepts.provider, "kind": accepts.kind}))
+                    .collect();
+                json!({"binding": agent.binding, "name": agent.name, "accepts": accepts})
             });
         let providers: Vec<_> = AI_PROVIDERS
             .iter()
             .map(|provider| json!({"id": provider.id, "name": provider.name}))
             .collect();
+        // Every credential some agent takes, with the agents that take it.
+        let mut choices: Vec<(&str, CredentialKind, Vec<&str>)> = Vec::new();
+        for binding in NativeBinding::with_driver() {
+            let spec = binding.spec();
+            for accepts in spec.driver.keys.accepts {
+                match choices.iter_mut().find(|(provider, kind, _)| {
+                    *provider == accepts.provider && *kind == accepts.kind
+                }) {
+                    Some((.., agents)) => agents.push(spec.name),
+                    None => choices.push((accepts.provider, accepts.kind, vec![spec.name])),
+                }
+            }
+        }
+        let choices: Vec<_> = choices
+            .into_iter()
+            .map(|(provider, kind, agents)| json!({"provider": provider, "kind": kind, "agents": agents}))
+            .collect();
         Ok::<_, Box<Response>>(
             Json(json!({
                 "agent": agent,
                 "providers": providers,
+                "choices": choices,
                 "keys": saved,
                 "unavailable": unavailable,
             }))

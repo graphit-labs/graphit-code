@@ -82,6 +82,16 @@ pub enum HostFile {
     },
 }
 impl HostFile {
+    /// The same piece in another file.
+    pub fn with_path(mut self, to: PathBuf) -> Self {
+        match &mut self {
+            Self::Block { path, .. }
+            | Self::Keys { path, .. }
+            | Self::Entries { path, .. }
+            | Self::File { path, .. } => *path = to,
+        }
+        self
+    }
     pub fn path(&self) -> &std::path::Path {
         match self {
             Self::Block { path, .. }
@@ -566,3 +576,135 @@ fn markdown_fields(spec: &AgentSpec, role: &Role) -> (String, bool) {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A module skill installed globally: it points the agent at the full guide, which the MCP
+/// server renders for whatever project the session is in.
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+}
+
+/// Every file Graphit installs for one agent in its user configuration (absolute paths), so
+/// each session of the agent in any folder gets the instructions, the MCP server, the context
+/// hooks or plugin, the helper roles and the skills.
+pub fn render_global(
+    spec: &AgentSpec,
+    ctx: &Context<'_>,
+    global: &super::global::Global,
+    root: &std::path::Path,
+    home: &std::path::Path,
+    skills: &[Skill],
+    version: &str,
+) -> Vec<HostFile> {
+    use super::global::{Global, Plugin, Roles};
+    let place = |path: &str| Global::place(root, home, path);
+    let mut files = Vec::new();
+    if let Some(path) = global.instructions {
+        files.push(HostFile::Block {
+            path: place(path),
+            body: ctx.mandates.trim().to_owned(),
+        });
+    }
+    if let Some((file, shape)) = global.mcp {
+        let mcp = super::Mcp {
+            file: "",
+            shape: shape.unwrap_or(spec.mcp.shape),
+        };
+        if let Some(entry) = server_entry(
+            spec.binding,
+            mcp,
+            ctx.brand,
+            ctx.mcp_command,
+            ctx.mcp_args,
+            ctx.mcp_env_vars,
+        ) {
+            files.push(entry.with_path(place(file)));
+        }
+    }
+    for file in hooks(spec, ctx).into_iter().chain(subagents(spec, ctx)) {
+        if file.path().is_absolute() {
+            files.push(file);
+        } else if let Some(path) = global.map_path(root, home, file.path()) {
+            files.push(file.with_path(path));
+        }
+    }
+    if let Some((dir, format)) = global.roles {
+        for role in ctx.roles {
+            let body = role_body(role, true, false);
+            let (name, content) = match format {
+                Roles::Markdown | Roles::OpenCode => {
+                    let mut fields = format!(
+                        "name: {}\ndescription: {}\n",
+                        role.name,
+                        yaml_string(&role.description)
+                    );
+                    if format == Roles::OpenCode {
+                        fields.push_str("mode: subagent\n");
+                    }
+                    (
+                        format!("{}.md", role.name),
+                        format!("---\n{fields}---\n\n{body}"),
+                    )
+                }
+                Roles::CodexToml => {
+                    let mut table = toml_edit::DocumentMut::new();
+                    table["name"] = toml_edit::value(role.name.as_str());
+                    table["description"] = toml_edit::value(role.description.as_str());
+                    table["developer_instructions"] = toml_edit::value(body);
+                    (
+                        format!("{}.toml", role.name),
+                        format!("# Managed by {}.\n{table}", ctx.brand),
+                    )
+                }
+            };
+            files.push(HostFile::File {
+                path: place(dir).join(name),
+                content,
+                executable: false,
+            });
+        }
+    }
+    if let Some(dir) = global.skills {
+        for skill in skills {
+            files.push(HostFile::File {
+                path: place(dir).join(&skill.name).join("SKILL.md"),
+                content: format!(
+                    "---\nname: {}\ndescription: {}\n---\n\n{}\n",
+                    skill.name,
+                    yaml_string(&skill.description),
+                    skill.body.trim()
+                ),
+                executable: false,
+            });
+        }
+    }
+    if global.plugin == Some(Plugin::Claude) {
+        let description = format!(
+            "{} code graph, service mesh, docs, memory, tasks and Hub in every session",
+            ctx.brand
+        );
+        let pretty = |value: Value| {
+            let mut text = serde_json::to_string_pretty(&value).expect("JSON value");
+            text.push('\n');
+            text
+        };
+        files.push(HostFile::File {
+            path: root.join(".claude-plugin/marketplace.json"),
+            content: pretty(json!({
+                "name": ctx.brand,
+                "owner": {"name": ctx.brand},
+                "plugins": [{"name": ctx.brand, "source": format!("./{}", ctx.brand), "description": description}],
+            })),
+            executable: false,
+        });
+        files.push(HostFile::File {
+            path: root.join(ctx.brand).join(".claude-plugin/plugin.json"),
+            content: pretty(
+                json!({"name": ctx.brand, "version": version, "description": description}),
+            ),
+            executable: false,
+        });
+    }
+    files
+}

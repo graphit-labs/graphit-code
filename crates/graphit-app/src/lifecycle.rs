@@ -43,6 +43,9 @@ pub(crate) struct RemoveArguments {
     /// Withdraw only the integrations owned for this agent.
     #[arg(long)]
     agent: Option<NativeBinding>,
+    /// Remove the agent's global integration (`init --global`) instead of a project's.
+    #[arg(long, requires = "agent")]
+    pub global: bool,
 }
 
 pub(crate) struct Context<'a> {
@@ -70,6 +73,15 @@ impl Context<'_> {
         arguments: RemoveArguments,
         outcome: &mut Value,
     ) -> Result<(), Failure> {
+        if arguments.global {
+            outcome["failed_step"] = "global_integration".into();
+            let agent = arguments
+                .agent
+                .expect("clap requires --agent with --global");
+            let removed = graphit_app::global_install::remove(self.installation, agent)?;
+            outcome["global"] = json!(removed);
+            return Ok(());
+        }
         outcome["failed_step"] = "project_selection".into();
         let selected = self
             .installation
@@ -357,6 +369,16 @@ impl Context<'_> {
                     result?;
                 }
             }
+        }
+        // Agents installed globally lose what Graphit wrote into their configuration.
+        outcome["failed_step"] = "global_integrations".into();
+        outcome["global"] = json!([]);
+        for agent in graphit_app::global_install::installed(self.installation)? {
+            let removed = graphit_app::global_install::remove(self.installation, agent)?;
+            outcome["global"]
+                .as_array_mut()
+                .expect("global receipts")
+                .push(json!(removed));
         }
         let guard = if self.installation.root().try_exists()? {
             Some(

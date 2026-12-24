@@ -58,7 +58,7 @@
       <section id="top" class="hero">
         <div class="wrap hero-grid">
           <div class="hero-copy">
-            <p class="eyebrow"><span class="dot" aria-hidden="true"></span> v0.9.0 · open source · MIT</p>
+            <p class="eyebrow"><span class="dot" aria-hidden="true"></span> v0.10.0 · open source · MIT</p>
             <h1>Give your coding agents the whole project.</h1>
             <p class="lead">
               Graphit Code indexes your code and docs, keeps memory and work between sessions, and serves all of it
@@ -268,7 +268,10 @@
             <p>
               <code>graphit init --agent &lt;name&gt;</code> writes each agent's integration in its own format, inside
               the project only, so it can be committed and works on every clone. Run it once per agent: several
-              agents share a project, across machines too. Nothing goes to your home configuration.
+              agents share a project, across machines too. Want it everywhere instead?
+              <code>graphit init --global --agent &lt;name&gt;</code> installs it once in that agent's user
+              configuration (a plugin for Claude Code), kept current by <code>sync</code> and removed by
+              <code>graphit remove --global</code>.
             </p>
           </div>
           <ul class="chips" aria-label="Supported agents">
@@ -294,7 +297,8 @@
               <h3>Headless runs, ACP first</h3>
               <p>
                 Live search, Dream and role runs drive your default agent (OpenCode unless you pick
-                another). One driver speaks the Agent
+                another). On a shared server each person can bring their own API key or agent subscription
+                (Claude, ChatGPT, Copilot and more), and the server needs none. One driver speaks the Agent
                 Client Protocol to every agent that has it; native JSON drivers remain for Claude Code, Codex, Amp
                 and Pi. Models come from the agent itself.
               </p>
@@ -450,7 +454,7 @@ docker compose up -d graphit graphit-worker</code></pre>
             <p class="kicker">Install</p>
             <h2>Up and running in three commands.</h2>
             <p>
-              Release <a href="https://github.com/graphit-labs/graphit-code/releases">v0.9.0 on GitHub Releases</a>
+              Release <a href="https://github.com/graphit-labs/graphit-code/releases">v0.10.0 on GitHub Releases</a>
               has builds for Linux x86-64, macOS Apple Silicon and Windows x86-64. The installer verifies the checksum
               and installs <code>graphit</code>, <code>graphit-model-server</code> and their runtime together.
             </p>

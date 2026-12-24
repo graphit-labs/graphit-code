@@ -138,10 +138,23 @@ overrides), `.graphit/ast/queries/` ([AST profile](../reference/ast-profiles.md)
 `.cursor/`, `.agents/`, …) according to your team's policy.
 
 In the installation (`~/.graphit`, private): global config, accounts, models, the indexes and
-records of every project, installed Hub artifacts, daemon state. Do not commit or edit it by hand.
+records of every project, installed Hub artifacts, daemon state, and the Claude Code plugin of a
+[global install](agents-integration.md#global-install) (`agents/claude`). Do not commit or edit it
+by hand.
+
+In your user configuration, only after `graphit init --global --agent <name>`: that agent's
+Graphit blocks, entries and files (`~/.codex/`, `~/.config/opencode/`, …), which `sync` keeps
+current and `graphit remove --global --agent <name>` takes away.
+
+The agent's AI credentials are the ones in the environment of the process that runs it (the
+daemon's, for Live search, Dream and roles): `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`OPENAI_API_KEY`, the agent's own sign-in and so on. On a shared server, people signed in through
+a Broker can use [their own credential](remote-sharing.md#each-persons-ai-key) instead, and then
+the server needs none.
 
 `agent` is this machine's default agent: `init` and `sync` use it when `--agent` is omitted, and
 Graphit runs it headless for Live search, Dream and role runs, also when an agent calls those
 through MCP. It does not limit which agents a project integrates. With none configured it is
-OpenCode and the daemon starts anyway; the first `init` sets it globally to its agent, and
+OpenCode and the daemon starts anyway; the first `init` (also `init --global`) sets it globally
+to its agent, and
 `graphit config --global set agent <name>` changes it.

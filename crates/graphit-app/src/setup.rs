@@ -21,6 +21,12 @@ pub(crate) struct InitArguments {
     /// Agent binding. Uses the configured agent or defaults to OpenCode.
     #[arg(long)]
     pub agent: Option<NativeBinding>,
+    /// Install the agent's Graphit integration in your user configuration instead of a
+    /// project, so every session of that agent in any folder gets it (a plugin where the
+    /// agent's plugin system is the better route). `sync` keeps it current;
+    /// `remove --global --agent <name>` takes it away.
+    #[arg(long, conflicts_with_all = ["project_id", "name", "broker"])]
+    pub global: bool,
     /// Project root to initialize. A dot discovers the current project.
     #[arg(long, default_value = ".")]
     pub project_dir: PathBuf,

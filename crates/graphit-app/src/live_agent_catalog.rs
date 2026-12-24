@@ -120,7 +120,7 @@ pub(crate) async fn read(
     tasks: &TaskServer,
     source: Option<&crate::source_server::SourceServer>,
     principal: &Principal,
-    backend: &BrokerProjectAccess,
+    backend: &std::sync::Arc<BrokerProjectAccess>,
     original: &RequestContext<'_>,
 ) -> Result<Vec<u8>, Box<Response>> {
     let snapshot = tasks
@@ -262,8 +262,12 @@ pub(crate) async fn read(
     let agent = tasks
         .agent()
         .map_err(|error| failure(Failure::Physical(error)))?;
-    // Without the person's keys their models are unknown; the server's would mislead.
+    // Without the person's credentials their models are unknown; the server's would mislead.
+    // So would they when the agent cannot use the person's credentials.
     let (person, errors) = match tasks.person(principal, backend, original).await {
+        Ok(person) if person.refused(resources.policy.binding).is_some() => {
+            (None, vec![crate::ai_keys::Unusable::CODE.to_owned()])
+        }
         Ok(person) => (Some(person), Vec::new()),
         Err(error) => (None, vec![error.code().to_owned()]),
     };

@@ -236,14 +236,21 @@ impl AgentService {
             .try_acquire_owned()
             .map_err(|_| io::ErrorKind::WouldBlock.into())
     }
+    /// The launch of a run for nobody in particular (hooks); people's runs go through
+    /// [`AgentService::run`], which also owns their login files.
     pub fn launch(&self, run: Run<'_>) -> io::Result<Launch> {
+        debug_assert!(run.person.is_none());
+        self.prepare(run).map(|(launch, _)| launch)
+    }
+    fn prepare(&self, run: Run<'_>) -> io::Result<(Launch, Option<crate::ai_keys::RunFiles>)> {
         let mut environment = self.environment.clone();
+        let mut files = None;
         if let Some(person) = run.person {
-            person.apply(self.binding, &mut environment)?;
+            files = person.apply(self.binding, &mut environment)?;
         }
         environment.retain(|(key, _)| !run.environment.iter().any(|(k, _)| k == key));
         environment.extend(run.environment);
-        Ok(Launch {
+        let launch = Launch {
             binding: self.binding,
             program: self.program.clone(),
             cwd: run.cwd.to_owned(),
@@ -260,7 +267,8 @@ impl AgentService {
             agent: run.agent.map(str::to_owned),
             isolated: run.person.is_some(),
             limits: Self::limits(),
-        })
+        };
+        Ok((launch, files))
     }
     /// Run one prompt on the default agent; the daemon's stop cancels it.
     pub async fn run(
@@ -274,13 +282,22 @@ impl AgentService {
             io::ErrorKind::Interrupted => agent::Error::Cancelled,
             _ => agent::Error::Agent("the agent is busy with other runs".into()),
         })?;
-        let launch = self.launch(run).map_err(agent::Error::Spawn)?;
+        // Two runs with one copy of a login file would rotate each other's refresh token away.
+        let _files = match run.person {
+            Some(person) if person.uses_files(self.binding) => Some(person.files().await),
+            _ => None,
+        };
+        let (launch, files) = self.prepare(run).map_err(spawn)?;
         self.warn_unseparated(&launch);
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             () = self.stop.cancelled() => Err(agent::Error::Cancelled),
             result = agent::run(&launch, prompt, original, sink) => result,
+        };
+        if let Some(files) = files {
+            files.finish().await;
         }
+        result
     }
     /// Say once when this machine cannot separate people's runs.
     fn warn_unseparated(&self, launch: &Launch) {
@@ -312,10 +329,15 @@ impl AgentService {
         {
             return Ok(models.clone());
         }
+        let _files = match person {
+            Some(person) if person.uses_files(self.binding) => Some(person.files().await),
+            _ => None,
+        };
         let mut environment = self.environment.clone();
-        if let Some(person) = person {
-            person.apply(self.binding, &mut environment)?;
-        }
+        let files = match person {
+            Some(person) => person.apply(self.binding, &mut environment)?,
+            None => None,
+        };
         let original = SnapshotContext::new(
             std::time::Instant::now() + Duration::from_secs(30),
             self.stop.clone(),
@@ -329,7 +351,11 @@ impl AgentService {
             Self::limits(),
             &original,
         )
-        .await?;
+        .await;
+        if let Some(files) = files {
+            files.finish().await;
+        }
+        let models = models?;
         let mut lists = self.models.lock().map_err(|_| io::Error::other("lock"))?;
         if lists.len() >= MODEL_LISTS {
             lists.clear();
@@ -349,6 +375,14 @@ impl AgentService {
             .await
             .map_err(io::Error::other)?;
         Ok(())
+    }
+}
+
+/// A run that did not start; a person's credentials the agent cannot use say so as they are.
+fn spawn(error: io::Error) -> agent::Error {
+    match crate::ai_keys::unusable(&error) {
+        Some(message) => agent::Error::Agent(message),
+        None => agent::Error::Spawn(error),
     }
 }
 

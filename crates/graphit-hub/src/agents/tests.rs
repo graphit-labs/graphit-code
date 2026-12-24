@@ -141,3 +141,68 @@ fn driver_capability_names_the_agents_that_can_run_headless() {
     assert!(NativeBinding::with_driver().all(NativeBinding::has_driver));
     assert!(NativeBinding::with_driver().count() >= 15);
 }
+
+#[test]
+fn credentials_agents_take_are_known_and_replace_the_servers() {
+    for binding in NativeBinding::ALL {
+        let support = binding.spec().driver.keys;
+        let mut seen = HashSet::new();
+        for accepts in support.accepts {
+            let provider = AI_PROVIDERS
+                .iter()
+                .find(|provider| provider.id == accepts.provider)
+                .unwrap_or_else(|| panic!("{binding:?}: {}", accepts.provider));
+            assert!(seen.insert((accepts.provider, accepts.kind)), "{binding:?}");
+            assert!(
+                binding.has_driver(),
+                "{binding:?} takes credentials but cannot run"
+            );
+            match accepts.takes {
+                Takes::ProviderVariables => assert!(!provider.variables.is_empty()),
+                // The server's own value of the variable never reaches a person's run.
+                Takes::Variable(name) => assert!(server_credential(name), "{name}"),
+                Takes::File {
+                    directory, name, ..
+                } => {
+                    assert!(!directory.is_empty() && !name.contains('/'));
+                    assert_eq!(accepts.kind, CredentialKind::AuthFile);
+                }
+            }
+            assert_eq!(
+                support.takes(accepts.provider, accepts.kind),
+                Some(accepts.takes)
+            );
+        }
+        if let StoredLogin::Json(_) = support.login {
+            assert!(
+                support
+                    .accepts
+                    .iter()
+                    .all(|a| a.kind == CredentialKind::ApiKey)
+            );
+        }
+    }
+    for provider in AI_PROVIDERS {
+        assert!(
+            provider
+                .variables
+                .iter()
+                .all(|name| server_credential(name))
+        );
+    }
+    for kind in [
+        CredentialKind::ApiKey,
+        CredentialKind::SubscriptionToken,
+        CredentialKind::AuthFile,
+    ] {
+        assert_eq!(CredentialKind::parse(kind.as_str()), Some(kind));
+        assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+    }
+    assert_eq!(CredentialKind::parse("password"), None);
+    let claude = NativeBinding::Claude.spec().driver.keys;
+    assert_eq!(
+        claude.takes("anthropic", CredentialKind::SubscriptionToken),
+        Some(Takes::Variable("CLAUDE_CODE_OAUTH_TOKEN"))
+    );
+    assert!(server_credential("CLAUDE_CODE_OAUTH_TOKEN"));
+}
