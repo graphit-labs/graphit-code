@@ -170,9 +170,8 @@ pub fn admitted(installation: &InstallationPaths, arguments: &Arguments) -> bool
     !arguments.host.skip
         && arguments
             .host
-            .claim
-            .as_ref()
-            .is_none_or(|claim| dedupe::claim(&installation.root().join("hook-claims"), claim))
+            .claim()
+            .is_none_or(|claim| dedupe::claim(&installation.root().join("hook-claims"), &claim))
 }
 
 pub async fn call(

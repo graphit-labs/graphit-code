@@ -17,17 +17,35 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 pub struct HostInput {
     /// The detected host cannot deliver this event's output: run nothing.
     pub skip: bool,
-    /// Claimed before the context is fetched.
-    pub claim: Option<Claim>,
-    /// Session key for hosts that inject only changed content.
+    /// Claimed before the context is fetched, without its project.
+    claim: Option<Claim>,
+    /// Session key for hosts that inject only changed content, without its project.
     content: Option<String>,
+    /// The project the claims belong to: the resolved project root once it is known.
+    project: String,
 }
 impl HostInput {
+    /// The claim taken before the context is fetched, in its project.
+    pub fn claim(&self) -> Option<Claim> {
+        self.claim.as_ref().map(|claim| Claim {
+            key: format!("{}|{}", self.project, claim.key),
+            window: claim.window,
+        })
+    }
     /// The claim for content-deduplicated hosts, keyed by the encoded payload.
     pub fn content_claim(&self, payload: &str) -> Option<Claim> {
         let session = self.content.as_ref()?;
         let digest = hex::encode(Sha256::digest(payload.as_bytes()));
-        Some(Claim::new(Dedupe::Content, format!("{session}|{digest}")))
+        Some(Claim::new(
+            Dedupe::Content,
+            format!("{}|{session}|{digest}", self.project),
+        ))
+    }
+    /// Claims follow the resolved project root, which a project's hook and a global install's
+    /// hook of the same agent share, so they inject once between them, while a session that
+    /// moves to another project gets that project's context.
+    pub fn scope(&mut self, project: &Path) {
+        self.project = project.display().to_string();
     }
 }
 
@@ -176,8 +194,9 @@ pub(super) fn decode_with(
         ],
     );
     if let Some(session) = session {
-        // Keyed by the host session, not the folder: a project's hook and a global install's
-        // hook of the same agent (which sees the session's subfolder) inject once between them.
+        if let Some(project) = arguments.project_dir.as_deref() {
+            arguments.host.scope(project);
+        }
         let base = format!("{host}|{session}|{}", hook.native);
         arguments.host.claim = match hook.dedupe {
             Dedupe::Window => {
@@ -389,16 +408,16 @@ mod tests {
             &[],
         );
         assert_eq!(from_claude.engine, NativeBinding::Copilot);
-        assert!(from_claude.host.claim.is_some());
-        assert_eq!(from_claude.host.claim, native.host.claim);
+        assert!(from_claude.host.claim().is_some());
+        assert_eq!(from_claude.host.claim(), native.host.claim());
         let dir = tempfile::tempdir().unwrap();
         assert!(super::super::dedupe::claim(
             dir.path(),
-            native.host.claim.as_ref().unwrap()
+            native.host.claim().as_ref().unwrap()
         ));
         assert!(!super::super::dedupe::claim(
             dir.path(),
-            from_claude.host.claim.as_ref().unwrap()
+            from_claude.host.claim().as_ref().unwrap()
         ));
         // Cursor injects once per prompt (generation) from postToolUse.
         let tool = |generation: &str| json!({"workspace_roots":[root],"conversation_id":"c","generation_id":generation,"hook_event_name":"postToolUse"});
@@ -422,15 +441,15 @@ mod tests {
         );
         assert!(super::super::dedupe::claim(
             dir.path(),
-            first.host.claim.as_ref().unwrap()
+            first.host.claim().as_ref().unwrap()
         ));
         assert!(!super::super::dedupe::claim(
             dir.path(),
-            again.host.claim.as_ref().unwrap()
+            again.host.claim().as_ref().unwrap()
         ));
         assert!(super::super::dedupe::claim(
             dir.path(),
-            next.host.claim.as_ref().unwrap()
+            next.host.claim().as_ref().unwrap()
         ));
         // Antigravity keeps injected steps, so only changed content is injected again.
         let agy = decoded(
@@ -439,7 +458,7 @@ mod tests {
             json!({"workspacePaths":[root],"conversationId":"c"}),
             &[],
         );
-        assert!(agy.host.claim.is_none());
+        assert!(agy.host.claim().is_none());
         let same = agy.host.content_claim("{\"injectSteps\":[]}").unwrap();
         assert!(super::super::dedupe::claim(dir.path(), &same));
         assert!(!super::super::dedupe::claim(dir.path(), &same));

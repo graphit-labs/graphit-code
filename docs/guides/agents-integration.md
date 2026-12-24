@@ -52,9 +52,10 @@ No project is needed, and the agent becomes your default agent when none is set.
 - In a folder that is a Graphit project, the hooks inject that project's context, as a project
   integration would. Elsewhere they inject the coordinator mandates once per session and the
   tools answer with `project` or the projects `graphit_projects` lists.
-- A project integration of the same agent still works beside it: the context is injected once per
-  session between the two, and the agents that let a project MCP entry override a user one use
-  the project's.
+- A project integration of the same agent still works beside it: in that project the context is
+  injected once per session between the two, a session that moves to another project gets that
+  project's context, and the agents that let a project MCP entry override a user one use the
+  project's.
 - The skills are light: each one names the module and points at `graphit_module_skill`, which
   renders the full guide for the session's project.
 - `graphit sync`, `graphit init` and every daemon start (so every `self-update`) refresh what a

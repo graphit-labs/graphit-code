@@ -2973,8 +2973,8 @@ async fn run_session_hook(
         );
     }
     graphit_app::session_hook_entry::read_host_stdin(&mut arguments, original).await?;
-    if !graphit_app::session_hook_entry::admitted(installation, &arguments) {
-        // Another config already injected this context, or the host drops this event.
+    if arguments.host.skip {
+        // The host cannot deliver this event's output.
         return Ok(ExitCode::SUCCESS);
     }
     let project = match ProjectPaths::discover(
@@ -2988,18 +2988,30 @@ async fn run_session_hook(
             None => Err(io::ErrorKind::NotFound.into()),
         }
     }) {
-        Ok(project) => project,
-        Err(error) if global && error.kind() == io::ErrorKind::NotFound => {
-            graphit_app::session_hook_entry::outside_project(
-                installation,
-                &arguments,
-                policy,
-                original,
-                &mut io::stdout().lock(),
-            )?;
-            return Ok(ExitCode::SUCCESS);
-        }
+        Ok(project) => Some(project),
+        Err(error) if global && error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
+    };
+    // Claims follow the project root, whichever config's hook runs in it; outside a project
+    // the mandates go once per session, whatever folder it is in.
+    arguments.host.scope(
+        project
+            .as_ref()
+            .map_or(std::path::Path::new(""), |project| project.root()),
+    );
+    if !graphit_app::session_hook_entry::admitted(installation, &arguments) {
+        // Another config already injected this context, or the host drops this event.
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(project) = project else {
+        graphit_app::session_hook_entry::outside_project(
+            installation,
+            &arguments,
+            policy,
+            original,
+            &mut io::stdout().lock(),
+        )?;
+        return Ok(ExitCode::SUCCESS);
     };
     arguments.project_dir = Some(project.root().to_owned());
     // Hook files carry no version: a role hook takes the one its run pinned, other hooks
