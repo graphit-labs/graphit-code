@@ -5,6 +5,7 @@ import { BookOpenText, Boxes, Eye, Library, MoreHorizontal, RefreshCw, Trash2, U
 import { agentOf, isContext, useHubActions, useInstalledFile, useInstalledFiles, useInstalledLibraries, useProjectScope, type ContextRef, type Scope, type UpdateAll } from '@/api/hub'
 import type { InstalledFile, InstalledLibrary } from '@/api/schemas'
 import { SectionTitle } from '@/components/page'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -75,7 +76,9 @@ function Files({ scope }: { scope: Scope | undefined }) {
   if (!scope) {
     return (
       <Card>
-        <EmptyState compact icon={<Boxes />} title={t('hub.installed.noProject')} />
+        <ProjectGate compact>
+          <EmptyState compact icon={<Boxes />} title={t('hub.installed.noProject')} />
+        </ProjectGate>
       </Card>
     )
   }

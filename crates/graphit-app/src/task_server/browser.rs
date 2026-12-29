@@ -268,8 +268,12 @@ impl IntoResponse for ReadFailure {
                     BrokerProjectError::Authentication(_) => {
                         (StatusCode::UNAUTHORIZED, "invalid_web_identity")
                     }
-                    BrokerProjectError::Denied | BrokerProjectError::Authority(_) => {
+                    BrokerProjectError::Denied
+                    | BrokerProjectError::Authority(AuthError::Denied) => {
                         (StatusCode::FORBIDDEN, "project_access_denied")
+                    }
+                    BrokerProjectError::Authority(error) => {
+                        crate::reference_explorer::Failure::auth_response(&error)
                     }
                     BrokerProjectError::Network(_) => {
                         (StatusCode::BAD_GATEWAY, "project_network_failure")
@@ -537,7 +541,8 @@ impl TaskServer {
             if snapshot.projects.len() > self.0.policy.content.max_collection_entries {
                 return Err(failure("response_limit"));
             }
-            // Only the projects the Broker grants are listed; a denied one is left out.
+            // Only the projects the Broker grants are listed; a denied one is left out without a
+            // trace, so a server with no projects and one that grants none answer the same.
             let mut contexts = Vec::with_capacity(snapshot.projects.len());
             let mut granted = Vec::with_capacity(snapshot.projects.len());
             for (index, selected) in snapshot.projects.iter().enumerate() {
@@ -549,7 +554,8 @@ impl TaskServer {
                     Ok(BrowserReadOutput::Json(value)) => value,
                     Ok(_) => return Err(failure("response_encoding_failed")),
                     Err(ReadFailure(Kind::Project(
-                        BrokerProjectError::Denied | BrokerProjectError::Authority(_),
+                        BrokerProjectError::Denied
+                        | BrokerProjectError::Authority(AuthError::Denied),
                     ))) => continue,
                     Err(error) => return Err(error),
                 };
@@ -560,8 +566,7 @@ impl TaskServer {
                 .current
                 .and_then(|current| granted.iter().position(|index| *index == current))
                 .or((!granted.is_empty()).then_some(0))
-                .map(|position| contexts[position].clone())
-                .ok_or(ReadFailure(Kind::Project(BrokerProjectError::Denied)))?;
+                .map(|position| contexts[position].clone());
             let projects = crate::live_project_selections::project_names(
                 granted.iter().map(|index| &snapshot.projects[*index]),
                 original.snapshot(),

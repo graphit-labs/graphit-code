@@ -8,6 +8,7 @@ import type { RefineIntent } from '@/api/schemas'
 import { Actor } from '@/components/domain'
 import { Markdown } from '@/components/markdown'
 import { BackLink } from '@/components/page'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -50,7 +51,9 @@ export function AnswerView({ scope, id }: { scope: AnswerScope; id: string }) {
     return (
       <div className="mx-auto w-full max-w-6xl px-4 pb-10 pt-3 sm:px-6">
         {header}
-        <SkeletonList rows={8} label={t('common.loading')} />
+        <ProjectGate when={scope === 'project'}>
+          <SkeletonList rows={8} label={t('common.loading')} />
+        </ProjectGate>
       </div>
     )
   }

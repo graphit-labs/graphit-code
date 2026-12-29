@@ -12,6 +12,7 @@ type ProjectState = {
   project: Project | undefined
   projects: Project[]
   loading: boolean
+  fetching: boolean
   error: Error | null
   retry: () => void
   setProject: (id: string) => void
@@ -37,12 +38,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     () => ({
       project,
       projects,
-      loading: caps.isPending || query.isPending,
+      // Without capabilities the list is never asked for: that is their error, not loading.
+      loading: caps.isPending || (!caps.isError && query.isPending),
+      fetching: caps.isFetching || query.isFetching,
       error: caps.error ?? query.error,
       retry: () => void (caps.isError ? caps.refetch() : refetch()),
       setProject,
     }),
-    [project, projects, caps, query.isPending, query.error, refetch, setProject],
+    [project, projects, caps, query.isPending, query.isFetching, query.error, refetch, setProject],
   )
   return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>
 }

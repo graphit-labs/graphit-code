@@ -8,6 +8,7 @@ import type { Memory, MemoryRevision } from '@/api/schemas'
 import { Actor } from '@/components/domain'
 import { Markdown } from '@/components/markdown'
 import { SectionTitle } from '@/components/page'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -27,7 +28,13 @@ export function MemoryDetail({ scope, id }: { scope: MemoryScope; id: string }) 
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
-  if (memory.isPending) return <SkeletonList rows={6} label={t('common.loading')} />
+  if (memory.isPending) {
+    return (
+      <ProjectGate when={scope === 'project'}>
+        <SkeletonList rows={6} label={t('common.loading')} />
+      </ProjectGate>
+    )
+  }
   if (memory.isError && !(memory.error instanceof ApiError && memory.error.status === 404)) {
     return <ErrorState message={errorMessage(memory.error, t)} onRetry={() => void memory.refetch()} retrying={memory.isFetching} />
   }

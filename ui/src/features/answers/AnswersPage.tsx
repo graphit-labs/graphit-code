@@ -7,6 +7,7 @@ import { useProject } from '@/app/project'
 import { Actor } from '@/components/domain'
 import { InlineMarkdown } from '@/components/markdown'
 import { Page, PageHeader } from '@/components/page'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { RelativeTime } from '@/components/ui/relative-time'
@@ -74,9 +75,11 @@ function AnswerList() {
         ) : list.isError ? (
           <ErrorState message={errorMessage(list.error, t)} onRetry={() => void list.refetch()} retrying={list.isFetching} />
         ) : items.length === 0 ? (
-          <EmptyState icon={<MessageSquareText />} title={deferred ? t('answers.empty.filtered') : t(`answers.empty.${scope}.title`)}>
-            {deferred ? null : t(`answers.empty.${scope}.body`)}
-          </EmptyState>
+          <ProjectGate when={scope === 'project'}>
+            <EmptyState icon={<MessageSquareText />} title={deferred ? t('answers.empty.filtered') : t(`answers.empty.${scope}.title`)}>
+              {deferred ? null : t(`answers.empty.${scope}.body`)}
+            </EmptyState>
+          </ProjectGate>
         ) : (
           <ul className="divide-y rounded-lg border bg-surface" aria-label={t('answers.listLabel')}>
             {items.map((item) => (

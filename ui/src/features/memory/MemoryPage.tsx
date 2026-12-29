@@ -6,6 +6,8 @@ import { useFeature, useMemories, type MemoryFilter, type MemoryScope } from '@/
 import { memoryClass, type MemoryClass } from '@/api/schemas'
 import { InlineMarkdown } from '@/components/markdown'
 import { BackLink } from '@/components/page'
+import { useProject } from '@/app/project'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { RelativeTime } from '@/components/ui/relative-time'
@@ -71,6 +73,7 @@ function MemoryList({ scope, selected, className }: { scope: MemoryScope; select
   const [text, setText] = useState(params.get('q') ?? '')
   const [creating, setCreating] = useState(false)
   const writable = useFeature('memory_write')
+  const project = useProject()
   const deferred = useDeferredValue(text.trim())
   const marker = (params.get('marker') as Marker | null) ?? 'all'
   const classification = (params.get('class') as MemoryClass | null) ?? undefined
@@ -104,7 +107,7 @@ function MemoryList({ scope, selected, className }: { scope: MemoryScope; select
           <h1 id="memory-title" className="text-xl font-semibold tracking-tight">
             {t('memory.title')}
           </h1>
-          {writable && (
+          {writable && (scope === 'user' || project) && (
             <Button size="sm" onClick={() => setCreating(true)}>
               <Plus />
               {t('memory.new')}
@@ -155,7 +158,9 @@ function MemoryList({ scope, selected, className }: { scope: MemoryScope; select
 
       <div className="relative min-h-0 flex-1 overflow-y-auto scrollbar-thin" aria-busy={list.isFetching}>
         {list.isPending ? (
-          <SkeletonList rows={6} label={t('common.loading')} className="p-4" />
+          <ProjectGate when={scope === 'project'} compact>
+            <SkeletonList rows={6} label={t('common.loading')} className="p-4" />
+          </ProjectGate>
         ) : list.isError ? (
           <ErrorState className="m-4" message={errorMessage(list.error, t)} onRetry={() => void list.refetch()} retrying={list.isFetching} />
         ) : items.length === 0 ? (

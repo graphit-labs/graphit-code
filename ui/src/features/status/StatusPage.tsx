@@ -5,6 +5,7 @@ import { useDaemonStatus, useDreamStatus, useFeature, useIndexStatus, useRunInde
 import type { EmbeddingStatus, IndexStatus, ModelDownload, ModelSlot, Project } from '@/api/schemas'
 import { useProjectState } from '@/app/project'
 import { Page, PageHeader } from '@/components/page'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Badge, StatusDot } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
@@ -122,7 +123,9 @@ function IndexCard() {
   return (
     <Panel id="status-index" icon={<Database />} title={t('health.index.title')}>
       {local.length === 0 ? (
-        <p className="text-sm text-fg-muted">{t('health.index.none')}</p>
+        <ProjectGate compact>
+          <p className="text-sm text-fg-muted">{t('health.index.none')}</p>
+        </ProjectGate>
       ) : (
         <ul className="grid grid-cols-[minmax(0,1fr)] gap-4">
           {[...local].sort((a, b) => Number(b.id === current?.id) - Number(a.id === current?.id)).map((project) => (
@@ -351,7 +354,9 @@ function DreamCard() {
   return (
     <Panel id="status-dream" icon={<Moon />} title={t('health.dream.title')}>
       {dream.isPending ? (
-        <SkeletonList rows={2} label={t('common.loading')} />
+        <ProjectGate compact>
+          <SkeletonList rows={2} label={t('common.loading')} />
+        </ProjectGate>
       ) : dream.isError ? (
         <ErrorState compact message={errorMessage(dream.error, t)} onRetry={() => void dream.refetch()} retrying={dream.isFetching} />
       ) : (

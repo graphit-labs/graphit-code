@@ -90,8 +90,17 @@ nothing is counted or sent.
 ## Web UI with Broker sign-in
 
 With a Broker configured, the web UI signs people in through that Broker, and the Broker's
-project-access route decides which projects each person sees. For a server others reach, set the
-public HTTPS address:
+project-access route decides which projects each person sees.
+
+The UI lists only the projects **registered on the server itself** (`graphit projects list` there),
+and of those the ones the person may read. A project that exists only at the Broker, or on someone
+else's machine, is not listed: run `graphit init` in a checkout of it on the server. With nothing to
+list, because the server has no projects or none is granted, the UI says "No project available"
+and does not tell which of the two it is; pages that need no project, such as personal memory, keep
+working. Web MCP clients get the same list from `graphit_projects`, empty in that case. A Broker
+that cannot be reached is an error with a retry instead.
+
+For a server others reach, set the public HTTPS address:
 
 ```bash
 graphit config --global set task.browser '{"public_origin":"https://graphit.example.com"}'
@@ -202,7 +211,8 @@ docker exec -w /workspace/payments graphit graphit --non-interactive init
 
 The Broker must accept `https://broker.example.com/v1` (web UI sign-in) and the MCP URL in
 `oidc.accepted_resources`, with `oidc.dynamic_registration: true`, and people need grants for
-the projects (the console's **Access**). With Broker storage, their Task and Memory records
+the projects (the console's **Access**). Until step 3 registers a project, the web UI shows "No
+project available". With Broker storage, their Task and Memory records
 live in the Broker's bucket under `v1/projects/<id>/corpora/`.
 
 - **TLS**: publish the ports on loopback and put a reverse proxy with a certificate in front

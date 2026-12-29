@@ -772,6 +772,14 @@ pub(crate) fn reopen_browser(server: &TaskServer) -> TaskServer {
     )
     .unwrap()
 }
+/// The server as it is with no project registered.
+pub(crate) fn retire_projects(server: &TaskServer) {
+    server
+        .0
+        .live_projects
+        .replace(Arc::new(Vec::new()), 0)
+        .unwrap();
+}
 pub(crate) fn browser_selection(server: &TaskServer) -> Value {
     let snapshot = server
         .record_snapshot()

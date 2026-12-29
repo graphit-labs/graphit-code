@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react'
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router'
 import { AppShell } from '@/components/shell/AppShell'
 import { NotFound, RouteError } from '@/features/RouteError'
@@ -12,7 +13,12 @@ import { StatusPage } from '@/features/status/StatusPage'
 import { LivePage } from '@/features/live/LivePage'
 import { AnswersPage } from '@/features/answers/AnswersPage'
 import { SearchPage } from '@/features/search/SearchPage'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { CapabilityGate } from './CapabilityGate'
+import type { NavArea } from './nav'
+
+/** Areas that show nothing without a project. */
+const gated = (page: NavArea['id'], element: ReactElement) => <ProjectGate page={page}>{element}</ProjectGate>
 
 // The daemon serves the page for exactly these paths (crates/graphit-app/src/foreground_ui.rs).
 export const routes: RouteObject[] = [
@@ -21,12 +27,12 @@ export const routes: RouteObject[] = [
     errorElement: <RouteError />,
     children: [
       { index: true, element: <Navigate to="/now" replace /> },
-      { path: 'now', element: <NowPage /> },
-      { path: 'work', element: <WorkPage /> },
-      { path: 'work/sessions/:sessionId', element: <WorkPage /> },
-      { path: 'work/tasks/:taskId', element: <WorkPage /> },
-      { path: 'code', element: <CodePage /> },
-      { path: 'code/symbol/:entityKey', element: <CodePage /> },
+      { path: 'now', element: gated('now', <NowPage />) },
+      { path: 'work', element: gated('work', <WorkPage />) },
+      { path: 'work/sessions/:sessionId', element: gated('work', <WorkPage />) },
+      { path: 'work/tasks/:taskId', element: gated('work', <WorkPage />) },
+      { path: 'code', element: gated('code', <CodePage />) },
+      { path: 'code/symbol/:entityKey', element: gated('code', <CodePage />) },
       { path: 'mesh', element: <MeshPage /> },
       { path: 'memory', element: <MemoryPage /> },
       { path: 'memory/:scope/:memoryId', element: <MemoryPage /> },
@@ -38,9 +44,9 @@ export const routes: RouteObject[] = [
           </CapabilityGate>
         ),
       })),
-      { path: 'search', element: <SearchPage /> },
-      { path: 'docs', element: <DocsPage /> },
-      { path: 'docs/:slug', element: <DocsPage /> },
+      { path: 'search', element: gated('search', <SearchPage />) },
+      { path: 'docs', element: gated('docs', <DocsPage />) },
+      { path: 'docs/:slug', element: gated('docs', <DocsPage />) },
       ...['hub', 'hub/:section'].map((path) => ({
         path,
         element: (

@@ -22,6 +22,7 @@ import {
 } from '@/api/hub'
 import { useProject } from '@/app/project'
 import { SectionTitle } from '@/components/page'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -49,9 +50,11 @@ export function Share() {
   if (!scope) {
     return (
       <Card>
-        <EmptyState icon={<Send />} title={t('hub.share.noProject.title')}>
-          {t('hub.share.noProject.body')}
-        </EmptyState>
+        <ProjectGate>
+          <EmptyState icon={<Send />} title={t('hub.share.noProject.title')}>
+            {t('hub.share.noProject.body')}
+          </EmptyState>
+        </ProjectGate>
       </Card>
     )
   }

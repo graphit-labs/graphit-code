@@ -3,7 +3,9 @@ import { useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { Bot, Network, Plus } from 'lucide-react'
 import { EDGE_STATUSES, isEmptyMeshFile, MESH_KINDS, OUTAGE_DEPTH, useMeshFile, useMeshGraph, useMeshImpact, useMeshOutage, type EdgeStatus, type MeshKind, type MeshVersionMode, type MeshWriteSelection } from '@/api/mesh'
-import { useProject } from '@/app/project'
+import { useCapabilities } from '@/api/queries'
+import { useProjectState } from '@/app/project'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Page, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -39,7 +41,10 @@ function list<T extends string>(value: string | null, allowed: readonly T[]): T[
 export function MeshPage() {
   const { t } = useTranslation()
   const [params, setParams] = useSearchParams()
-  const project = useProject()
+  const { project, loading } = useProjectState()
+  // The local mesh is resolved over this machine's projects; a Broker's needs none of them.
+  const local = useCapabilities().data?.mode === 'local'
+  const unlisted = local && !project && !loading
   const mode: MeshVersionMode = params.get('mode') === 'all' ? 'all' : 'default'
   const kinds = list<MeshKind>(params.get('kinds'), MESH_KINDS)
   const statuses = list<EdgeStatus>(params.get('statuses'), EDGE_STATUSES)
@@ -148,7 +153,9 @@ export function MeshPage() {
       />
 
       {at && <PastBanner at={at} onLatest={() => setAt(null)} />}
-      {graph.isError && !graph.data ? (
+      {unlisted ? (
+        <ProjectGate>{null}</ProjectGate>
+      ) : graph.isError && !graph.data ? (
         <ErrorState message={errorMessage(graph.error, t)} onRetry={() => void graph.refetch()} retrying={graph.isFetching} />
       ) : (
         <>

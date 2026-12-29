@@ -143,6 +143,13 @@
     "none": "Nenhum projeto encontrado.",
     "noCheckout": "Sem cópia local nesta máquina",
     "loadFailed": "Os projetos não carregaram. Tentar de novo",
+    "loadFailedTitle": "Os projetos não carregaram",
+    "empty": {
+      "title": "Nenhum projeto disponível",
+      "check": "Verificar de novo",
+      "broker": "O Graphit mostra só os projetos registrados neste servidor que sua conta pode ler. Peça acesso ao administrador do Broker, ou peça a quem cuida deste servidor para registrar o projeto com graphit init.",
+      "local": "O Graphit mostra só os projetos registrados nesta máquina. Rode graphit init na pasta de um projeto para registrá-lo."
+    },
     "index": {
       "ready": "Pronto",
       "indexing": "Indexando",
@@ -268,6 +275,7 @@
       "error": "Erros",
       "no_model": "Sem modelo",
       "no_agent": "Sem agente",
+      "no_projects": "Sem projetos",
       "large": "Malha grande"
     }
   },

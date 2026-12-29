@@ -6,6 +6,7 @@ import { Bot, Loader2, MessagesSquare, Search } from 'lucide-react'
 import { useCapabilities, useLiveActions, useLiveAgents, useLiveCatalog, type LiveCreate } from '@/api/queries'
 import type { LiveSelection } from '@/api/schemas'
 import { useProjectState } from '@/app/project'
+import { ProjectGate } from '@/components/shell/ProjectGate'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Field } from '@/components/ui/label'
@@ -77,6 +78,7 @@ function LocalForm() {
     )
   }
   if (!agent.available) return <AgentUnavailable agent={agent} />
+  if (!project) return <ProjectGate><SkeletonList rows={4} label={t('common.loading')} /></ProjectGate>
   const chosenModel = pickModel(agent.models, model, storage(MODEL_KEY))
   const toggle = (key: string, on: boolean) => setPicked(on ? [...picked, key] : picked.filter((k) => k !== key))
   const ready = picked.length > 0 && question.trim().length > 0
@@ -200,9 +202,11 @@ function BrokerForm() {
   const project = catalog.data.projects[0]
   if (!binding || agents.length === 0 || !project) {
     return (
-      <EmptyState icon={<MessagesSquare />} title={t('live.noAgent.title')}>
-        {t('live.noAgent.broker')}
-      </EmptyState>
+      <ProjectGate>
+        <EmptyState icon={<MessagesSquare />} title={t('live.noAgent.title')}>
+          {t('live.noAgent.broker')}
+        </EmptyState>
+      </ProjectGate>
     )
   }
   const picked = chosen ?? sources.filter((s) => wanted && s.ref.source !== 'local' && sameRelease(s.ref, wanted)).map((s) => s.id)

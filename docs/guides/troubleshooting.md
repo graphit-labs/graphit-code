@@ -80,6 +80,8 @@ are used.
 |---|---|
 | "Invalid sign-in form" | The login expired or the daemon restarted. Start again from `graphit ui`. |
 | A project is denied | Your Broker account lacks access to it; ask the Broker admin. |
+| The web UI says "No project available" | The UI lists only the projects registered on the server it runs on, and with a Broker only those your account can read. On that server run `graphit projects list`; register a missing one with `graphit init` in its checkout. If it is listed there, ask the Broker admin for access. The page never says whether projects were hidden from you. |
+| The web UI says "Projects didn't load" | The list itself failed: the Broker is unreachable or answered with an error. Check the server's connection to the Broker (`graphit provider show`) and retry. |
 | Permission change not visible | Tokens are valid until they expire; wait or sign in again. |
 | S3 errors | Check the provider (`graphit provider show`), credentials and bucket access. |
 

@@ -8,6 +8,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { IndexBadge } from './IndexBadge'
+import { NoProject } from './ProjectGate'
 
 /** The single project context control in the header. */
 export function ProjectSwitcher({ compact = false }: { compact?: boolean }) {
@@ -16,11 +17,25 @@ export function ProjectSwitcher({ compact = false }: { compact?: boolean }) {
   const [open, setOpen] = useState(false)
 
   if (loading) return <Skeleton className="h-8 w-40" />
-  if (error || !project) {
+  if (error) {
     return (
       <button type="button" onClick={retry} className="rounded-md px-2 py-1 text-sm text-danger hover:bg-danger-soft">
         {t('project.loadFailed')}
       </button>
+    )
+  }
+
+  if (!project) {
+    return (
+      <Popover>
+        <PopoverTrigger className="flex h-8 min-w-0 items-center gap-2 rounded-md px-2 text-sm text-fg-muted hover:bg-surface-2 aria-expanded:bg-surface-2 pointer-coarse:h-11">
+          <FolderGit2 aria-hidden className="size-4 shrink-0" />
+          <span className="truncate">{t('project.empty.title')}</span>
+        </PopoverTrigger>
+        <PopoverContent className="w-[22rem] p-0" align="start">
+          <NoProject compact />
+        </PopoverContent>
+      </Popover>
     )
   }
 

@@ -196,11 +196,10 @@ async fn a_broker_mcp_caller_reads_and_writes_granted_projects_only() {
         .expect("granted task read");
     assert!(found.to_string().contains("Web MCP task"), "{found}");
 
-    // The Broker denies the project: reads and writes are refused.
+    // The Broker denies the project: it is left out of the list, and reads and writes of it are
+    // refused.
     f.issuer.denied_projects.lock().unwrap().push(project_id);
     for (tool, args) in [
-        // Denied projects are left out of the list; with none granted it is refused.
-        ("projects", json!({})),
         ("memory_search", json!({})),
         ("memory_get", json!({"id":saved["id"]})),
         (
@@ -211,6 +210,10 @@ async fn a_broker_mcp_caller_reads_and_writes_granted_projects_only() {
         let refused = call(server, &principal, &backend, tool, args).await;
         assert!(refused.is_err(), "{tool}: {refused:?}");
     }
+    let listed = call(server, &principal, &backend, "projects", json!({}))
+        .await
+        .expect("an empty project list");
+    assert_eq!(listed, json!({"contexts":[],"current":null,"projects":[]}));
     // An unknown project and a tool outside the Broker set are refused too.
     assert!(
         call(

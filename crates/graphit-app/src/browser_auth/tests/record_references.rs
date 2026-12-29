@@ -426,7 +426,7 @@ use crate::task_server::browser::user_memory_fixture as user_native;
 use crate::task_server::browser::{memory_fixture, records_fixture as native};
 use crate::task_server::tests::{
     browser_selection, browser_workspace_fixture, knowledge_workspace_fixture, reopen_browser,
-    seed_browser,
+    retire_projects, seed_browser,
 };
 use graphit_auth::Permission;
 use graphit_auth::broker::BrokerPolicy;
@@ -492,14 +492,10 @@ async fn record_references_own_module_discovery_excludes_denied_projects_and_pre
         );
     }
     let denied = post(&f, &cookie, "/api/tasks/contexts", json!({})).await;
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert!(
-        denied
-            .json::<Value>()
-            .await
-            .unwrap()
-            .get("projects")
-            .is_none()
+    assert_eq!(denied.status(), StatusCode::OK);
+    assert_eq!(
+        denied.json::<Value>().await.unwrap(),
+        json!({"contexts":[],"current":null,"projects":[]})
     );
     f.issuer
         .denied_projects
@@ -542,6 +538,63 @@ async fn record_references_own_module_discovery_excludes_denied_projects_and_pre
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), before);
+    f.finish_tasks().await;
+}
+
+#[tokio::test]
+async fn task_contexts_of_an_empty_server_are_an_empty_list_without_asking_the_broker() {
+    let (_temp, tasks, raw) = browser_workspace_fixture(None, Duration::from_secs(30));
+    let f = Fixture::with_tasks(policy(), Some((tasks.clone(), raw))).await;
+    let cookie = f.login().await;
+    retire_projects(&tasks);
+    let before = f.issuer.project_calls.load(Ordering::SeqCst);
+    let response = post(&f, &cookie, "/api/tasks/contexts", json!({"selection":{}})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"contexts":[],"current":null,"projects":[]})
+    );
+    assert_eq!(f.issuer.project_calls.load(Ordering::SeqCst), before);
+    assert_eq!(
+        post(&f, "", "/api/tasks/contexts", json!({"selection":{}}))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    f.finish_tasks().await;
+}
+
+#[tokio::test]
+async fn task_contexts_hide_denied_projects_and_keep_broker_failures_as_errors() {
+    let (_temp, tasks, raw) = browser_workspace_fixture(None, Duration::from_secs(30));
+    let f = Fixture::with_tasks(policy(), Some((tasks, raw))).await;
+    let cookie = f.login().await;
+    let contexts = || post(&f, &cookie, "/api/tasks/contexts", json!({"selection":{}}));
+
+    // Every project denied: the very answer of an empty server, with no name and no count.
+    f.issuer.project_grant.store(false, Ordering::Release);
+    let denied = contexts().await;
+    assert_eq!(denied.status(), StatusCode::OK);
+    assert_eq!(
+        denied.text().await.unwrap(),
+        r#"{"contexts":[],"current":null,"projects":[]}"#
+    );
+    f.issuer.project_grant.store(true, Ordering::Release);
+
+    for (failure, code) in [
+        (
+            ProjectFailure::Status(StatusCode::INTERNAL_SERVER_ERROR),
+            "project_backend_failure",
+        ),
+        (ProjectFailure::Disconnect, "project_network_failure"),
+    ] {
+        *f.issuer.project_failure.lock().unwrap() = Some(failure);
+        let failed = contexts().await;
+        assert_eq!(failed.status(), StatusCode::BAD_GATEWAY, "{code}");
+        assert_eq!(failed.json::<Value>().await.unwrap()["error"]["code"], code);
+    }
+    *f.issuer.project_failure.lock().unwrap() = None;
+    assert_eq!(contexts().await.status(), StatusCode::OK);
     f.finish_tasks().await;
 }
 

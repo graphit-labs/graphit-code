@@ -392,7 +392,7 @@ impl Failure {
             _ => (S::BAD_REQUEST, "invalid_import_selection"),
         }
     }
-    fn auth_response(e: &AuthError) -> (axum::http::StatusCode, &'static str) {
+    pub(crate) fn auth_response(e: &AuthError) -> (axum::http::StatusCode, &'static str) {
         use axum::http::StatusCode as S;
         match e {
             AuthError::Request => (S::REQUEST_TIMEOUT, "request_cancelled_or_expired"),

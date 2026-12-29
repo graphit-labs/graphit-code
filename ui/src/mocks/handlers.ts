@@ -164,7 +164,7 @@ export const handlers = [
   http.get('/api/projects', async ({ request }) => {
     await latency()
     const query = new URL(request.url).searchParams.get('query')?.toLowerCase()
-    const items = projects.filter((p) => !query || p.name.toLowerCase().includes(query))
+    const items = mockScenario() === 'no_projects' ? [] : projects.filter((p) => !query || p.name.toLowerCase().includes(query))
     return HttpResponse.json({ items })
   }),
 
@@ -176,13 +176,14 @@ export const handlers = [
   ...['/api/tasks/contexts'].map((path) =>
     http.post(
       path,
-      data(() =>
-        HttpResponse.json({
+      data(() => {
+        if (mockScenario() === 'no_projects') return HttpResponse.json({ contexts: [], current: null, projects: [] })
+        return HttpResponse.json({
           current: projectSelection(PROJECT.code),
           contexts: projects.filter((p) => p.dir).map((p) => projectSelection(p.id)),
           projects: projects.map((p) => ({ project_id: p.id, name: p.name })),
-        }),
-      ),
+        })
+      }),
     ),
   ),
 

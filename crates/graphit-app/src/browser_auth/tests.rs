@@ -61,6 +61,8 @@ struct Issuer {
     denied_modules: StdMutex<Vec<String>>,
     denied_projects: StdMutex<Vec<Value>>,
     project_calls: AtomicUsize,
+    /// How the project route breaks, when it does.
+    project_failure: StdMutex<Option<ProjectFailure>>,
     project_denials: StdMutex<Vec<Value>>,
     keys_calls: AtomicUsize,
     hold_project: AtomicBool,
@@ -218,6 +220,7 @@ impl Fixture {
             denied_modules: StdMutex::new(Vec::new()),
             denied_projects: StdMutex::new(Vec::new()),
             project_calls: AtomicUsize::new(0),
+            project_failure: StdMutex::new(None),
             project_denials: StdMutex::new(Vec::new()),
             keys_calls: AtomicUsize::new(0),
             hold_project: AtomicBool::new(false),
@@ -566,12 +569,24 @@ async fn keys(FixtureState(s): FixtureState<Arc<Issuer>>) -> Json<Value> {
     ];
     Json(json!({"keys":keys}))
 }
+#[derive(Clone, Copy)]
+enum ProjectFailure {
+    Status(StatusCode),
+    Disconnect,
+}
 async fn project_access(
     FixtureState(s): FixtureState<Arc<Issuer>>,
     headers: HeaderMap,
     Json(value): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     s.project_calls.fetch_add(1, Ordering::SeqCst);
+    let failure = *s.project_failure.lock().unwrap();
+    match failure {
+        Some(ProjectFailure::Status(status)) => return (status, Json(json!({}))),
+        // Unwinding drops the connection before any response.
+        Some(ProjectFailure::Disconnect) => std::panic::resume_unwind(Box::new("disconnect")),
+        None => {}
+    }
     let bearer = headers[header::AUTHORIZATION]
         .to_str()
         .unwrap()

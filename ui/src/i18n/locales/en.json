@@ -143,6 +143,13 @@
     "none": "No project matches.",
     "noCheckout": "No checkout on this machine",
     "loadFailed": "Projects didn't load. Retry",
+    "loadFailedTitle": "Projects didn't load",
+    "empty": {
+      "title": "No project available",
+      "check": "Check again",
+      "broker": "Graphit shows only the projects registered on this server that your account can read. Ask your Broker administrator for access, or ask whoever runs this server to register the project with graphit init.",
+      "local": "Graphit shows only the projects registered on this machine. Run graphit init in a project's folder to register it."
+    },
     "index": {
       "ready": "Ready",
       "indexing": "Indexing",
@@ -268,6 +275,7 @@
       "error": "Errors",
       "no_model": "No model",
       "no_agent": "No agent",
+      "no_projects": "No projects",
       "large": "Large mesh"
     }
   },
