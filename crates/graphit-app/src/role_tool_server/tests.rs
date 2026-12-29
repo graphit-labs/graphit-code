@@ -2305,7 +2305,9 @@ fn git_fixture_command(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
         .unwrap();
     assert!(
         output.status.success(),
-        "temporary Git fixture command failed"
+        "temporary Git fixture command failed: git {args:?}: {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
 }

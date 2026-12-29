@@ -773,6 +773,7 @@ pub(crate) fn reopen_browser(server: &TaskServer) -> TaskServer {
     .unwrap()
 }
 /// The server as it is with no project registered.
+#[cfg(target_os = "linux")]
 pub(crate) fn retire_projects(server: &TaskServer) {
     server
         .0

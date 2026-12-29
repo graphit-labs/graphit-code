@@ -570,6 +570,10 @@ async fn keys(FixtureState(s): FixtureState<Arc<Issuer>>) -> Json<Value> {
     Json(json!({"keys":keys}))
 }
 #[derive(Clone, Copy)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "its tests run on Linux only")
+)]
 enum ProjectFailure {
     Status(StatusCode),
     Disconnect,
